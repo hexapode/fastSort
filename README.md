@@ -65,30 +65,86 @@ sort_int_1m_1m(&mut one_mb_ints, &mut mb_scratch);   // adaptive LSD radix sort
 ## Leaderboard & Frontier
 
 <!-- LEADERBOARD_START -->
-_Evaluation engine: `callgrind_estimated_cycles` (lower is better; 0.00% host-load noise)_
+_Deterministic evaluation via Valgrind Callgrind (`Estimated Cycles`, lower is better; 0.00% host-load noise). `vs std` > `1.00x` beats Rust's `slice::sort_unstable`._
 
 ### Top Contributors (Current Frontier Holders)
 
 | Contributor | Frontier Cells Held |
 | :--- | ---: |
-| **Pierre-Loic doulcet** | 12 |
+| [@hexapode](https://github.com/hexapode) | 12 |
 
-### Current Frontier (`Estimated Cycles`)
+### Current Frontier — `1k` & `1m` (Callgrind `Estimated Cycles`)
 
-| Triplet (`type_input_mem`) | Est. Cycles | Record Holder | Commit |
-| :--- | ---: | :--- | :--- |
-| [`by_1k_1k`](fast_sort/src/algos/by_1k_1k.rs) | `584,923,420` | Pierre-Loic doulcet | `cdbb839` |
-| [`by_1m_1k`](fast_sort/src/algos/by_1m_1k.rs) | `47,411,170,270` | Pierre-Loic doulcet | `cdbb839` |
-| [`by_1m_1m`](fast_sort/src/algos/by_1m_1m.rs) | `47,420,578,260` | Pierre-Loic doulcet | `cdbb839` |
-| [`float_1k_1k`](fast_sort/src/algos/float_1k_1k.rs) | `3,097,464,752` | Pierre-Loic doulcet | `cdbb839` |
-| [`float_1m_1k`](fast_sort/src/algos/float_1m_1k.rs) | `141,720,998,809` | Pierre-Loic doulcet | `cdbb839` |
-| [`float_1m_1m`](fast_sort/src/algos/float_1m_1m.rs) | `141,721,481,769` | Pierre-Loic doulcet | `cdbb839` |
-| [`int_1k_1k`](fast_sort/src/algos/int_1k_1k.rs) | `2,426,849,432` | Pierre-Loic doulcet | `cdbb839` |
-| [`int_1m_1k`](fast_sort/src/algos/int_1m_1k.rs) | `105,661,449,248` | Pierre-Loic doulcet | `cdbb839` |
-| [`int_1m_1m`](fast_sort/src/algos/int_1m_1m.rs) | `105,662,043,378` | Pierre-Loic doulcet | `cdbb839` |
-| [`str_1k_1k`](fast_sort/src/algos/str_1k_1k.rs) | `305,732,052` | Pierre-Loic doulcet | `cdbb839` |
-| [`str_1m_1k`](fast_sort/src/algos/str_1m_1k.rs) | `18,560,836,852` | Pierre-Loic doulcet | `cdbb839` |
-| [`str_1m_1m`](fast_sort/src/algos/str_1m_1m.rs) | `18,561,002,102` | Pierre-Loic doulcet | `cdbb839` |
+| Triplet (`type_input_mem`) | Est. Cycles | Rust std | vs std | Record Holder | PR | Since |
+| :--- | ---: | ---: | ---: | :--- | :--- | :--- |
+| [`int_1k_1k`](fast_sort/src/algos/int_1k_1k.rs) | `2,426,849,432` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_1m_1k`](fast_sort/src/algos/int_1m_1k.rs) | `105,661,449,248` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_1m_1m`](fast_sort/src/algos/int_1m_1m.rs) | `15,775,208,562` | — | — | [@hexapode](https://github.com/hexapode) | [#1](https://github.com/hexapode/fastSort/pull/1) | 2026-11-29 |
+| [`float_1k_1k`](fast_sort/src/algos/float_1k_1k.rs) | `3,097,464,752` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_1m_1k`](fast_sort/src/algos/float_1m_1k.rs) | `141,720,998,809` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_1m_1m`](fast_sort/src/algos/float_1m_1m.rs) | `141,721,481,769` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_1k_1k`](fast_sort/src/algos/str_1k_1k.rs) | `305,732,052` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_1m_1k`](fast_sort/src/algos/str_1m_1k.rs) | `18,560,836,852` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_1m_1m`](fast_sort/src/algos/str_1m_1m.rs) | `18,561,002,102` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_1k_1k`](fast_sort/src/algos/by_1k_1k.rs) | `584,923,420` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_1m_1k`](fast_sort/src/algos/by_1m_1k.rs) | `47,411,170,270` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_1m_1m`](fast_sort/src/algos/by_1m_1m.rs) | `47,420,578,260` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+
+<details>
+<summary><strong>Current Frontier — <code>10m</code>, <code>100m</code> &amp; <code>1g</code> (48 triplets)</strong></summary>
+
+| Triplet (`type_input_mem`) | Est. Cycles | Rust std | vs std | Record Holder | PR | Since |
+| :--- | ---: | ---: | ---: | :--- | :--- | :--- |
+| [`int_10m_1k`](fast_sort/src/algos/int_10m_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_10m_1m`](fast_sort/src/algos/int_10m_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_10m_10m`](fast_sort/src/algos/int_10m_10m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_100m_1k`](fast_sort/src/algos/int_100m_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_100m_1m`](fast_sort/src/algos/int_100m_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_100m_10m`](fast_sort/src/algos/int_100m_10m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_100m_100m`](fast_sort/src/algos/int_100m_100m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_1g_1k`](fast_sort/src/algos/int_1g_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_1g_1m`](fast_sort/src/algos/int_1g_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_1g_10m`](fast_sort/src/algos/int_1g_10m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_1g_100m`](fast_sort/src/algos/int_1g_100m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_1g_1g`](fast_sort/src/algos/int_1g_1g.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_10m_1k`](fast_sort/src/algos/float_10m_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_10m_1m`](fast_sort/src/algos/float_10m_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_10m_10m`](fast_sort/src/algos/float_10m_10m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_100m_1k`](fast_sort/src/algos/float_100m_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_100m_1m`](fast_sort/src/algos/float_100m_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_100m_10m`](fast_sort/src/algos/float_100m_10m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_100m_100m`](fast_sort/src/algos/float_100m_100m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_1g_1k`](fast_sort/src/algos/float_1g_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_1g_1m`](fast_sort/src/algos/float_1g_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_1g_10m`](fast_sort/src/algos/float_1g_10m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_1g_100m`](fast_sort/src/algos/float_1g_100m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_1g_1g`](fast_sort/src/algos/float_1g_1g.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_10m_1k`](fast_sort/src/algos/str_10m_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_10m_1m`](fast_sort/src/algos/str_10m_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_10m_10m`](fast_sort/src/algos/str_10m_10m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_100m_1k`](fast_sort/src/algos/str_100m_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_100m_1m`](fast_sort/src/algos/str_100m_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_100m_10m`](fast_sort/src/algos/str_100m_10m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_100m_100m`](fast_sort/src/algos/str_100m_100m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_1g_1k`](fast_sort/src/algos/str_1g_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_1g_1m`](fast_sort/src/algos/str_1g_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_1g_10m`](fast_sort/src/algos/str_1g_10m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_1g_100m`](fast_sort/src/algos/str_1g_100m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_1g_1g`](fast_sort/src/algos/str_1g_1g.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_10m_1k`](fast_sort/src/algos/by_10m_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_10m_1m`](fast_sort/src/algos/by_10m_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_10m_10m`](fast_sort/src/algos/by_10m_10m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_100m_1k`](fast_sort/src/algos/by_100m_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_100m_1m`](fast_sort/src/algos/by_100m_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_100m_10m`](fast_sort/src/algos/by_100m_10m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_100m_100m`](fast_sort/src/algos/by_100m_100m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_1g_1k`](fast_sort/src/algos/by_1g_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_1g_1m`](fast_sort/src/algos/by_1g_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_1g_10m`](fast_sort/src/algos/by_1g_10m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_1g_100m`](fast_sort/src/algos/by_1g_100m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_1g_1g`](fast_sort/src/algos/by_1g_1g.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+
+</details>
 <!-- LEADERBOARD_END -->
 
 ---

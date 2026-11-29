@@ -126,7 +126,8 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             };
             let seed = parse_u64_flag(&args, "--seed").unwrap_or(42);
-            match bench::run_exec_single(&target, seed) {
+            let std_mode = parse_str_flag(&args, "--mode").as_deref() == Some("std");
+            match bench::run_exec_single(&target, seed, std_mode) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("Error: {}", e);

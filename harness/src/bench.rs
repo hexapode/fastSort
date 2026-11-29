@@ -318,7 +318,7 @@ fn bench_target_dist(spec: TargetSpec, dist: Distribution, seed: u64) -> f64 {
     (best_cand_ns.max(1) as f64) / (best_std_ns.max(1) as f64)
 }
 
-pub fn run_exec_single(target_name: &str, seed: u64) -> Result<(), String> {
+pub fn run_exec_single(target_name: &str, seed: u64, std_mode: bool) -> Result<(), String> {
     let spec = find_target(target_name)
         .ok_or_else(|| format!("Unknown target `{}`", target_name))?;
     let mut scratch = vec![0u8; spec.scratch_bytes];
@@ -328,21 +328,57 @@ pub fn run_exec_single(target_name: &str, seed: u64) -> Result<(), String> {
             let sample_seed = seed.wrapping_add((s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
             if spec.name.starts_with("int_") {
                 let mut data = gen_ints(spec.elem_count, dist, sample_seed);
-                dispatch_int(spec.name, black_box(&mut data), &mut scratch);
+                if std_mode {
+                    std_sort_int_ref(black_box(&mut data));
+                } else {
+                    dispatch_int(spec.name, black_box(&mut data), &mut scratch);
+                }
             } else if spec.name.starts_with("float_") {
                 let mut data = gen_floats(spec.elem_count, dist, sample_seed, false);
-                dispatch_float(spec.name, black_box(&mut data), &mut scratch);
+                if std_mode {
+                    std_sort_float_ref(black_box(&mut data));
+                } else {
+                    dispatch_float(spec.name, black_box(&mut data), &mut scratch);
+                }
             } else if spec.name.starts_with("str_") {
                 let backing = gen_strings(spec.elem_count, dist, sample_seed);
                 let mut data: Vec<&str> = backing.iter().map(|x| x.as_str()).collect();
-                dispatch_str(spec.name, black_box(&mut data), &mut scratch);
+                if std_mode {
+                    std_sort_str_ref(black_box(&mut data));
+                } else {
+                    dispatch_str(spec.name, black_box(&mut data), &mut scratch);
+                }
             } else if spec.name.starts_with("by_") {
                 let mut data = gen_records(spec.elem_count, dist, sample_seed);
-                run_generic(spec.name, black_box(&mut data), &mut scratch);
+                if std_mode {
+                    std_sort_generic_ref(black_box(&mut data));
+                } else {
+                    run_generic(spec.name, black_box(&mut data), &mut scratch);
+                }
             }
         }
     }
     Ok(())
+}
+
+#[inline(never)]
+fn std_sort_int_ref(data: &mut [i64]) {
+    data.sort_unstable();
+}
+
+#[inline(never)]
+fn std_sort_float_ref(data: &mut [f64]) {
+    data.sort_unstable_by(|a, b| a.total_cmp(b));
+}
+
+#[inline(never)]
+fn std_sort_str_ref(data: &mut [&str]) {
+    data.sort_unstable();
+}
+
+#[inline(never)]
+fn std_sort_generic_ref(data: &mut [Record]) {
+    data.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.id.cmp(&b.id)));
 }
 
 #[inline]
