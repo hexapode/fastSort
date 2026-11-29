@@ -8,6 +8,10 @@ SEED="${1:-42}"
 OUT_JSON="${2:-scorecard.std.json}"
 BIN="./target/release/harness"
 JOBS="${FASTSORT_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+NO_ASLR=""
+if command -v setarch >/dev/null 2>&1 && setarch "$(uname -m)" -R true 2>/dev/null; then
+  NO_ASLR="setarch $(uname -m) -R"
+fi
 
 UNIQUE_TARGETS=(
   int_1k_1k int_1m_1m
@@ -23,7 +27,7 @@ eval_std_one() {
   local T="$1"
   local CG_OUT="$TMP_DIR/${T}.cg"
 
-  valgrind --tool=callgrind \
+  $NO_ASLR valgrind --tool=callgrind \
     --cache-sim=yes \
     --branch-sim=yes \
     --I1=32768,8,64 \
@@ -58,7 +62,7 @@ PY
 }
 
 export -f eval_std_one
-export BIN SEED TMP_DIR
+export BIN SEED TMP_DIR NO_ASLR
 
 printf '%s\n' "${UNIQUE_TARGETS[@]}" | xargs -P "$JOBS" -I {} bash -c 'eval_std_one "$1"' _ {}
 

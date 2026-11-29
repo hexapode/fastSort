@@ -10,6 +10,10 @@ OUT_JSON="${2:-scorecard.callgrind.json}"
 BASELINE_JSON="${3:-}"
 BIN="./target/release/harness"
 JOBS="${FASTSORT_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+NO_ASLR=""
+if command -v setarch >/dev/null 2>&1 && setarch "$(uname -m)" -R true 2>/dev/null; then
+  NO_ASLR="setarch $(uname -m) -R"
+fi
 
 if ! command -v valgrind >/dev/null 2>&1; then
   echo "Error: valgrind not found. Run via Docker:" >&2
@@ -81,7 +85,7 @@ PY
   T_START="$(python3 -c 'import time; print(time.monotonic())')"
 
   if ! timeout --kill-after=10 "${TIMEOUT_SECS}" \
-    valgrind --tool=callgrind \
+    $NO_ASLR valgrind --tool=callgrind \
       --cache-sim=yes \
       --branch-sim=yes \
       --I1=32768,8,64 \
@@ -122,7 +126,7 @@ PY
 }
 
 export -f eval_one
-export BIN SEED BASELINE_JSON TMP_DIR
+export BIN SEED BASELINE_JSON TMP_DIR NO_ASLR
 
 printf '%s\n' "${TARGETS[@]}" | xargs -P "$JOBS" -I {} bash -c 'eval_one "$1"' _ {}
 
