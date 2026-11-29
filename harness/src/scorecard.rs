@@ -1,0 +1,211 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+/// Single target entry in a scorecard: normalized performance score + content hash of its
+/// isolated `fast_sort/src/algos/<target>.rs` file for smart incremental evaluation.
+#[derive(Debug, Clone)]
+pub struct ScoreEntry {
+    pub score: f64,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Scorecard {
+    pub mode: String,
+    pub seed: u64,
+    pub entries: BTreeMap<String, ScoreEntry>,
+}
+
+/// Deterministic 128-bit FNV-1a content hash of `fast_sort/src/algos/<target>.rs`.
+pub fn hash_algo_file(repo_root: &Path, target: &str) -> Result<String, String> {
+    let path = repo_root
+        .join("fast_sort/src/algos")
+        .join(format!("{}.rs", target));
+    let bytes = fs::read(&path).map_err(|e| format!("Failed to read {:?}: {}", path, e))?;
+    Ok(fnv1a_128_hex(&bytes))
+}
+
+fn fnv1a_128_hex(data: &[u8]) -> String {
+    const OFFSET_BASIS: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let mut hash = OFFSET_BASIS;
+    for &b in data {
+        hash ^= b as u128;
+        hash = hash.wrapping_mul(PRIME);
+    }
+    format!("{:032x}", hash)
+}
+
+impl Scorecard {
+    pub fn to_json(&self) -> String {
+        let mut out = String::new();
+        out.push_str("{\n");
+        out.push_str(&format!("  \"mode\": \"{}\",\n", self.mode));
+        out.push_str(&format!("  \"seed\": {},\n", self.seed));
+        out.push_str("  \"entries\": {\n");
+        let len = self.entries.len();
+        for (idx, (k, e)) in self.entries.iter().enumerate() {
+            let comma = if idx + 1 < len { "," } else { "" };
+            out.push_str(&format!(
+                "    \"{}\": {{ \"score\": {:.6}, \"hash\": \"{}\" }}{}\n",
+                k, e.score, e.hash, comma
+            ));
+        }
+        out.push_str("  }\n");
+        out.push_str("}\n");
+        out
+    }
+
+    pub fn write_to_file(&self, path: &Path) -> Result<(), String> {
+        fs::write(path, self.to_json()).map_err(|e| format!("Failed to write {:?}: {}", path, e))
+    }
+
+    pub fn read_from_file(path: &Path) -> Result<Self, String> {
+        let content =
+            fs::read_to_string(path).map_err(|e| format!("Failed to read {:?}: {}", path, e))?;
+        let mut mode = String::from("unknown");
+        let mut seed = 0u64;
+        let mut entries = BTreeMap::new();
+        let mut in_entries = false;
+
+        for line in content.lines() {
+            let t = line.trim();
+            if t.starts_with("\"mode\"") {
+                if let Some((_, val)) = t.split_once(':') {
+                    mode = val.trim().trim_end_matches(',').trim_matches('"').to_string();
+                }
+            } else if t.starts_with("\"seed\"") {
+                if let Some((_, val)) = t.split_once(':') {
+                    seed = val.trim().trim_end_matches(',').parse::<u64>().unwrap_or(0);
+                }
+            } else if t.starts_with("\"entries\"") {
+                in_entries = true;
+            } else if in_entries {
+                if t == "}" || t == "}," {
+                    in_entries = false;
+                    continue;
+                }
+                if let Some((k_part, rest)) = t.split_once(':') {
+                    let key = k_part.trim().trim_matches('"').to_string();
+                    let score = extract_json_number(rest, "\"score\"")
+                        .ok_or_else(|| format!("Missing score for {}", key))?;
+                    let hash = extract_json_string(rest, "\"hash\"")
+                        .ok_or_else(|| format!("Missing hash for {}", key))?;
+                    entries.insert(key, ScoreEntry { score, hash });
+                }
+            }
+        }
+
+        Ok(Self {
+            mode,
+            seed,
+            entries,
+        })
+    }
+}
+
+fn extract_json_number(s: &str, field: &str) -> Option<f64> {
+    let idx = s.find(field)?;
+    let after = &s[idx + field.len()..];
+    let after_colon = after.split_once(':')?.1.trim();
+    let num_str: String = after_colon
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == 'e' || *c == 'E' || *c == '+')
+        .collect();
+    num_str.parse::<f64>().ok()
+}
+
+fn extract_json_string(s: &str, field: &str) -> Option<String> {
+    let idx = s.find(field)?;
+    let after = &s[idx + field.len()..];
+    let after_colon = after.split_once(':')?.1.trim();
+    let start = after_colon.find('"')? + 1;
+    let rest = &after_colon[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+/// Enforces the `fastSort` acceptance rule:
+/// - At least ONE `(type, input_size, mem_budget)` triplet must improve by >= `min_improvement`.
+/// - ZERO triplets may regress by > `max_regression`.
+pub fn compare_scorecards(
+    baseline: &Scorecard,
+    candidate: &Scorecard,
+    min_improvement: f64,
+    max_regression: f64,
+) -> Result<(), String> {
+    println!("| Target | Baseline | Candidate | Delta | Status |");
+    println!("| :--- | ---: | ---: | ---: | :--- |");
+
+    let mut improved_count = 0usize;
+    let mut regressed = Vec::new();
+    let mut missing = Vec::new();
+
+    for (key, base_entry) in &baseline.entries {
+        match candidate.entries.get(key) {
+            None => {
+                missing.push(key.clone());
+                println!("| `{}` | {:.4} | MISSING | - | FAIL |", key, base_entry.score);
+            }
+            Some(cand_entry) => {
+                if base_entry.hash == cand_entry.hash {
+                    println!(
+                        "| `{}` | {:.4} | {:.4} | 0.00% | CACHED (untouched) |",
+                        key, base_entry.score, cand_entry.score
+                    );
+                    continue;
+                }
+                let relative_gain = (base_entry.score - cand_entry.score) / base_entry.score;
+                let status = if relative_gain >= min_improvement {
+                    improved_count += 1;
+                    "IMPROVED"
+                } else if relative_gain < -max_regression {
+                    regressed.push(format!(
+                        "{} regressed by {:.2}% ({:.4} -> {:.4})",
+                        key,
+                        -relative_gain * 100.0,
+                        base_entry.score,
+                        cand_entry.score
+                    ));
+                    "REGRESSED"
+                } else {
+                    "UNCHANGED"
+                };
+
+                println!(
+                    "| `{}` | {:.4} | {:.4} | {:+.2}% | {} |",
+                    key,
+                    base_entry.score,
+                    cand_entry.score,
+                    relative_gain * 100.0,
+                    status
+                );
+            }
+        }
+    }
+
+    println!();
+    if !missing.is_empty() {
+        return Err(format!("REJECTED: missing targets: {:?}", missing));
+    }
+    if !regressed.is_empty() {
+        return Err(format!(
+            "REJECTED: performance regression detected:\n  - {}",
+            regressed.join("\n  - ")
+        ));
+    }
+    if improved_count == 0 {
+        return Err(format!(
+            "REJECTED: no modified target improved by >= {:.2}%",
+            min_improvement * 100.0
+        ));
+    }
+
+    println!(
+        "ACCEPTED: {} target(s) improved by >= {:.2}% with 0 regressions.",
+        improved_count,
+        min_improvement * 100.0
+    );
+    Ok(())
+}

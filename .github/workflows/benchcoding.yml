@@ -1,0 +1,123 @@
+name: Benchcoding Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  eval:
+    runs-on: ubuntu-24.04
+    container:
+      image: rust:1.85-bookworm
+    env:
+      RUSTFLAGS: "-C target-cpu=generic"
+      # Hidden CI seed prevents benchmaxxing; falls back to public dev seed 42 on forks.
+      EVAL_SEED: ${{ secrets.FASTSORT_EVAL_SEED || '42' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Valgrind, Python, and GitHub CLI
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends valgrind python3 curl ca-certificates gnupg
+          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+            | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
+          chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+            > /etc/apt/sources.list.d/github-cli.list
+          apt-get update
+          apt-get install -y --no-install-recommends gh
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Strict PR File Allowlist Guard (anti-tamper)
+        if: github.event_name == 'pull_request'
+        run: |
+          CHANGED="$(git diff --name-only origin/main...HEAD)"
+          echo "Changed files:"
+          echo "$CHANGED"
+          if [ -z "$CHANGED" ]; then
+            echo "No files changed."
+            exit 1
+          fi
+          while IFS= read -r f; do
+            if ! echo "$f" | grep -qE '^fast_sort/src/algos/[a-z0-9_]+\.rs$'; then
+              echo "BLOCKED: PR modifies protected file outside fast_sort/src/algos/*.rs: $f"
+              echo "Only isolated algorithm files are eligible for automatic benchcoding merge."
+              exit 1
+            fi
+          done <<< "$CHANGED"
+          # Always evaluate against origin/main's trusted baseline scorecard.
+          git checkout origin/main -- scorecard.callgrind.json 2>/dev/null || true
+
+      - name: Build harness (release)
+        run: cargo build --release --bin harness
+
+      - name: Anti-cheat & strict isolation lint
+        run: ./target/release/harness lint
+
+      - name: Incremental Callgrind Eval (0.00% host-load noise)
+        run: |
+          BASELINE=""
+          if [ -f "scorecard.callgrind.json" ]; then
+            BASELINE="scorecard.callgrind.json"
+          fi
+          ./scripts/eval_callgrind.sh "$EVAL_SEED" scorecard.candidate.json "$BASELINE"
+
+      - name: Update Baseline Scorecard & README Leaderboard (on main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          cp scorecard.candidate.json scorecard.callgrind.json
+          python3 scripts/update_leaderboard.py scorecard.callgrind.json
+          git config user.name "fastSort-bot"
+          git config user.email "fastsort-bot@users.noreply.github.com"
+          git add scorecard.callgrind.json README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(leaderboard): update Callgrind frontier scorecard [skip ci]"
+            git push
+          fi
+
+      - name: Pareto Acceptance Gate & Auto-Merge (on PR)
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ ! -f "scorecard.callgrind.json" ]; then
+            echo "No baseline scorecard.callgrind.json on main yet; wait for main bootstrap."
+            exit 1
+          fi
+
+          set +e
+          DIFF_OUT="$(./target/release/harness compare scorecard.callgrind.json scorecard.candidate.json --min-gain 0.001 --max-regress 0.0 2>&1)"
+          GATE_RC=$?
+          set -e
+
+          {
+            echo "## fastSort Benchcoding Gate"
+            echo ""
+            echo "$DIFF_OUT"
+          } > pr_comment.md
+
+          cat pr_comment.md | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # Post scorecard comment on the PR
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file pr_comment.md || true
+
+          if [ "$GATE_RC" -ne 0 ]; then
+            echo "Pareto gate rejected PR."
+            exit "$GATE_RC"
+          fi
+
+          # Auto-merge accepted PR into main (squash)
+          gh pr merge "${{ github.event.pull_request.number }}" --squash --delete-branch \
+            --subject "${{ github.event.pull_request.title }}" || \
+            echo "Note: auto-merge requires 'Allow GitHub Actions to create and approve pull requests' / merge permission in repo settings."

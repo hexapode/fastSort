@@ -1,0 +1,9 @@
+[package]
+name = "harness"
+version = "0.1.0"
+edition = "2021"
+description = "Deterministic evaluation, anti-cheat linting, and scorecard harness for fastSort."
+publish = false
+
+[dependencies]
+fast_sort = { path = "../fast_sort" }

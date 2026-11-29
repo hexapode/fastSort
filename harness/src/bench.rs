@@ -1,0 +1,362 @@
+use crate::distributions::{gen_floats, gen_ints, gen_records, gen_strings, Distribution, Record};
+use crate::scorecard::{hash_algo_file, ScoreEntry, Scorecard};
+use crate::verify::{dispatch_float, dispatch_generic, dispatch_int, dispatch_str};
+use fast_sort::sizes::{B_100M, B_10M, B_1G, B_1K, B_1M};
+use std::collections::BTreeMap;
+use std::hint::black_box;
+use std::path::Path;
+use std::time::Instant;
+
+#[derive(Clone, Copy, Debug)]
+pub struct TargetSpec {
+    pub name: &'static str,
+    pub elem_count: usize,
+    pub scratch_bytes: usize,
+    pub trials: usize,
+    /// Distinct seeded arrays per distribution (100 × 12 dists = 1,200 arrays for `1k`).
+    pub samples_per_dist: usize,
+}
+
+/// Core 3D matrix (`1k`, `1m`, `10m` inputs × valid `mem_budget <= input_size` × 4 types = 24 cells).
+/// Sample counts per distribution (× 12 distributions):
+/// - `1k`: 8,334 × 12 = 100,008 distinct arrays (~100 MB total sorted)
+/// - `1m`:    84 × 12 =   1,008 distinct arrays (~1 GB total sorted)
+/// - `10m`:   10 × 12 =     120 distinct arrays (~1.2 GB total sorted)
+pub const CORE_TARGETS: &[TargetSpec] = &[
+    TargetSpec { name: "int_1k_1k", elem_count: 128, scratch_bytes: B_1K, trials: 3, samples_per_dist: 8_334 },
+    TargetSpec { name: "int_1m_1k", elem_count: 131_072, scratch_bytes: B_1K, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "int_1m_1m", elem_count: 131_072, scratch_bytes: B_1M, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "int_10m_1k", elem_count: 1_310_720, scratch_bytes: B_1K, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "int_10m_1m", elem_count: 1_310_720, scratch_bytes: B_1M, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "int_10m_10m", elem_count: 1_310_720, scratch_bytes: B_10M, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "float_1k_1k", elem_count: 128, scratch_bytes: B_1K, trials: 3, samples_per_dist: 8_334 },
+    TargetSpec { name: "float_1m_1k", elem_count: 131_072, scratch_bytes: B_1K, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "float_1m_1m", elem_count: 131_072, scratch_bytes: B_1M, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "float_10m_1k", elem_count: 1_310_720, scratch_bytes: B_1K, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "float_10m_1m", elem_count: 1_310_720, scratch_bytes: B_1M, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "float_10m_10m", elem_count: 1_310_720, scratch_bytes: B_10M, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "str_1k_1k", elem_count: 16, scratch_bytes: B_1K, trials: 3, samples_per_dist: 8_334 },
+    TargetSpec { name: "str_1m_1k", elem_count: 16_384, scratch_bytes: B_1K, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "str_1m_1m", elem_count: 16_384, scratch_bytes: B_1M, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "str_10m_1k", elem_count: 163_840, scratch_bytes: B_1K, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "str_10m_1m", elem_count: 163_840, scratch_bytes: B_1M, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "str_10m_10m", elem_count: 163_840, scratch_bytes: B_10M, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "by_1k_1k", elem_count: 32, scratch_bytes: B_1K, trials: 3, samples_per_dist: 8_334 },
+    TargetSpec { name: "by_1m_1k", elem_count: 32_768, scratch_bytes: B_1K, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "by_1m_1m", elem_count: 32_768, scratch_bytes: B_1M, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "by_10m_1k", elem_count: 327_680, scratch_bytes: B_1K, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "by_10m_1m", elem_count: 327_680, scratch_bytes: B_1M, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "by_10m_10m", elem_count: 327_680, scratch_bytes: B_10M, trials: 2, samples_per_dist: 10 },
+];
+
+pub const TARGETS_100M: &[TargetSpec] = &[
+    TargetSpec { name: "int_100m_1k", elem_count: 13_107_200, scratch_bytes: B_1K, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "int_100m_1m", elem_count: 13_107_200, scratch_bytes: B_1M, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "int_100m_10m", elem_count: 13_107_200, scratch_bytes: B_10M, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "int_100m_100m", elem_count: 13_107_200, scratch_bytes: B_100M, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "float_100m_1k", elem_count: 13_107_200, scratch_bytes: B_1K, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "float_100m_1m", elem_count: 13_107_200, scratch_bytes: B_1M, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "float_100m_10m", elem_count: 13_107_200, scratch_bytes: B_10M, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "float_100m_100m", elem_count: 13_107_200, scratch_bytes: B_100M, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "str_100m_1k", elem_count: 1_638_400, scratch_bytes: B_1K, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "str_100m_1m", elem_count: 1_638_400, scratch_bytes: B_1M, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "str_100m_10m", elem_count: 1_638_400, scratch_bytes: B_10M, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "str_100m_100m", elem_count: 1_638_400, scratch_bytes: B_100M, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "by_100m_1k", elem_count: 3_276_800, scratch_bytes: B_1K, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "by_100m_1m", elem_count: 3_276_800, scratch_bytes: B_1M, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "by_100m_10m", elem_count: 3_276_800, scratch_bytes: B_10M, trials: 2, samples_per_dist: 1 },
+    TargetSpec { name: "by_100m_100m", elem_count: 3_276_800, scratch_bytes: B_100M, trials: 2, samples_per_dist: 1 },
+];
+
+pub const TARGETS_1G: &[TargetSpec] = &[
+    TargetSpec { name: "int_1g_1k", elem_count: 134_217_728, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_1g_1m", elem_count: 134_217_728, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_1g_10m", elem_count: 134_217_728, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_1g_100m", elem_count: 134_217_728, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_1g_1g", elem_count: 134_217_728, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_1g_1k", elem_count: 134_217_728, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_1g_1m", elem_count: 134_217_728, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_1g_10m", elem_count: 134_217_728, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_1g_100m", elem_count: 134_217_728, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_1g_1g", elem_count: 134_217_728, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_1g_1k", elem_count: 16_777_216, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_1g_1m", elem_count: 16_777_216, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_1g_10m", elem_count: 16_777_216, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_1g_100m", elem_count: 16_777_216, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_1g_1g", elem_count: 16_777_216, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_1g_1k", elem_count: 33_554_432, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_1g_1m", elem_count: 33_554_432, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_1g_10m", elem_count: 33_554_432, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_1g_100m", elem_count: 33_554_432, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_1g_1g", elem_count: 33_554_432, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
+];
+
+/// 1-10 GB input tier (high-RAM runner, enabled via `--include-10g`; uses ~4 GB sample per run).
+pub const TARGETS_10G: &[TargetSpec] = &[
+    TargetSpec { name: "int_10g_1k", elem_count: 536_870_912, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_10g_1m", elem_count: 536_870_912, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_10g_10m", elem_count: 536_870_912, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_10g_100m", elem_count: 536_870_912, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_10g_1g", elem_count: 536_870_912, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_10g_10g", elem_count: 536_870_912, scratch_bytes: 4 * B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_10g_1k", elem_count: 536_870_912, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_10g_1m", elem_count: 536_870_912, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_10g_10m", elem_count: 536_870_912, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_10g_100m", elem_count: 536_870_912, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_10g_1g", elem_count: 536_870_912, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_10g_10g", elem_count: 536_870_912, scratch_bytes: 4 * B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_10g_1k", elem_count: 67_108_864, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_10g_1m", elem_count: 67_108_864, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_10g_10m", elem_count: 67_108_864, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_10g_100m", elem_count: 67_108_864, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_10g_1g", elem_count: 67_108_864, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_10g_10g", elem_count: 67_108_864, scratch_bytes: 4 * B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_10g_1k", elem_count: 134_217_728, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_10g_1m", elem_count: 134_217_728, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_10g_10m", elem_count: 134_217_728, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_10g_100m", elem_count: 134_217_728, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_10g_1g", elem_count: 134_217_728, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_10g_10g", elem_count: 134_217_728, scratch_bytes: 4 * B_1G, trials: 1, samples_per_dist: 1 },
+];
+
+/// 10-100 GB input tier (dedicated large-memory server, enabled via `--include-100g`; uses 16 GB sample).
+pub const TARGETS_100G: &[TargetSpec] = &[
+    TargetSpec { name: "int_100g_1k", elem_count: 2_147_483_648, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_100g_1m", elem_count: 2_147_483_648, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_100g_10m", elem_count: 2_147_483_648, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_100g_100m", elem_count: 2_147_483_648, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_100g_1g", elem_count: 2_147_483_648, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_100g_10g", elem_count: 2_147_483_648, scratch_bytes: 10 * B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "int_100g_100g", elem_count: 2_147_483_648, scratch_bytes: 16 * B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_100g_1k", elem_count: 2_147_483_648, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_100g_1m", elem_count: 2_147_483_648, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_100g_10m", elem_count: 2_147_483_648, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_100g_100m", elem_count: 2_147_483_648, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_100g_1g", elem_count: 2_147_483_648, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_100g_10g", elem_count: 2_147_483_648, scratch_bytes: 10 * B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "float_100g_100g", elem_count: 2_147_483_648, scratch_bytes: 16 * B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_100g_1k", elem_count: 268_435_456, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_100g_1m", elem_count: 268_435_456, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_100g_10m", elem_count: 268_435_456, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_100g_100m", elem_count: 268_435_456, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_100g_1g", elem_count: 268_435_456, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_100g_10g", elem_count: 268_435_456, scratch_bytes: 10 * B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "str_100g_100g", elem_count: 268_435_456, scratch_bytes: 16 * B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_100g_1k", elem_count: 536_870_912, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_100g_1m", elem_count: 536_870_912, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_100g_10m", elem_count: 536_870_912, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_100g_100m", elem_count: 536_870_912, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_100g_1g", elem_count: 536_870_912, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_100g_10g", elem_count: 536_870_912, scratch_bytes: 10 * B_1G, trials: 1, samples_per_dist: 1 },
+    TargetSpec { name: "by_100g_100g", elem_count: 536_870_912, scratch_bytes: 16 * B_1G, trials: 1, samples_per_dist: 1 },
+];
+
+pub fn find_target(name: &str) -> Option<TargetSpec> {
+    CORE_TARGETS
+        .iter()
+        .chain(TARGETS_100M.iter())
+        .chain(TARGETS_1G.iter())
+        .chain(TARGETS_10G.iter())
+        .chain(TARGETS_100G.iter())
+        .copied()
+        .find(|t| t.name == name)
+}
+
+pub struct BenchOptions<'a> {
+    pub repo_root: &'a Path,
+    pub seed: u64,
+    pub include_100m: bool,
+    pub include_1g: bool,
+    pub include_10g: bool,
+    pub include_100g: bool,
+    pub filter: Option<&'a str>,
+    pub baseline: Option<&'a Scorecard>,
+}
+
+/// Runs interleaved native A/B benchmarks with **smart incremental skipping**:
+/// any target whose isolated `algos/<target>.rs` content hash matches `baseline` is skipped
+/// in 0ms and its baseline score is carried forward.
+pub fn run_native_bench(opts: BenchOptions<'_>) -> Result<Scorecard, String> {
+    let mut entries = BTreeMap::new();
+    let targets: Vec<TargetSpec> = CORE_TARGETS
+        .iter()
+        .chain(if opts.include_100m { TARGETS_100M.iter() } else { [].iter() })
+        .chain(if opts.include_1g { TARGETS_1G.iter() } else { [].iter() })
+        .chain(if opts.include_10g { TARGETS_10G.iter() } else { [].iter() })
+        .chain(if opts.include_100g { TARGETS_100G.iter() } else { [].iter() })
+        .copied()
+        .filter(|t| opts.filter.map_or(true, |f| t.name.contains(f)))
+        .collect();
+
+    println!("| Target `(type_input_mem)` | Ratio vs std | Mode |");
+    println!("| :--- | ---: | :--- |");
+
+    let mut ran = 0usize;
+    let mut cached = 0usize;
+
+    for spec in targets {
+        let cur_hash = hash_algo_file(opts.repo_root, spec.name)?;
+
+        if let Some(base) = opts.baseline {
+            if let Some(base_entry) = base.entries.get(spec.name) {
+                if base_entry.hash == cur_hash {
+                    println!("| `{}` | {:.4}x | CACHED (unchanged) |", spec.name, base_entry.score);
+                    entries.insert(spec.name.to_string(), base_entry.clone());
+                    cached += 1;
+                    continue;
+                }
+            }
+        }
+
+        let mut log_sum = 0.0f64;
+        let mut count = 0usize;
+        for &dist in Distribution::ALL {
+            for s in 0..spec.samples_per_dist.min(16) {
+                let sample_seed = opts.seed.wrapping_add((s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+                let ratio = bench_target_dist(spec, dist, sample_seed);
+                log_sum += ratio.ln();
+                count += 1;
+            }
+        }
+        let geo_mean = (log_sum / count as f64).exp();
+        println!("| `{}` | {:.4}x | EVALUATED |", spec.name, geo_mean);
+        entries.insert(
+            spec.name.to_string(),
+            ScoreEntry {
+                score: geo_mean,
+                hash: cur_hash,
+            },
+        );
+        ran += 1;
+    }
+
+    println!("\nSummary: {} evaluated, {} skipped (unchanged hash).", ran, cached);
+
+    Ok(Scorecard {
+        mode: "native_interleaved_min".to_string(),
+        seed: opts.seed,
+        entries,
+    })
+}
+
+fn bench_target_dist(spec: TargetSpec, dist: Distribution, seed: u64) -> f64 {
+    let mut scratch = vec![0u8; spec.scratch_bytes];
+    let mut best_cand_ns = u128::MAX;
+    let mut best_std_ns = u128::MAX;
+
+    if spec.name.starts_with("int_") {
+        let base = gen_ints(spec.elem_count, dist, seed);
+        let mut buf_a = base.clone();
+        let mut buf_b = base.clone();
+        for t in 0..spec.trials {
+            if (t % 2) == 0 {
+                buf_a.copy_from_slice(&base);
+                best_cand_ns = best_cand_ns.min(time_ns(|| dispatch_int(spec.name, black_box(&mut buf_a), &mut scratch)));
+                buf_b.copy_from_slice(&base);
+                best_std_ns = best_std_ns.min(time_ns(|| black_box(&mut buf_b).sort_unstable()));
+            } else {
+                buf_b.copy_from_slice(&base);
+                best_std_ns = best_std_ns.min(time_ns(|| black_box(&mut buf_b).sort_unstable()));
+                buf_a.copy_from_slice(&base);
+                best_cand_ns = best_cand_ns.min(time_ns(|| dispatch_int(spec.name, black_box(&mut buf_a), &mut scratch)));
+            }
+        }
+    } else if spec.name.starts_with("float_") {
+        let base = gen_floats(spec.elem_count, dist, seed, false);
+        let mut buf_a = base.clone();
+        let mut buf_b = base.clone();
+        for t in 0..spec.trials {
+            if (t % 2) == 0 {
+                buf_a.copy_from_slice(&base);
+                best_cand_ns = best_cand_ns.min(time_ns(|| dispatch_float(spec.name, black_box(&mut buf_a), &mut scratch)));
+                buf_b.copy_from_slice(&base);
+                best_std_ns = best_std_ns.min(time_ns(|| black_box(&mut buf_b).sort_unstable_by(|a, b| a.total_cmp(b))));
+            } else {
+                buf_b.copy_from_slice(&base);
+                best_std_ns = best_std_ns.min(time_ns(|| black_box(&mut buf_b).sort_unstable_by(|a, b| a.total_cmp(b))));
+                buf_a.copy_from_slice(&base);
+                best_cand_ns = best_cand_ns.min(time_ns(|| dispatch_float(spec.name, black_box(&mut buf_a), &mut scratch)));
+            }
+        }
+    } else if spec.name.starts_with("str_") {
+        let backing = gen_strings(spec.elem_count, dist, seed);
+        let base: Vec<&str> = backing.iter().map(|s| s.as_str()).collect();
+        let mut buf_a = base.clone();
+        let mut buf_b = base.clone();
+        for t in 0..spec.trials {
+            if (t % 2) == 0 {
+                buf_a.copy_from_slice(&base);
+                best_cand_ns = best_cand_ns.min(time_ns(|| dispatch_str(spec.name, black_box(&mut buf_a), &mut scratch)));
+                buf_b.copy_from_slice(&base);
+                best_std_ns = best_std_ns.min(time_ns(|| black_box(&mut buf_b).sort_unstable()));
+            } else {
+                buf_b.copy_from_slice(&base);
+                best_std_ns = best_std_ns.min(time_ns(|| black_box(&mut buf_b).sort_unstable()));
+                buf_a.copy_from_slice(&base);
+                best_cand_ns = best_cand_ns.min(time_ns(|| dispatch_str(spec.name, black_box(&mut buf_a), &mut scratch)));
+            }
+        }
+    } else if spec.name.starts_with("by_") {
+        let base = gen_records(spec.elem_count, dist, seed);
+        let mut buf_a = base.clone();
+        let mut buf_b = base.clone();
+        for t in 0..spec.trials {
+            if (t % 2) == 0 {
+                buf_a.clone_from_slice(&base);
+                best_cand_ns = best_cand_ns.min(time_ns(|| run_generic(spec.name, black_box(&mut buf_a), &mut scratch)));
+                buf_b.clone_from_slice(&base);
+                best_std_ns = best_std_ns.min(time_ns(|| {
+                    black_box(&mut buf_b).sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.id.cmp(&b.id)))
+                }));
+            } else {
+                buf_b.clone_from_slice(&base);
+                best_std_ns = best_std_ns.min(time_ns(|| {
+                    black_box(&mut buf_b).sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.id.cmp(&b.id)))
+                }));
+                buf_a.clone_from_slice(&base);
+                best_cand_ns = best_cand_ns.min(time_ns(|| run_generic(spec.name, black_box(&mut buf_a), &mut scratch)));
+            }
+        }
+    }
+
+    (best_cand_ns.max(1) as f64) / (best_std_ns.max(1) as f64)
+}
+
+pub fn run_exec_single(target_name: &str, seed: u64) -> Result<(), String> {
+    let spec = find_target(target_name)
+        .ok_or_else(|| format!("Unknown target `{}`", target_name))?;
+    let mut scratch = vec![0u8; spec.scratch_bytes];
+
+    for &dist in Distribution::ALL {
+        for s in 0..spec.samples_per_dist {
+            let sample_seed = seed.wrapping_add((s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            if spec.name.starts_with("int_") {
+                let mut data = gen_ints(spec.elem_count, dist, sample_seed);
+                dispatch_int(spec.name, black_box(&mut data), &mut scratch);
+            } else if spec.name.starts_with("float_") {
+                let mut data = gen_floats(spec.elem_count, dist, sample_seed, false);
+                dispatch_float(spec.name, black_box(&mut data), &mut scratch);
+            } else if spec.name.starts_with("str_") {
+                let backing = gen_strings(spec.elem_count, dist, sample_seed);
+                let mut data: Vec<&str> = backing.iter().map(|x| x.as_str()).collect();
+                dispatch_str(spec.name, black_box(&mut data), &mut scratch);
+            } else if spec.name.starts_with("by_") {
+                let mut data = gen_records(spec.elem_count, dist, sample_seed);
+                run_generic(spec.name, black_box(&mut data), &mut scratch);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[inline]
+fn time_ns<F: FnOnce()>(f: F) -> u128 {
+    let start = Instant::now();
+    f();
+    start.elapsed().as_nanos()
+}
+
+fn run_generic(name: &str, data: &mut [Record], scratch: &mut [u8]) {
+    let mut cmp = |a: &Record, b: &Record| a.key.cmp(&b.key).then_with(|| a.id.cmp(&b.id));
+    dispatch_generic(name, data, scratch, &mut cmp);
+}

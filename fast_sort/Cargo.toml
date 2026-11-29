@@ -1,0 +1,14 @@
+[package]
+name = "fast_sort"
+version = "0.1.0"
+edition = "2021"
+description = "Benchcoded, zero-dependency, memory-budget-aware sorting library for Rust."
+repository = "https://github.com/hexapode/fastSort"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["alloc"]
+alloc = []
+
+# Zero external dependencies by design (enforced by benchcoding harness).
+[dependencies]
