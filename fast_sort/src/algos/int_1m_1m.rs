@@ -1,6 +1,7 @@
 //! Isolated specialist sort for `(int, input=1m, mem_budget=1m)`.
-//! Algorithm: Adaptive 8-bit LSD Radix Sort with:
-//! - Fused single-pass sorted/reversed pre-check + 8-lane histogram + constant-byte skip mask
+//! Algorithm: Adaptive counting / 11-bit LSD radix sort with:
+//! - Early ordered-input detection and range-bounded counting in caller scratch
+//! - Six-lane radix histogram and constant-digit skipping for wide keys
 //! - Ping-pong scatter between `data` and caller-provided `scratch` (zero heap alloc, zero `unsafe`)
 //! - Safe introsort fallback when `scratch.len() < data.len() * 8` or `data.len() <= 256`
 
@@ -27,66 +28,99 @@ pub fn sort_int_1m_1m(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
 
-    // Fused pass: detect already-sorted / reverse-sorted AND compute all 8 byte histograms
-    // + `diff_mask` to skip any byte lane that is constant across the entire slice.
-    let mut is_asc = true;
-    let mut is_desc = true;
-    let mut prev = data[0];
-    let first_u = (prev as u64) ^ (1u64 << 63);
-    let mut diff_mask = 0u64;
-    let mut counts = [[0u32; 256]; 8];
-
-    counts[0][(first_u & 0xff) as usize] += 1;
-    counts[1][((first_u >> 8) & 0xff) as usize] += 1;
-    counts[2][((first_u >> 16) & 0xff) as usize] += 1;
-    counts[3][((first_u >> 24) & 0xff) as usize] += 1;
-    counts[4][((first_u >> 32) & 0xff) as usize] += 1;
-    counts[5][((first_u >> 40) & 0xff) as usize] += 1;
-    counts[6][((first_u >> 48) & 0xff) as usize] += 1;
-    counts[7][((first_u >> 56) & 0xff) as usize] += 1;
-
-    for &x in &data[1..] {
-        if x < prev {
-            is_asc = false;
-        } else if x > prev {
-            is_desc = false;
-        }
-        prev = x;
-
-        let u = (x as u64) ^ (1u64 << 63);
-        diff_mask |= u ^ first_u;
-
-        counts[0][(u & 0xff) as usize] += 1;
-        counts[1][((u >> 8) & 0xff) as usize] += 1;
-        counts[2][((u >> 16) & 0xff) as usize] += 1;
-        counts[3][((u >> 24) & 0xff) as usize] += 1;
-        counts[4][((u >> 32) & 0xff) as usize] += 1;
-        counts[5][((u >> 40) & 0xff) as usize] += 1;
-        counts[6][((u >> 48) & 0xff) as usize] += 1;
-        counts[7][((u >> 56) & 0xff) as usize] += 1;
-    }
-
-    if is_asc {
+    // Ordered inputs need no histogram or scratch traffic.
+    if data.windows(2).all(|w| w[0] <= w[1]) {
         return;
     }
-    if is_desc {
+    if data.windows(2).all(|w| w[0] >= w[1]) {
         data.reverse();
         return;
+    }
+
+    let counting_limit = (scratch.len() / 4).min(n * 2) as u64;
+    // Two distant keys already prove that direct counting would be too wide.
+    let probe_min = data[0].min(data[n - 1]);
+    let probe_max = data[0].max(data[n - 1]);
+    let mut range = u64::MAX;
+    let mut min = 0;
+    if (probe_max as u64).wrapping_sub(probe_min as u64) < counting_limit {
+        // A shared high-bit prefix gives an aligned counting range with a cheap
+        // OR reduction, avoiding serial min/max comparisons for every element.
+        let first = data[0] as u64;
+        let mut varying = 0u64;
+        for &x in data.iter() {
+            varying |= (x as u64) ^ first;
+        }
+        range = varying;
+        min = (first & !varying) as i64;
+        if range >= (scratch.len() / 4).min(n * 2) as u64 {
+            // Signed ranges crossing zero cannot share a high-bit prefix.
+            min = data[0];
+            let mut max = data[0];
+            for &x in data.iter() {
+                min = min.min(x);
+                max = max.max(x);
+            }
+            range = (max as u64).wrapping_sub(min as u64);
+        }
+    }
+    // Dense keys can be counted directly without repeated radix scatters.
+    // Wrapping unsigned subtraction covers negative ranges and signed extremes.
+    // The entry guard bounds n by u32::MAX, so every counter fits in four bytes.
+    // Limit the range to twice n to bound initialization/reconstruction work.
+    if range < (scratch.len() / 4).min(n * 2) as u64 {
+        let bins = range as usize + 1;
+        let counts = &mut scratch[..bins * 4];
+        counts.fill(0);
+        for &x in data.iter() {
+            let at = ((x as u64).wrapping_sub(min as u64) as usize) * 4;
+            let bytes: &mut [u8; 4] = (&mut counts[at..at + 4]).try_into().unwrap();
+            *bytes = (u32::from_ne_bytes(*bytes) + 1).to_ne_bytes();
+        }
+        let mut rest = data;
+        for (i, bytes) in counts.chunks_exact(4).enumerate() {
+            let count = u32::from_ne_bytes(bytes.try_into().unwrap()) as usize;
+            let value = (min as u64).wrapping_add(i as u64) as i64;
+            if count == 1 {
+                rest[0] = value;
+                rest = &mut rest[1..];
+            } else if count != 0 {
+                let (out, tail) = rest.split_at_mut(count);
+                out.fill(value);
+                rest = tail;
+            }
+        }
+        return;
+    }
+
+    // Six 11-bit digits cover all 64 signed-key bits.
+    let first_u = (data[0] as u64) ^ (1u64 << 63);
+    let mut diff_mask = 0u64;
+    let mut counts = [[0u32; 2048]; 6];
+    for &x in data.iter() {
+        let u = (x as u64) ^ (1u64 << 63);
+        diff_mask |= u ^ first_u;
+        counts[0][(u & 2047) as usize] += 1;
+        counts[1][((u >> 11) & 2047) as usize] += 1;
+        counts[2][((u >> 22) & 2047) as usize] += 1;
+        counts[3][((u >> 33) & 2047) as usize] += 1;
+        counts[4][((u >> 44) & 2047) as usize] += 1;
+        counts[5][(u >> 55) as usize] += 1;
     }
 
     let scratch_buf = &mut scratch[..needed];
     let mut in_scratch = false;
 
-    for pass in 0..8usize {
-        let shift = pass * 8;
-        if ((diff_mask >> shift) & 0xff) == 0 {
+    for pass in 0..6usize {
+        let shift = pass * 11;
+        if ((diff_mask >> shift) & 2047) == 0 {
             continue;
         }
 
         // Convert counts to exclusive prefix sums (offsets).
-        let mut offsets = [0u32; 256];
+        let mut offsets = [0u32; 2048];
         let mut sum = 0u32;
-        for b in 0..256 {
+        for b in 0..2048 {
             offsets[b] = sum;
             sum += counts[pass][b];
         }
@@ -95,7 +129,7 @@ pub fn sort_int_1m_1m(data: &mut [i64], scratch: &mut [u8]) {
             // Scatter `data` -> `scratch_buf`
             for &x in data.iter() {
                 let u = (x as u64) ^ (1u64 << 63);
-                let b = ((u >> shift) & 0xff) as usize;
+                let b = ((u >> shift) & 2047) as usize;
                 let dst = (offsets[b] as usize) * 8;
                 offsets[b] += 1;
                 scratch_buf[dst..dst + 8].copy_from_slice(&x.to_ne_bytes());
@@ -108,7 +142,7 @@ pub fn sort_int_1m_1m(data: &mut [i64], scratch: &mut [u8]) {
                     chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
                 ]);
                 let u = (x as u64) ^ (1u64 << 63);
-                let b = ((u >> shift) & 0xff) as usize;
+                let b = ((u >> shift) & 2047) as usize;
                 let dst = offsets[b] as usize;
                 offsets[b] += 1;
                 data[dst] = x;
@@ -226,9 +260,15 @@ fn partition_3way(slice: &mut [i64]) -> (usize, usize) {
     let len = slice.len();
     let mid = len / 2;
     let last = len - 1;
-    if cmp_elem(&slice[mid], &slice[0]) == Ordering::Less { slice.swap(0, mid); }
-    if cmp_elem(&slice[last], &slice[0]) == Ordering::Less { slice.swap(0, last); }
-    if cmp_elem(&slice[last], &slice[mid]) == Ordering::Less { slice.swap(mid, last); }
+    if cmp_elem(&slice[mid], &slice[0]) == Ordering::Less {
+        slice.swap(0, mid);
+    }
+    if cmp_elem(&slice[last], &slice[0]) == Ordering::Less {
+        slice.swap(0, last);
+    }
+    if cmp_elem(&slice[last], &slice[mid]) == Ordering::Less {
+        slice.swap(mid, last);
+    }
     slice.swap(0, mid);
 
     let mut lt = 0usize;
@@ -251,4 +291,62 @@ fn partition_3way(slice: &mut [i64]) -> (usize, usize) {
         }
     }
     (lt, gt)
+}
+
+#[test]
+fn dense_signed_extremes_with_unaligned_scratch() {
+    for base in [i64::MIN, -16, i64::MAX - 31] {
+        let mut data = [0i64; 544];
+        for (i, x) in data.iter_mut().enumerate() {
+            *x = base + ((i * 13) % 32) as i64;
+        }
+        let mut scratch = [0xa5u8; 544 * 8 + 2];
+        sort_int_1m_1m(&mut data, &mut scratch[1..544 * 8 + 1]);
+        for (i, &x) in data.iter().enumerate() {
+            assert_eq!(x, base + (i / 17) as i64);
+        }
+        assert_eq!(scratch[0], 0xa5);
+        assert_eq!(scratch[544 * 8 + 1], 0xa5);
+    }
+}
+
+#[test]
+fn full_signed_range_uses_radix() {
+    let mut data = [0i64; 513];
+    for (i, x) in data.iter_mut().enumerate() {
+        *x = [i64::MAX, i64::MIN, 0][i % 3];
+    }
+    let mut scratch = [0u8; 513 * 8];
+    sort_int_1m_1m(&mut data, &mut scratch);
+    for (i, &x) in data.iter().enumerate() {
+        assert_eq!(x, [i64::MIN, 0, i64::MAX][i / 171]);
+    }
+}
+
+#[test]
+fn constant_radix_digits_and_odd_pass_copyback() {
+    for shift in [8, 11, 22, 33, 44, 55] {
+        let mut data = [0i64; 544];
+        for (i, x) in data.iter_mut().enumerate() {
+            *x = (((i * 13) % 32) as i64) << shift;
+        }
+        let mut scratch = [0xa5u8; 544 * 8];
+        sort_int_1m_1m(&mut data, &mut scratch);
+        for (i, &x) in data.iter().enumerate() {
+            assert_eq!(x, ((i / 17) as i64) << shift);
+        }
+    }
+}
+
+#[test]
+fn sparse_counting_range_with_shared_prefix() {
+    let mut data = [0i64; 544];
+    for (i, x) in data.iter_mut().enumerate() {
+        *x = 0x50_0000 + ((((i * 13) % 32) as i64) << 4);
+    }
+    let mut scratch = [0xa5u8; 544 * 8];
+    sort_int_1m_1m(&mut data, &mut scratch);
+    for (i, &x) in data.iter().enumerate() {
+        assert_eq!(x, 0x50_0000 + (((i / 17) as i64) << 4));
+    }
 }
