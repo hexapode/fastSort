@@ -56,7 +56,7 @@ data = json.load(open(sys.argv[1]))
 entry = data.get("entries", {}).get(sys.argv[2])
 if entry:
     wall = float(entry.get("wall_secs", 0.0))
-    timeout_s = max(30, math.ceil(wall * 2.5)) if wall > 0 else 1200
+    timeout_s = max(120, math.ceil(wall * 2.5)) if wall > 0 else 1200
     if entry.get("hash") == sys.argv[3]:
         print(f"CACHED {entry['score']:.6f} {wall:.2f} {timeout_s}")
     else:
