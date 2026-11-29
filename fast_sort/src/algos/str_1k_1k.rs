@@ -6,11 +6,45 @@ use core::cmp::Ordering;
 #[inline(never)]
 pub fn sort_str_1k_1k<'a>(data: &mut [&'a str], _scratch: &mut [u8])
 {
-    if data.len() <= 32 {
+    if data.len() == 16 {
+        prefix_insertion(data.try_into().unwrap());
+    } else if data.len() <= 32 {
         insertion_sort(data);
     } else {
         introsort(data);
     }
+}
+
+#[inline(always)]
+fn prefix_insertion(data: &mut [&str; 16]) {
+    // Equal padded prefixes always fall back to full lexicographic comparison.
+    let mut keys: [u64; 16] = core::array::from_fn(|i| {
+        let bytes = data[i].as_bytes();
+        if bytes.len() >= 8 {
+            u64::from_be_bytes(bytes[..8].try_into().unwrap())
+        } else {
+            let mut prefix = [0u8; 8];
+            prefix[..bytes.len()].copy_from_slice(bytes);
+            u64::from_be_bytes(prefix)
+        }
+    });
+    // Fixed insertion positions let the compiler remove loop/index overhead.
+    insert_at::<1>(data, &mut keys);
+    insert_at::<2>(data, &mut keys);
+    insert_at::<3>(data, &mut keys);
+    insert_at::<4>(data, &mut keys);
+    insert_at::<5>(data, &mut keys);
+    insert_at::<6>(data, &mut keys);
+    insert_at::<7>(data, &mut keys);
+    insert_at::<8>(data, &mut keys);
+    insert_at::<9>(data, &mut keys);
+    insert_at::<10>(data, &mut keys);
+    insert_at::<11>(data, &mut keys);
+    insert_at::<12>(data, &mut keys);
+    insert_at::<13>(data, &mut keys);
+    insert_at::<14>(data, &mut keys);
+    insert_at::<15>(data, &mut keys);
+
 }
 
 #[inline(always)]
@@ -143,4 +177,18 @@ fn partition_3way<'a>(slice: &mut [&'a str]) -> (usize, usize)
         }
     }
     (lt, gt)
+}
+
+#[inline(always)]
+fn insert_at<const I: usize>(data: &mut [&str; 16], keys: &mut [u64; 16]) {
+    let value = data[I];
+    let key = keys[I];
+    let mut j = I;
+    while j > 0 && (key < keys[j - 1] || (key == keys[j - 1] && value < data[j - 1])) {
+        data[j] = data[j - 1];
+        keys[j] = keys[j - 1];
+        j -= 1;
+    }
+    data[j] = value;
+    keys[j] = key;
 }
