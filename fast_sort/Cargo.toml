@@ -9,6 +9,7 @@ license = "MIT OR Apache-2.0"
 [features]
 default = ["alloc"]
 alloc = []
+std = ["alloc"]
 
 # Zero external dependencies by design (enforced by benchcoding harness).
 [dependencies]

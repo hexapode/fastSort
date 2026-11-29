@@ -14,8 +14,18 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+#[cfg(feature = "std")]
+extern crate std;
+
 pub mod algos;
 pub use algos::*;
+
+#[cfg(feature = "std")]
+pub mod external;
+#[cfg(feature = "std")]
+pub use external::{
+    sort_external_by, sort_external_float, sort_external_int, sort_external_string, ExternalCodec,
+};
 
 use core::cmp::Ordering;
 

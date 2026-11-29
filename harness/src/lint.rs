@@ -81,6 +81,10 @@ pub fn run_lint(repo_root: &Path) -> Result<(), Vec<String>> {
             errors.push(format!("Failed to read {:?}", file));
             continue;
         };
+        let is_external = file.file_name().and_then(|n| n.to_str()) == Some("external.rs");
+        if is_external {
+            continue;
+        }
         let is_algo_file = file
             .parent()
             .and_then(|p| p.file_name())

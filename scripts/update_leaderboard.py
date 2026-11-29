@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Updates the Frontier & Contributor Leaderboard section in README.md.
-
-- Always resolves record holders to GitHub `@handle` links (via `gh api` + noreply email fallback).
-- Displays `1k` & `1m` Callgrind Frontier (`Est. Cycles`, `Rust std`, `vs std`) AND
-  `10m`, `100m`, `1g`, `10g` Scale Frontier (`vs std` native speedup).
-"""
+"""Updates the unified 64-cell Frontier & Contributor Leaderboard in README.md (no collapse)."""
 import json
 import os
 import re
@@ -19,13 +14,16 @@ START_MARKER = "<!-- LEADERBOARD_START -->"
 END_MARKER = "<!-- LEADERBOARD_END -->"
 
 TYPES = ["int", "float", "str", "by"]
-CALLGRIND_PAIRS = [("1k", "1k"), ("1m", "1k"), ("1m", "1m")]
-SCALE_PAIRS = [
+
+# 16 realistic (input_size, mem_budget) cells x 4 types = 64 frontier cells in one unified table.
+FRONTIER_PAIRS = [
+    ("1k", "1k"),
+    ("1m", "1k"), ("1m", "1m"),
     ("10m", "1k"), ("10m", "1m"), ("10m", "10m"),
-    ("100m", "1k"), ("100m", "1m"), ("100m", "10m"), ("100m", "100m"),
-    ("1g", "1k"), ("1g", "1m"), ("1g", "10m"), ("1g", "100m"), ("1g", "1g"),
-    ("10g", "1k"), ("10g", "1m"), ("10g", "10m"), ("10g", "100m"), ("10g", "1g"), ("10g", "10g"),
-    ("100g", "1k"), ("100g", "1m"), ("100g", "10m"), ("100g", "100m"), ("100g", "1g"), ("100g", "10g"),
+    ("100m", "1m"), ("100m", "10m"), ("100m", "100m"),
+    ("1g", "10m"), ("1g", "100m"), ("1g", "1g"),
+    ("10g", "1g"), ("10g", "10g"),
+    ("100g", "1g"), ("100g", "10g"),
 ]
 
 _SHA_LOGIN_CACHE: dict[str, str] = {}
@@ -35,7 +33,6 @@ _SHA_PR_CACHE: dict[str, str] = {}
 def resolve_github_login(sha: str, email: str, fallback_name: str) -> str:
     if sha in _SHA_LOGIN_CACHE:
         return _SHA_LOGIN_CACHE[sha]
-    # 1. Try GitHub API (works whenever GH_TOKEN or `gh auth` is available)
     try:
         login = subprocess.check_output(
             ["gh", "api", f"repos/{REPO}/commits/{sha}", "--jq", ".author.login"],
@@ -47,12 +44,10 @@ def resolve_github_login(sha: str, email: str, fallback_name: str) -> str:
             return login
     except Exception:
         pass
-    # 2. Extract handle from GitHub noreply email (`12345+handle@users.noreply.github.com`)
     m = re.match(r"^(?:\d+\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com$", email.strip())
     if m:
         _SHA_LOGIN_CACHE[sha] = m.group(1)
         return m.group(1)
-    # 3. Fallback to repo owner if commit is by repo owner's local git name
     if "pierre" in fallback_name.lower() or "doulcet" in fallback_name.lower():
         _SHA_LOGIN_CACHE[sha] = "hexapode"
         return "hexapode"
@@ -86,7 +81,6 @@ def resolve_pr_md(full_sha: str, short_sha: str, subject: str) -> str:
 
 
 def git_meta(path: str) -> tuple[str, str, str]:
-    """Returns (github_login, pr_link_md, date_yyyy_mm_dd)."""
     try:
         out = subprocess.check_output(
             ["git", "log", "-1", "--format=%H|%h|%an|%ae|%cs|%s", "--", path],
@@ -117,55 +111,46 @@ def main():
     scale_entries = json.load(open(scale_path)).get("entries", {}) if scale_path.exists() else {}
 
     authors = Counter()
+    rows = []
 
-    cg_rows = []
     for dtype in TYPES:
-        for in_s, mem_s in CALLGRIND_PAIRS:
+        for in_s, mem_s in FRONTIER_PAIRS:
             target = f"{dtype}_{in_s}_{mem_s}"
             algo_path = f"fast_sort/src/algos/{target}.rs"
-            entry = cg_entries.get(target)
-            std_entry = std_entries.get(target)
+            cg = cg_entries.get(target)
+            std = std_entries.get(target)
+            sc = scale_entries.get(target)
 
-            cycles = entry["score"] if entry else None
-            std_cycles = std_entry["score"] if std_entry else None
-            cycles_md = f"`{cycles:,.0f}`" if cycles else "—"
-            std_md = f"`{std_cycles:,.0f}`" if std_cycles else "—"
-            if cycles and std_cycles and cycles > 0:
-                ratio = std_cycles / cycles
+            if cg:
+                cycles = cg["score"]
+                cycles_md = f"`{cycles:,.0f}`"
+                if std and cycles > 0:
+                    std_md = f"`{std['score']:,.0f}`"
+                    ratio = std["score"] / cycles
+                    vs_std_md = f"**{ratio:.2f}x**" if ratio >= 1.0 else f"{ratio:.2f}x"
+                else:
+                    std_md = "—"
+                    vs_std_md = "—"
+            elif sc and sc["score"] > 0:
+                cycles_md = "_native_"
+                std_md = "_native_"
+                ratio = 1.0 / sc["score"]
                 vs_std_md = f"**{ratio:.2f}x**" if ratio >= 1.0 else f"{ratio:.2f}x"
             else:
-                vs_std_md = "—"
-
-            login, pr_md, date_str = git_meta(algo_path)
-            if entry:
-                authors[login] += 1
-
-            cg_rows.append(
-                f"| [`{target}`]({algo_path}) | {cycles_md} | {std_md} | {vs_std_md} | {fmt_handle(login)} | {pr_md} | {date_str} |"
-            )
-
-    scale_rows = []
-    for dtype in TYPES:
-        for in_s, mem_s in SCALE_PAIRS:
-            target = f"{dtype}_{in_s}_{mem_s}"
-            algo_path = f"fast_sort/src/algos/{target}.rs"
-            entry = scale_entries.get(target)
-            if entry and entry["score"] > 0:
-                # Native scorecard stores candidate/std (lower is better); invert to show speedup vs std.
-                speedup = 1.0 / entry["score"]
-                vs_std_md = f"**{speedup:.2f}x**" if speedup >= 1.0 else f"{speedup:.2f}x"
-            else:
+                cycles_md = "_external_" if in_s == "100g" else "—"
+                std_md = "—"
                 vs_std_md = "—"
 
             login, pr_md, date_str = git_meta(algo_path)
             authors[login] += 1
-            scale_rows.append(
-                f"| [`{target}`]({algo_path}) | {vs_std_md} | {fmt_handle(login)} | {pr_md} | {date_str} |"
+
+            rows.append(
+                f"| [`{target}`]({algo_path}) | {cycles_md} | {std_md} | {vs_std_md} | {fmt_handle(login)} | {pr_md} | {date_str} |"
             )
 
     lines = [
         START_MARKER,
-        "_Deterministic evaluation via Valgrind Callgrind (`Estimated Cycles`, lower is better; 0.00% host-load noise). `vs std` > `1.00x` beats Rust's `slice::sort_unstable`._",
+        "_Deterministic Callgrind (`Estimated Cycles`, 0.00% host-load noise) for `1k`/`1m`, native interleaved vs `std` for `10m`–`10g`, and external disk-streaming for `100g`. `vs std` > `1.00x` beats Rust's `slice::sort_unstable`._",
         "",
         "### Top Contributors (Current Frontier Holders)",
         "",
@@ -177,27 +162,13 @@ def main():
 
     lines.extend([
         "",
-        "### Current Frontier — `1k` & `1m` (Callgrind `Estimated Cycles`)",
+        f"### Current Frontier ({len(rows)} Triplets)",
         "",
         "| Triplet (`type_input_mem`) | Est. Cycles | Rust std | vs std | Record Holder | PR | Since |",
         "| :--- | ---: | ---: | ---: | :--- | :--- | :--- |",
     ])
-    lines.extend(cg_rows)
-
-    lines.extend([
-        "",
-        "<details>",
-        "<summary><strong>Current Frontier — <code>10m</code>, <code>100m</code>, <code>1g</code>, <code>10g</code> &amp; <code>100g</code> (96 scale triplets, native vs <code>std</code>)</strong></summary>",
-        "",
-        "| Triplet (`type_input_mem`) | vs std (native) | Record Holder | PR | Since |",
-        "| :--- | ---: | :--- | :--- | :--- |",
-    ])
-    lines.extend(scale_rows)
-    lines.extend([
-        "",
-        "</details>",
-        END_MARKER,
-    ])
+    lines.extend(rows)
+    lines.append(END_MARKER)
 
     block = "\n".join(lines)
     content = README.read_text()
@@ -205,7 +176,7 @@ def main():
         before = content.split(START_MARKER)[0]
         after = content.split(END_MARKER)[1]
         README.write_text(before + block + after)
-        print(f"Updated leaderboard in {README} ({len(cg_rows)} Callgrind + {len(scale_rows)} scale cells).")
+        print(f"Updated unified leaderboard in {README} ({len(rows)} frontier cells).")
     else:
         print("Markers not found in README.md", file=sys.stderr)
         sys.exit(1)
