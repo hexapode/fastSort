@@ -132,7 +132,24 @@ jobs:
             exit "$GATE_RC"
           fi
 
-          # Auto-merge accepted PR into main (squash)
-          gh pr merge "${{ github.event.pull_request.number }}" --squash --delete-branch \
-            --subject "${{ github.event.pull_request.title }}" || \
-            echo "Note: auto-merge requires 'Allow GitHub Actions to create and approve pull requests' / merge permission in repo settings."
+          # Safety checks before auto-merge:
+          # 1. Verify PR has no merge conflicts and no new commits arrived during evaluation.
+          PR_NUM="${{ github.event.pull_request.number }}"
+          EVAL_HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          LIVE_HEAD_SHA="$(gh pr view "$PR_NUM" --json headRefOid --jq .headRefOid)"
+          MERGEABLE="$(gh pr view "$PR_NUM" --json mergeable --jq .mergeable)"
+
+          if [ "$LIVE_HEAD_SHA" != "$EVAL_HEAD_SHA" ]; then
+            echo "ABORTED: PR received new commits during evaluation ($EVAL_HEAD_SHA -> $LIVE_HEAD_SHA)."
+            exit 1
+          fi
+          if [ "$MERGEABLE" != "MERGEABLE" ]; then
+            echo "ABORTED: PR is not cleanly mergeable (state=$MERGEABLE). Please rebase onto main."
+            exit 1
+          fi
+
+          # 2. Auto-merge pinned to the exact evaluated commit SHA (blocks TOCTOU races).
+          gh pr merge "$PR_NUM" --squash --delete-branch \
+            --match-head-commit "$EVAL_HEAD_SHA" \
+            --subject "${{ github.event.pull_request.title }} (#${PR_NUM})" || \
+            echo "Note: auto-merge requires merge permission or rebase if main moved."
