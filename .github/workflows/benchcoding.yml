@@ -52,9 +52,17 @@ jobs:
           apt-get install -y --no-install-recommends gh
           rm -rf /var/lib/apt/lists/*
 
-      - name: Strict PR File Allowlist Guard (anti-tamper)
+      - name: Strict PR File Allowlist & Title Convention Guard
         if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
+          if ! echo "$PR_TITLE" | grep -qE '^perf\([a-z0-9_, -]+\)\[[0-9_.,]+[kKmMbB]?\]: .+'; then
+            echo "BLOCKED: PR title must match: perf(<target>)[<est_cycles>]: <description>"
+            echo "  Example: perf(float_1m_1m)[28081338884]: adaptive LSD radix sort"
+            echo "  Got:     $PR_TITLE"
+            exit 1
+          fi
           CHANGED="$(git diff --name-only origin/main...HEAD)"
           echo "Changed files:"
           echo "$CHANGED"

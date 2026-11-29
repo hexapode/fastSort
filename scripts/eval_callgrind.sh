@@ -84,6 +84,9 @@ PY
     valgrind --tool=callgrind \
       --cache-sim=yes \
       --branch-sim=yes \
+      --I1=32768,8,64 \
+      --D1=32768,8,64 \
+      --LL=8388608,16,64 \
       --collect-atstart=no \
       --toggle-collect="fast_sort::*" \
       --callgrind-out-file="$CG_OUT" \

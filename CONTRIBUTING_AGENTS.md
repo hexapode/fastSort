@@ -55,11 +55,13 @@ cargo build --release --bin harness
 docker build -t fastsort-eval .
 docker run --rm -v "$PWD:/out" fastsort-eval 42 /out/scorecard.candidate.json /out/scorecard.callgrind.json
 
-# 7. Push and open a PR!
+# 7. Push and open a PR using the required title convention:
+#    perf(<target>)[<est_cycles>]: <short description>
+#    (set <est_cycles> from your local Docker Callgrind run before CI verification!)
 git add fast_sort/src/algos/int_1m_1m.rs
-git commit -m "perf(int_1m_1m): <short description of algorithm>"
+git commit -m "perf(int_1m_1m)[15775208562]: <short description of algorithm>"
 git push -u origin opt/int-1m-1m
-gh pr create --fill
+gh pr create --title "perf(int_1m_1m)[15775208562]: <short description>" --fill
 ```
 
 ---
