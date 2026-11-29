@@ -77,18 +77,18 @@ _Deterministic evaluation via Valgrind Callgrind (`Estimated Cycles`, lower is b
 
 | Triplet (`type_input_mem`) | Est. Cycles | Rust std | vs std | Record Holder | PR | Since |
 | :--- | ---: | ---: | ---: | :--- | :--- | :--- |
-| [`int_1k_1k`](fast_sort/src/algos/int_1k_1k.rs) | `2,426,849,432` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
-| [`int_1m_1k`](fast_sort/src/algos/int_1m_1k.rs) | `105,661,449,248` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
-| [`int_1m_1m`](fast_sort/src/algos/int_1m_1m.rs) | `15,775,208,562` | — | — | [@hexapode](https://github.com/hexapode) | [#1](https://github.com/hexapode/fastSort/pull/1) | 2026-11-29 |
-| [`float_1k_1k`](fast_sort/src/algos/float_1k_1k.rs) | `3,097,464,752` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
-| [`float_1m_1k`](fast_sort/src/algos/float_1m_1k.rs) | `141,720,998,809` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
-| [`float_1m_1m`](fast_sort/src/algos/float_1m_1m.rs) | `141,721,481,769` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
-| [`str_1k_1k`](fast_sort/src/algos/str_1k_1k.rs) | `305,732,052` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
-| [`str_1m_1k`](fast_sort/src/algos/str_1m_1k.rs) | `18,560,836,852` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
-| [`str_1m_1m`](fast_sort/src/algos/str_1m_1m.rs) | `18,561,002,102` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
-| [`by_1k_1k`](fast_sort/src/algos/by_1k_1k.rs) | `584,923,420` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
-| [`by_1m_1k`](fast_sort/src/algos/by_1m_1k.rs) | `47,411,170,270` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
-| [`by_1m_1m`](fast_sort/src/algos/by_1m_1m.rs) | `47,420,578,260` | — | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_1k_1k`](fast_sort/src/algos/int_1k_1k.rs) | `2,426,849,432` | `808,580,668` | 0.33x | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_1m_1k`](fast_sort/src/algos/int_1m_1k.rs) | `105,661,449,248` | `18,900,723,648` | 0.18x | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_1m_1m`](fast_sort/src/algos/int_1m_1m.rs) | `15,775,208,562` | `18,900,723,648` | **1.20x** | [@hexapode](https://github.com/hexapode) | [#1](https://github.com/hexapode/fastSort/pull/1) | 2026-11-29 |
+| [`float_1k_1k`](fast_sort/src/algos/float_1k_1k.rs) | `3,097,464,752` | `1,467,305,591` | 0.47x | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_1m_1k`](fast_sort/src/algos/float_1m_1k.rs) | `141,720,998,809` | `29,358,151,236` | 0.21x | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_1m_1m`](fast_sort/src/algos/float_1m_1m.rs) | `141,721,481,769` | `29,358,151,236` | 0.21x | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_1k_1k`](fast_sort/src/algos/str_1k_1k.rs) | `305,732,052` | `270,174,026` | 0.88x | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_1m_1k`](fast_sort/src/algos/str_1m_1k.rs) | `18,560,836,852` | `12,085,720,465` | 0.65x | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_1m_1m`](fast_sort/src/algos/str_1m_1m.rs) | `18,561,002,102` | `12,085,720,465` | 0.65x | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_1k_1k`](fast_sort/src/algos/by_1k_1k.rs) | `584,923,420` | `317,324,404` | 0.54x | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_1m_1k`](fast_sort/src/algos/by_1m_1k.rs) | `47,411,170,270` | `11,434,636,257` | 0.24x | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_1m_1m`](fast_sort/src/algos/by_1m_1m.rs) | `47,420,578,260` | `11,434,636,257` | 0.24x | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 
 <details>
 <summary><strong>Current Frontier — <code>10m</code>, <code>100m</code> &amp; <code>1g</code> (48 triplets)</strong></summary>
