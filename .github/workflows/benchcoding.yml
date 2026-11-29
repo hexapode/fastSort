@@ -10,6 +10,12 @@ permissions:
   contents: write
   pull-requests: write
 
+# Serialize evaluations/merges so concurrent PRs targeting the same frontier cell
+# are always compared against the latest accepted winner (strictly keeping the best).
+concurrency:
+  group: fastsort-frontier-gate
+  cancel-in-progress: false
+
 jobs:
   eval:
     runs-on: ubuntu-24.04
@@ -82,9 +88,11 @@ jobs:
 
       - name: Update Baseline Scorecard & README Leaderboard (on main)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp scorecard.candidate.json scorecard.callgrind.json
-          python3 scripts/update_leaderboard.py scorecard.callgrind.json
+          python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
           git config user.name "fastSort-bot"
           git config user.email "fastsort-bot@users.noreply.github.com"
           git add scorecard.callgrind.json README.md

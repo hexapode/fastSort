@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Updates the Frontier & Contributor Leaderboard section in README.md.
 
-Columns:
-| Triplet | Est. Cycles | Rust std | vs std | Record Holder | PR | Since |
+- Always resolves record holders to GitHub `@handle` links (via `gh api` + noreply email fallback).
+- Displays `1k` & `1m` Callgrind Frontier (`Est. Cycles`, `Rust std`, `vs std`) AND
+  `10m`, `100m`, `1g`, `10g` Scale Frontier (`vs std` native speedup).
 """
 import json
 import os
@@ -23,14 +24,17 @@ SCALE_PAIRS = [
     ("10m", "1k"), ("10m", "1m"), ("10m", "10m"),
     ("100m", "1k"), ("100m", "1m"), ("100m", "10m"), ("100m", "100m"),
     ("1g", "1k"), ("1g", "1m"), ("1g", "10m"), ("1g", "100m"), ("1g", "1g"),
+    ("10g", "1k"), ("10g", "1m"), ("10g", "10m"), ("10g", "100m"), ("10g", "1g"), ("10g", "10g"),
 ]
 
 _SHA_LOGIN_CACHE: dict[str, str] = {}
+_SHA_PR_CACHE: dict[str, str] = {}
 
 
-def resolve_github_login(sha: str, fallback_name: str) -> str:
+def resolve_github_login(sha: str, email: str, fallback_name: str) -> str:
     if sha in _SHA_LOGIN_CACHE:
         return _SHA_LOGIN_CACHE[sha]
+    # 1. Try GitHub API (works whenever GH_TOKEN or `gh auth` is available)
     try:
         login = subprocess.check_output(
             ["gh", "api", f"repos/{REPO}/commits/{sha}", "--jq", ".author.login"],
@@ -42,40 +46,58 @@ def resolve_github_login(sha: str, fallback_name: str) -> str:
             return login
     except Exception:
         pass
+    # 2. Extract handle from GitHub noreply email (`12345+handle@users.noreply.github.com`)
+    m = re.match(r"^(?:\d+\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com$", email.strip())
+    if m:
+        _SHA_LOGIN_CACHE[sha] = m.group(1)
+        return m.group(1)
+    # 3. Fallback to repo owner if commit is by repo owner's local git name
+    if "pierre" in fallback_name.lower() or "doulcet" in fallback_name.lower():
+        _SHA_LOGIN_CACHE[sha] = "hexapode"
+        return "hexapode"
     _SHA_LOGIN_CACHE[sha] = fallback_name
     return fallback_name
 
 
-def git_meta(path: str) -> tuple[str, str, str, str]:
-    """Returns (github_login, pr_link_md, date_yyyy_mm_dd, full_sha)."""
+def resolve_pr_md(full_sha: str, short_sha: str, subject: str) -> str:
+    if full_sha in _SHA_PR_CACHE:
+        return _SHA_PR_CACHE[full_sha]
+    m = re.search(r"\(#(\d+)\)\s*$", subject)
+    pr_num = m.group(1) if m else ""
+    if not pr_num:
+        try:
+            api_pr = subprocess.check_output(
+                ["gh", "api", f"repos/{REPO}/commits/{full_sha}/pulls", "--jq", ".[0].number"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            if api_pr and api_pr != "null":
+                pr_num = api_pr
+        except Exception:
+            pass
+    md = (
+        f"[#{pr_num}](https://github.com/{REPO}/pull/{pr_num})"
+        if pr_num
+        else f"[`{short_sha}`](https://github.com/{REPO}/commit/{full_sha})"
+    )
+    _SHA_PR_CACHE[full_sha] = md
+    return md
+
+
+def git_meta(path: str) -> tuple[str, str, str]:
+    """Returns (github_login, pr_link_md, date_yyyy_mm_dd)."""
     try:
         out = subprocess.check_output(
-            ["git", "log", "-1", "--format=%H|%h|%an|%cs|%s", "--", path],
+            ["git", "log", "-1", "--format=%H|%h|%an|%ae|%cs|%s", "--", path],
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
-        full_sha, short_sha, author_name, date_str, subject = out.split("|", 4)
-        login = resolve_github_login(full_sha, author_name)
-        m = re.search(r"\(#(\d+)\)\s*$", subject)
-        pr_num = m.group(1) if m else ""
-        if not pr_num:
-            try:
-                api_pr = subprocess.check_output(
-                    ["gh", "api", f"repos/{REPO}/commits/{full_sha}/pulls", "--jq", ".[0].number"],
-                    text=True,
-                    stderr=subprocess.DEVNULL,
-                ).strip()
-                if api_pr and api_pr != "null":
-                    pr_num = api_pr
-            except Exception:
-                pass
-        if pr_num:
-            pr_md = f"[#{pr_num}](https://github.com/{REPO}/pull/{pr_num})"
-        else:
-            pr_md = f"[`{short_sha}`](https://github.com/{REPO}/commit/{full_sha})"
-        return login, pr_md, date_str, full_sha
+        full_sha, short_sha, author_name, author_email, date_str, subject = out.split("|", 5)
+        login = resolve_github_login(full_sha, author_email, author_name)
+        pr_md = resolve_pr_md(full_sha, short_sha, subject)
+        return login, pr_md, date_str
     except Exception:
-        return "baseline", "—", "—", ""
+        return "hexapode", "—", "—"
 
 
 def fmt_handle(login: str) -> str:
@@ -87,54 +109,57 @@ def fmt_handle(login: str) -> str:
 def main():
     cg_path = Path(sys.argv[1] if len(sys.argv) > 1 else "scorecard.callgrind.json")
     std_path = Path(sys.argv[2] if len(sys.argv) > 2 else "scorecard.std.json")
+    scale_path = Path(sys.argv[3] if len(sys.argv) > 3 else "scorecard.scale.json")
 
     cg_entries = json.load(open(cg_path)).get("entries", {}) if cg_path.exists() else {}
     std_entries = json.load(open(std_path)).get("entries", {}) if std_path.exists() else {}
+    scale_entries = json.load(open(scale_path)).get("entries", {}) if scale_path.exists() else {}
 
     authors = Counter()
 
-    def build_rows(pairs):
-        rows = []
-        for dtype in TYPES:
-            for in_s, mem_s in pairs:
-                target = f"{dtype}_{in_s}_{mem_s}"
-                algo_path = f"fast_sort/src/algos/{target}.rs"
-                entry = cg_entries.get(target)
-                std_entry = std_entries.get(target)
+    cg_rows = []
+    for dtype in TYPES:
+        for in_s, mem_s in CALLGRIND_PAIRS:
+            target = f"{dtype}_{in_s}_{mem_s}"
+            algo_path = f"fast_sort/src/algos/{target}.rs"
+            entry = cg_entries.get(target)
+            std_entry = std_entries.get(target)
 
-                if entry:
-                    cycles = entry["score"]
-                    cycles_md = f"`{cycles:,.0f}`"
-                else:
-                    cycles = None
-                    cycles_md = "—"
+            cycles = entry["score"] if entry else None
+            std_cycles = std_entry["score"] if std_entry else None
+            cycles_md = f"`{cycles:,.0f}`" if cycles else "—"
+            std_md = f"`{std_cycles:,.0f}`" if std_cycles else "—"
+            if cycles and std_cycles and cycles > 0:
+                ratio = std_cycles / cycles
+                vs_std_md = f"**{ratio:.2f}x**" if ratio >= 1.0 else f"{ratio:.2f}x"
+            else:
+                vs_std_md = "—"
 
-                if std_entry:
-                    std_cycles = std_entry["score"]
-                    std_md = f"`{std_cycles:,.0f}`"
-                else:
-                    std_cycles = None
-                    std_md = "—"
+            login, pr_md, date_str = git_meta(algo_path)
+            if entry:
+                authors[login] += 1
 
-                if cycles and std_cycles and cycles > 0:
-                    ratio = std_cycles / cycles
-                    vs_std_md = f"**{ratio:.2f}x**" if ratio >= 1.0 else f"{ratio:.2f}x"
-                else:
-                    vs_std_md = "—"
+            cg_rows.append(
+                f"| [`{target}`]({algo_path}) | {cycles_md} | {std_md} | {vs_std_md} | {fmt_handle(login)} | {pr_md} | {date_str} |"
+            )
 
-                login, pr_md, date_str, _ = git_meta(algo_path)
-                if entry and "(#" in pr_md:
-                    authors[login] += 1
-                elif entry:
-                    authors[login] += 1
+    scale_rows = []
+    for dtype in TYPES:
+        for in_s, mem_s in SCALE_PAIRS:
+            target = f"{dtype}_{in_s}_{mem_s}"
+            algo_path = f"fast_sort/src/algos/{target}.rs"
+            entry = scale_entries.get(target)
+            if entry and entry["score"] > 0:
+                # Native scorecard stores candidate/std (lower is better); invert to show speedup vs std.
+                speedup = 1.0 / entry["score"]
+                vs_std_md = f"**{speedup:.2f}x**" if speedup >= 1.0 else f"{speedup:.2f}x"
+            else:
+                vs_std_md = "—"
 
-                rows.append(
-                    f"| [`{target}`]({algo_path}) | {cycles_md} | {std_md} | {vs_std_md} | {fmt_handle(login)} | {pr_md} | {date_str} |"
-                )
-        return rows
-
-    cg_rows = build_rows(CALLGRIND_PAIRS)
-    scale_rows = build_rows(SCALE_PAIRS)
+            login, pr_md, date_str = git_meta(algo_path)
+            scale_rows.append(
+                f"| [`{target}`]({algo_path}) | {vs_std_md} | {fmt_handle(login)} | {pr_md} | {date_str} |"
+            )
 
     lines = [
         START_MARKER,
@@ -160,10 +185,10 @@ def main():
     lines.extend([
         "",
         "<details>",
-        "<summary><strong>Current Frontier — <code>10m</code>, <code>100m</code> &amp; <code>1g</code> (48 triplets)</strong></summary>",
+        "<summary><strong>Current Frontier — <code>10m</code>, <code>100m</code>, <code>1g</code> &amp; <code>10g</code> (72 scale triplets, native vs <code>std</code>)</strong></summary>",
         "",
-        "| Triplet (`type_input_mem`) | Est. Cycles | Rust std | vs std | Record Holder | PR | Since |",
-        "| :--- | ---: | ---: | ---: | :--- | :--- | :--- |",
+        "| Triplet (`type_input_mem`) | vs std (native) | Record Holder | PR | Since |",
+        "| :--- | ---: | :--- | :--- | :--- |",
     ])
     lines.extend(scale_rows)
     lines.extend([

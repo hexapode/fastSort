@@ -1,0 +1,88 @@
+name: Eval Scale Baseline (10m, 100m, 1g, 10g)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  eval-scale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    container:
+      image: rust:1.85-bookworm
+    env:
+      RUSTFLAGS: "-C target-cpu=generic"
+      EVAL_SEED: ${{ secrets.FASTSORT_EVAL_SEED || '42' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git safe.directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install Python and GitHub CLI
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 curl ca-certificates gnupg
+          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+            | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
+          chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+            > /etc/apt/sources.list.d/github-cli.list
+          apt-get update
+          apt-get install -y --no-install-recommends gh
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Build harness (release)
+        run: cargo build --release --bin harness
+
+      - name: Run incremental native interleaved scale benchmark (10m, 100m, 1g, 10g)
+        run: |
+          BASE_ARG=""
+          if [ -f "scorecard.scale.json" ]; then
+            BASE_ARG="--baseline scorecard.scale.json"
+          fi
+          ./target/release/harness bench --seed "$EVAL_SEED" \
+            --include-100m --include-1g --include-10g \
+            --filter _10 \
+            $BASE_ARG --out scorecard.scale.10.json
+          ./target/release/harness bench --seed "$EVAL_SEED" \
+            --include-100m --include-1g \
+            --filter _1g_ \
+            $BASE_ARG --out scorecard.scale.1g.json
+          python3 - <<'PY'
+          import json
+          a = json.load(open("scorecard.scale.10.json"))
+          b = json.load(open("scorecard.scale.1g.json"))
+          merged = {**a["entries"], **b["entries"]}
+          lines = ["{", f'  "mode": "{a["mode"]}",', f'  "seed": {a["seed"]},', '  "entries": {']
+          keys = sorted(merged.keys())
+          for idx, k in enumerate(keys):
+              e = merged[k]
+              comma = "," if idx + 1 < len(keys) else ""
+              lines.append(f'    "{k}": {{ "score": {e["score"]:.6f}, "hash": "{e["hash"]}" }}{comma}')
+          lines.extend(["  }", "}", ""])
+          open("scorecard.scale.json", "w").write("\n".join(lines))
+          print(f"Wrote scorecard.scale.json ({len(keys)} scale triplets)")
+          PY
+
+      - name: Update README Leaderboard and Commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
+          git config user.name "fastSort-bot"
+          git config user.email "fastsort-bot@users.noreply.github.com"
+          git add scorecard.scale.json README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(leaderboard): populate 10m/100m/1g/10g scale baseline [skip ci]"
+            git push
+          fi
