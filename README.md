@@ -71,7 +71,7 @@ _Deterministic evaluation via Valgrind Callgrind (`Estimated Cycles`, lower is b
 
 | Contributor | Frontier Cells Held |
 | :--- | ---: |
-| [@hexapode](https://github.com/hexapode) | 12 |
+| [@hexapode](https://github.com/hexapode) | 108 |
 
 ### Current Frontier — `1k` & `1m` (Callgrind `Estimated Cycles`)
 
@@ -91,7 +91,7 @@ _Deterministic evaluation via Valgrind Callgrind (`Estimated Cycles`, lower is b
 | [`by_1m_1m`](fast_sort/src/algos/by_1m_1m.rs) | `47,420,578,260` | `11,434,636,257` | 0.24x | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 
 <details>
-<summary><strong>Current Frontier — <code>10m</code>, <code>100m</code>, <code>1g</code> &amp; <code>10g</code> (72 scale triplets, native vs <code>std</code>)</strong></summary>
+<summary><strong>Current Frontier — <code>10m</code>, <code>100m</code>, <code>1g</code>, <code>10g</code> &amp; <code>100g</code> (96 scale triplets, native vs <code>std</code>)</strong></summary>
 
 | Triplet (`type_input_mem`) | vs std (native) | Record Holder | PR | Since |
 | :--- | ---: | :--- | :--- | :--- |
@@ -113,6 +113,12 @@ _Deterministic evaluation via Valgrind Callgrind (`Estimated Cycles`, lower is b
 | [`int_10g_100m`](fast_sort/src/algos/int_10g_100m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`int_10g_1g`](fast_sort/src/algos/int_10g_1g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`int_10g_10g`](fast_sort/src/algos/int_10g_10g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_100g_1k`](fast_sort/src/algos/int_100g_1k.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_100g_1m`](fast_sort/src/algos/int_100g_1m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_100g_10m`](fast_sort/src/algos/int_100g_10m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_100g_100m`](fast_sort/src/algos/int_100g_100m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_100g_1g`](fast_sort/src/algos/int_100g_1g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`int_100g_10g`](fast_sort/src/algos/int_100g_10g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`float_10m_1k`](fast_sort/src/algos/float_10m_1k.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`float_10m_1m`](fast_sort/src/algos/float_10m_1m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`float_10m_10m`](fast_sort/src/algos/float_10m_10m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
@@ -131,6 +137,12 @@ _Deterministic evaluation via Valgrind Callgrind (`Estimated Cycles`, lower is b
 | [`float_10g_100m`](fast_sort/src/algos/float_10g_100m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`float_10g_1g`](fast_sort/src/algos/float_10g_1g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`float_10g_10g`](fast_sort/src/algos/float_10g_10g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_100g_1k`](fast_sort/src/algos/float_100g_1k.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_100g_1m`](fast_sort/src/algos/float_100g_1m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_100g_10m`](fast_sort/src/algos/float_100g_10m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_100g_100m`](fast_sort/src/algos/float_100g_100m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_100g_1g`](fast_sort/src/algos/float_100g_1g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`float_100g_10g`](fast_sort/src/algos/float_100g_10g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`str_10m_1k`](fast_sort/src/algos/str_10m_1k.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`str_10m_1m`](fast_sort/src/algos/str_10m_1m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`str_10m_10m`](fast_sort/src/algos/str_10m_10m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
@@ -149,6 +161,12 @@ _Deterministic evaluation via Valgrind Callgrind (`Estimated Cycles`, lower is b
 | [`str_10g_100m`](fast_sort/src/algos/str_10g_100m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`str_10g_1g`](fast_sort/src/algos/str_10g_1g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`str_10g_10g`](fast_sort/src/algos/str_10g_10g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_100g_1k`](fast_sort/src/algos/str_100g_1k.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_100g_1m`](fast_sort/src/algos/str_100g_1m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_100g_10m`](fast_sort/src/algos/str_100g_10m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_100g_100m`](fast_sort/src/algos/str_100g_100m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_100g_1g`](fast_sort/src/algos/str_100g_1g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`str_100g_10g`](fast_sort/src/algos/str_100g_10g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`by_10m_1k`](fast_sort/src/algos/by_10m_1k.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`by_10m_1m`](fast_sort/src/algos/by_10m_1m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`by_10m_10m`](fast_sort/src/algos/by_10m_10m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
@@ -167,6 +185,12 @@ _Deterministic evaluation via Valgrind Callgrind (`Estimated Cycles`, lower is b
 | [`by_10g_100m`](fast_sort/src/algos/by_10g_100m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`by_10g_1g`](fast_sort/src/algos/by_10g_1g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 | [`by_10g_10g`](fast_sort/src/algos/by_10g_10g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_100g_1k`](fast_sort/src/algos/by_100g_1k.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_100g_1m`](fast_sort/src/algos/by_100g_1m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_100g_10m`](fast_sort/src/algos/by_100g_10m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_100g_100m`](fast_sort/src/algos/by_100g_100m.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_100g_1g`](fast_sort/src/algos/by_100g_1g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
+| [`by_100g_10g`](fast_sort/src/algos/by_100g_10g.rs) | — | [@hexapode](https://github.com/hexapode) | [`cdbb839`](https://github.com/hexapode/fastSort/commit/cdbb839b06c65963f55dc7a97910f7f11cf87c90) | 2026-11-29 |
 
 </details>
 <!-- LEADERBOARD_END -->

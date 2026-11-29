@@ -25,6 +25,7 @@ SCALE_PAIRS = [
     ("100m", "1k"), ("100m", "1m"), ("100m", "10m"), ("100m", "100m"),
     ("1g", "1k"), ("1g", "1m"), ("1g", "10m"), ("1g", "100m"), ("1g", "1g"),
     ("10g", "1k"), ("10g", "1m"), ("10g", "10m"), ("10g", "100m"), ("10g", "1g"), ("10g", "10g"),
+    ("100g", "1k"), ("100g", "1m"), ("100g", "10m"), ("100g", "100m"), ("100g", "1g"), ("100g", "10g"),
 ]
 
 _SHA_LOGIN_CACHE: dict[str, str] = {}
@@ -157,6 +158,7 @@ def main():
                 vs_std_md = "—"
 
             login, pr_md, date_str = git_meta(algo_path)
+            authors[login] += 1
             scale_rows.append(
                 f"| [`{target}`]({algo_path}) | {vs_std_md} | {fmt_handle(login)} | {pr_md} | {date_str} |"
             )
@@ -185,7 +187,7 @@ def main():
     lines.extend([
         "",
         "<details>",
-        "<summary><strong>Current Frontier — <code>10m</code>, <code>100m</code>, <code>1g</code> &amp; <code>10g</code> (72 scale triplets, native vs <code>std</code>)</strong></summary>",
+        "<summary><strong>Current Frontier — <code>10m</code>, <code>100m</code>, <code>1g</code>, <code>10g</code> &amp; <code>100g</code> (96 scale triplets, native vs <code>std</code>)</strong></summary>",
         "",
         "| Triplet (`type_input_mem`) | vs std (native) | Record Holder | PR | Since |",
         "| :--- | ---: | :--- | :--- | :--- |",
