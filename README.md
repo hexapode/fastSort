@@ -1,6 +1,6 @@
 # fastSort
 
-**The fastest safe, zero-dependency, memory-budget-aware sorting library for Rust.**
+**The Wanabee fastest safe, zero-dependency, memory-budget-aware sorting library for Rust.**
 
 `fast_sort` gives you drop-in, `#![no_std]`, `#![forbid(unsafe_code)]`, zero-allocation sorting functions specialized for your exact **data type**, **input size**, and **available RAM budget**—from `1 KB` embedded buffers up to `100 GB` datasets with at most `10 GB` scratch RAM.
 
