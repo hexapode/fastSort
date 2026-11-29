@@ -1,223 +1,250 @@
-//! Isolated specialist sort for `(float, input=1m, mem_budget=1k)`.
-//! Algorithm: Safe `#![no_std]` Pattern-Defeating Quicksort (pdqsort):
-//! - Shift-based insertion sort for small slices (<= 24)
-//! - Ninther (median-of-9) pivot selection for slices > 128
-//! - Hoare 2-way partition + equal-element fast-path + partial insertion sort for presorted inputs
-//! - Heapsort fallback guaranteeing O(N log N) worst-case and bounded stack
-
-use core::cmp::Ordering;
+//! In-place MSD radix sort over reversible IEEE-754 total-order keys.
+//! No allocation; bounded task storage, with two 2048-entry radix tables.
 
 #[inline(never)]
 pub fn sort_float_1m_1k(data: &mut [f64], _scratch: &mut [u8]) {
-    pdqsort(data);
-}
-
-#[inline(always)]
-fn is_less(a: &f64, b: &f64) -> bool {
-    a.total_cmp(b) == Ordering::Less
-}
-
-fn insertion_sort(v: &mut [f64]) {
-    for i in 1..v.len() {
-        let x = v[i];
-        let mut j = i;
-        while j > 0 && is_less(&x, &v[j - 1]) {
-            v[j] = v[j - 1];
-            j -= 1;
-        }
-        v[j] = x;
+    if data.len() < 2 {
+        return;
+    }
+    if data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt()) {
+        return;
+    }
+    if data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_lt()) {
+        data.reverse();
+        return;
+    }
+    if data.len() >= 4096 && data.len() <= u32::MAX as usize && count_small_alphabet(data) {
+        return;
+    }
+    if data.len() >= 32
+        && data[..32]
+            .windows(2)
+            .all(|p| !p[0].total_cmp(&p[1]).is_gt())
+        && partial_insertion(data, data.len() / 2)
+    {
+        return;
+    }
+    let mut different = 0u64;
+    let first = encode(data[0].to_bits());
+    for value in data.iter_mut() {
+        let key = encode(value.to_bits());
+        different |= key ^ first;
+        *value = f64::from_bits(key);
+    }
+    radix(data, different);
+    for value in data.iter_mut() {
+        let key = value.to_bits();
+        *value = f64::from_bits(key ^ ((key >> 63).wrapping_sub(1) | (1u64 << 63)));
     }
 }
 
-fn partial_insertion_sort(v: &mut [f64]) -> bool {
-    const MAX_STEPS: usize = 8;
-    let mut steps = 0usize;
-    for i in 1..v.len() {
-        if is_less(&v[i], &v[i - 1]) {
-            let x = v[i];
-            let mut j = i;
-            while j > 0 && is_less(&x, &v[j - 1]) {
-                v[j] = v[j - 1];
-                j -= 1;
-                steps += 1;
-                if steps > MAX_STEPS {
-                    v[j] = x;
-                    return false;
+#[inline(always)]
+fn encode(bits: u64) -> u64 {
+    bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn radix(data: &mut [f64], different: u64) {
+    // Overflow falls back to bounded-space heapsort for that bucket.
+    let mut pending = [(0usize, 0usize, 0u64); 4096];
+    pending[0] = (0, data.len(), different);
+    let mut used = 1;
+    let mut counts = [0usize; 2048];
+    let mut next = [0usize; 2048];
+    while used > 0 {
+        used -= 1;
+        let (base, limit, different) = pending[used];
+        let data = &mut data[base..limit];
+        if different == 0 || data.len() < 2 {
+            continue;
+        }
+        if data.len() <= 32 {
+            for i in 1..data.len() {
+                let key = data[i].to_bits();
+                let mut j = i;
+                while j > 0 && key < data[j - 1].to_bits() {
+                    data[j] = data[j - 1];
+                    j -= 1;
+                }
+                data[j] = f64::from_bits(key);
+            }
+            continue;
+        }
+        let bits = (usize::BITS - data.len().leading_zeros())
+            .saturating_sub(3)
+            .clamp(2, 11);
+        let bins = 1usize << bits;
+        let mask = bins as u64 - 1;
+        let shift = (63 - different.leading_zeros()).saturating_sub(bits - 1);
+        counts[..bins].fill(0);
+        for value in data.iter() {
+            counts[((value.to_bits() >> shift) & mask) as usize] += 1;
+        }
+
+        let mut sum = 0;
+        for b in 0..bins {
+            next[b] = sum;
+            sum += counts[b];
+        }
+        let mut start = 0;
+        for b in 0..bins {
+            let end = start + counts[b];
+            while next[b] < end {
+                let pos = next[b];
+                let mut value = data[pos];
+                loop {
+                    let dest = ((value.to_bits() >> shift) & mask) as usize;
+                    let index = next[dest];
+                    next[dest] += 1;
+                    let displaced = data[index];
+                    data[index] = value;
+                    value = displaced;
+                    if dest == b {
+                        break;
+                    }
                 }
             }
-            v[j] = x;
+            start = end;
+        }
+        if shift == 0 {
+            continue;
+        }
+        let mut start = 0;
+        for &count in &counts[..bins] {
+            let end = start + count;
+            if count > 1 {
+                let bucket = &data[start..end];
+                let first = bucket[0].to_bits();
+                let mut diff = 0;
+                for value in bucket.iter() {
+                    diff |= value.to_bits() ^ first;
+                }
+                if diff != 0 {
+                    if used < pending.len() {
+                        pending[used] = (base + start, base + end, diff);
+                        used += 1;
+                    } else {
+                        heap_keys(&mut data[start..end]);
+                    }
+                }
+            }
+            start = end;
+        }
+    }
+}
+
+#[inline(always)]
+fn sortable(bits: u64) -> u64 {
+    encode(bits)
+}
+#[inline(always)]
+fn unsortable(key: u64) -> u64 {
+    key ^ ((key >> 63).wrapping_sub(1) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn hash(key: u64) -> usize {
+    ((key ^ (key >> 32)).wrapping_mul(0x9e3779b97f4a7c15) >> 53) as usize
+}
+
+#[inline(always)]
+fn count_small_alphabet(data: &mut [f64]) -> bool {
+    // The caller bounds n by u32::MAX. Exceeding either dictionary capacity or
+    // the probe limit aborts before any input is changed.
+    let mut keys = [0u64; 2048];
+    let mut counts = [0u32; 2048];
+    let mut ordered = [0u64; 512];
+    let mut distinct = 0;
+    for value in data.iter() {
+        let key = sortable(value.to_bits());
+        let mut slot = hash(key);
+        let mut probes = 0;
+        while counts[slot] != 0 && keys[slot] != key {
+            probes += 1;
+            if probes > 16 {
+                return false;
+            }
+            slot = (slot + 1) & 2047;
+        }
+        if counts[slot] == 0 {
+            if distinct == ordered.len() {
+                return false;
+            }
+            keys[slot] = key;
+            ordered[distinct] = key;
+            distinct += 1;
+        }
+        counts[slot] += 1;
+    }
+    for i in 1..distinct {
+        let key = ordered[i];
+        let mut j = i;
+        while j > 0 && key < ordered[j - 1] {
+            ordered[j] = ordered[j - 1];
+            j -= 1;
+        }
+        ordered[j] = key;
+    }
+    let mut offset = 0;
+    for &key in &ordered[..distinct] {
+        let mut slot = hash(key);
+        while keys[slot] != key {
+            slot = (slot + 1) & 2047;
+        }
+        let end = offset + counts[slot] as usize;
+        data[offset..end].fill(f64::from_bits(unsortable(key)));
+        offset = end;
+    }
+    true
+}
+
+#[inline(always)]
+fn partial_insertion(data: &mut [f64], budget: usize) -> bool {
+    // Finish each insertion before checking the budget, preserving the input
+    // multiset if the radix fallback is needed. At most one extra run is moved.
+    let mut moves = 0;
+    for i in 1..data.len() {
+        let value = data[i];
+        let key = sortable(value.to_bits());
+        let mut j = i;
+        while j > 0 && key < sortable(data[j - 1].to_bits()) {
+            data[j] = data[j - 1];
+            j -= 1;
+            moves += 1;
+        }
+        data[j] = value;
+        if moves > budget {
+            return false;
         }
     }
     true
 }
 
-fn heapsort(v: &mut [f64]) {
-    let len = v.len();
-    if len <= 1 {
-        return;
-    }
-    for start in (0..len / 2).rev() {
-        sift_down(v, start, len);
-    }
-    for end in (1..len).rev() {
-        v.swap(0, end);
-        sift_down(v, 0, end);
-    }
-}
-
-fn sift_down(v: &mut [f64], mut root: usize, end: usize) {
-    loop {
-        let left = 2 * root + 1;
-        if left >= end {
-            break;
-        }
-        let right = left + 1;
-        let mut child = left;
-        if right < end && is_less(&v[left], &v[right]) {
-            child = right;
-        }
-        if !is_less(&v[root], &v[child]) {
-            break;
-        }
-        v.swap(root, child);
-        root = child;
-    }
-}
-
 #[inline(always)]
-fn sort3(v: &mut [f64], a: usize, b: usize, c: usize) {
-    if is_less(&v[b], &v[a]) { v.swap(a, b); }
-    if is_less(&v[c], &v[b]) {
-        v.swap(b, c);
-        if is_less(&v[b], &v[a]) { v.swap(a, b); }
+fn heap_keys(a: &mut [f64]) {
+    for start in (0..a.len() / 2).rev() {
+        sift_keys(a, start, a.len());
+    }
+    for end in (1..a.len()).rev() {
+        a.swap(0, end);
+        sift_keys(a, 0, end);
     }
 }
-
-fn choose_pivot(v: &mut [f64]) {
-    let len = v.len();
-    let mid = len / 2;
-    let last = len - 1;
-    if len > 128 {
-        let s = len / 8;
-        sort3(v, 0, s, s * 2);
-        sort3(v, mid - s, mid, mid + s);
-        sort3(v, last - s * 2, last - s, last);
-        sort3(v, s, mid, last - s);
-        v.swap(0, mid);
-    } else {
-        sort3(v, 0, mid, last);
-        v.swap(0, mid);
-    }
-}
-
-fn partition_equal(v: &mut [f64]) -> usize {
-    let pivot = v[0];
-    let mut l = 1usize;
-    let mut r = v.len();
+#[inline(always)]
+fn sift_keys(a: &mut [f64], mut root: usize, end: usize) {
     loop {
-        while l < r && !is_less(&pivot, &v[l]) { l += 1; }
-        while l < r && is_less(&pivot, &v[r - 1]) { r -= 1; }
-        if l >= r { break; }
-        r -= 1;
-        v.swap(l, r);
-        l += 1;
-    }
-    l
-}
-
-fn partition_hoare(v: &mut [f64]) -> (usize, bool) {
-    let pivot = v[0];
-    let mut l = 1usize;
-    let mut r = v.len();
-    while l < r && is_less(&v[l], &pivot) { l += 1; }
-    while l < r && !is_less(&v[r - 1], &pivot) { r -= 1; }
-    let already_partitioned = l >= r;
-    while l < r {
-        r -= 1;
-        v.swap(l, r);
-        l += 1;
-        while l < r && is_less(&v[l], &pivot) { l += 1; }
-        while l < r && !is_less(&v[r - 1], &pivot) { r -= 1; }
-    }
-    let pivot_pos = l - 1;
-    v.swap(0, pivot_pos);
-    (pivot_pos, already_partitioned)
-}
-
-fn pdqsort(v: &mut [f64]) {
-    let len = v.len();
-    if len <= 24 {
-        insertion_sort(v);
-        return;
-    }
-
-    let limit = (usize::BITS - len.leading_zeros()) as usize;
-    let mut stack = [(0usize, 0usize, 0usize, false); 128];
-    let mut sp = 0usize;
-    stack[sp] = (0, len, limit, false);
-    sp += 1;
-
-    while sp > 0 {
-        sp -= 1;
-        let (mut lo, mut hi, mut bad_allowed, mut has_pred) = stack[sp];
-        loop {
-            let slen = hi - lo;
-            if slen <= 24 {
-                insertion_sort(&mut v[lo..hi]);
-                break;
-            }
-            if bad_allowed == 0 {
-                heapsort(&mut v[lo..hi]);
-                break;
-            }
-
-            choose_pivot(&mut v[lo..hi]);
-
-            if has_pred && !is_less(&v[lo - 1], &v[lo]) {
-                let p = partition_equal(&mut v[lo..hi]);
-                lo += p;
-                has_pred = true;
-                continue;
-            }
-
-            let (pivot_idx, already_partitioned) = partition_hoare(&mut v[lo..hi]);
-            if already_partitioned
-                && partial_insertion_sort(&mut v[lo..lo + pivot_idx])
-                && partial_insertion_sort(&mut v[lo + pivot_idx + 1..hi])
-            {
-                break;
-            }
-
-            let left_len = pivot_idx;
-            let right_lo = lo + pivot_idx + 1;
-            let right_len = hi - right_lo;
-
-            if left_len < slen / 8 || right_len < slen / 8 {
-                bad_allowed = bad_allowed.saturating_sub(1);
-                if left_len >= 24 {
-                    v.swap(lo, lo + left_len / 4);
-                    v.swap(lo + pivot_idx - 1, lo + pivot_idx - left_len / 4);
-                }
-                if right_len >= 24 {
-                    v.swap(right_lo, right_lo + right_len / 4);
-                    v.swap(hi - 1, hi - 1 - right_len / 4);
-                }
-            }
-
-            if left_len > right_len {
-                if left_len > 1 && sp < stack.len() {
-                    stack[sp] = (lo, lo + pivot_idx, bad_allowed, has_pred);
-                    sp += 1;
-                }
-                lo = right_lo;
-                has_pred = true;
-            } else {
-                if right_len > 1 && sp < stack.len() {
-                    stack[sp] = (right_lo, hi, bad_allowed, true);
-                    sp += 1;
-                }
-                hi = lo + pivot_idx;
-            }
+        let left = root * 2 + 1;
+        if left >= end {
+            return;
         }
+        let mut child = left;
+        if left + 1 < end && a[left].to_bits() < a[left + 1].to_bits() {
+            child = left + 1;
+        }
+        if a[root].to_bits() >= a[child].to_bits() {
+            return;
+        }
+        a.swap(root, child);
+        root = child;
     }
 }
