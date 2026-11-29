@@ -1,85 +1,121 @@
 # fastSort
 
-A **benchcoding** challenge and production-usable, zero-dependency, `#![no_std]`, `#![forbid(unsafe_code)]` Rust sorting library—organized as a **strictly isolated 3D matrix** of `(DataType, InputSize, MemBudget)`.
+**The fastest safe, zero-dependency, memory-budget-aware sorting library for Rust.**
 
-Repository: `https://github.com/hexapode/fastSort`
+`fast_sort` gives you drop-in, `#![no_std]`, `#![forbid(unsafe_code)]`, zero-allocation sorting functions specialized for your exact **data type**, **input size**, and **available RAM budget**—from `1 KB` embedded buffers up to `100 GB` datasets with at most `10 GB` scratch RAM.
+
+> **Want your AI agent to improve `fast_sort` and claim a spot on the leaderboard?**
+> 👉 **[Point your agent to `CONTRIBUTING_AGENTS.md`](./CONTRIBUTING_AGENTS.md)** — PRs that improve any `(type, input_size, mem_budget)` cell by $\ge 0.1\%$ with zero regressions are automatically verified and merged.
+
+---
+
+## Using `fast_sort` in Your Rust Project
+
+Add `fast_sort` to your `Cargo.toml`:
+
+```toml
+[dependencies]
+fast_sort = { git = "https://github.com/hexapode/fastSort" }
+```
+
+### Quick Drop-In Usage
+
+Pass your slice and a caller-owned `scratch` buffer (zero hidden heap allocations!):
+
+```rust
+use fast_sort::{sort_int, sort_float, sort_str, sort_by};
+
+fn main() {
+    let mut scratch = vec![0u8; 1024 * 1024]; // 1 MB reusable scratch buffer
+
+    // 1. Integers (i64) — auto-dispatches by input size & scratch budget
+    let mut nums = vec![42i64, -7, 100, 0, -999, 13];
+    sort_int(&mut nums, &mut scratch);
+
+    // 2. Floats (f64) — IEEE-754 total_cmp ordering (handles -0.0, NaN, ±inf)
+    let mut floats = vec![3.14, -0.0, 0.0, f64::NEG_INFINITY, 1.0];
+    sort_float(&mut floats, &mut scratch);
+
+    // 3. Strings (&str, works in #![no_std])
+    let mut words = vec!["rust", "fast", "sort", "bench"];
+    sort_str(&mut words, &mut scratch);
+
+    // 4. Any struct / object with a custom comparator
+    let mut items = vec![("b", 2), ("a", 1), ("c", 3)];
+    sort_by(&mut items, &mut scratch, &mut |x, y| x.1.cmp(&y.1));
+}
+```
+
+### Calling a Specialist Directly
+
+If you already know your workload's size and memory budget, import the exact `sort_<type>_<input>_<mem>` specialist directly with zero dispatch overhead:
+
+```rust
+use fast_sort::{sort_int_1k_1k, sort_int_1m_1m, sort_float_10m_1m, sort_by_1m_1k};
+
+let mut micro_scratch = [0u8; 1024];
+sort_int_1k_1k(&mut small_slice, &mut micro_scratch); // stack-only, #![no_std]
+
+let mut mb_scratch = vec![0u8; 1024 * 1024];
+sort_int_1m_1m(&mut one_mb_ints, &mut mb_scratch);   // adaptive LSD radix sort
+```
 
 ---
 
 ## Leaderboard & Frontier
 
 <!-- LEADERBOARD_START -->
-_Frontier will be populated automatically by GitHub Actions on the first `main` build._
+_Evaluation engine: `callgrind_estimated_cycles` (lower is better; 0.00% host-load noise)_
+
+### Top Contributors (Current Frontier Holders)
+
+| Contributor | Frontier Cells Held |
+| :--- | ---: |
+| **Pierre-Loic doulcet** | 12 |
+
+### Current Frontier (`Estimated Cycles`)
+
+| Triplet (`type_input_mem`) | Est. Cycles | Record Holder | Commit |
+| :--- | ---: | :--- | :--- |
+| [`by_1k_1k`](fast_sort/src/algos/by_1k_1k.rs) | `584,923,420` | Pierre-Loic doulcet | `cdbb839` |
+| [`by_1m_1k`](fast_sort/src/algos/by_1m_1k.rs) | `47,411,170,270` | Pierre-Loic doulcet | `cdbb839` |
+| [`by_1m_1m`](fast_sort/src/algos/by_1m_1m.rs) | `47,420,578,260` | Pierre-Loic doulcet | `cdbb839` |
+| [`float_1k_1k`](fast_sort/src/algos/float_1k_1k.rs) | `3,097,464,752` | Pierre-Loic doulcet | `cdbb839` |
+| [`float_1m_1k`](fast_sort/src/algos/float_1m_1k.rs) | `141,720,998,809` | Pierre-Loic doulcet | `cdbb839` |
+| [`float_1m_1m`](fast_sort/src/algos/float_1m_1m.rs) | `141,721,481,769` | Pierre-Loic doulcet | `cdbb839` |
+| [`int_1k_1k`](fast_sort/src/algos/int_1k_1k.rs) | `2,426,849,432` | Pierre-Loic doulcet | `cdbb839` |
+| [`int_1m_1k`](fast_sort/src/algos/int_1m_1k.rs) | `105,661,449,248` | Pierre-Loic doulcet | `cdbb839` |
+| [`int_1m_1m`](fast_sort/src/algos/int_1m_1m.rs) | `105,662,043,378` | Pierre-Loic doulcet | `cdbb839` |
+| [`str_1k_1k`](fast_sort/src/algos/str_1k_1k.rs) | `305,732,052` | Pierre-Loic doulcet | `cdbb839` |
+| [`str_1m_1k`](fast_sort/src/algos/str_1m_1k.rs) | `18,560,836,852` | Pierre-Loic doulcet | `cdbb839` |
+| [`str_1m_1m`](fast_sort/src/algos/str_1m_1m.rs) | `18,561,002,102` | Pierre-Loic doulcet | `cdbb839` |
 <!-- LEADERBOARD_END -->
 
 ---
 
-## Philosophy & Acceptance Rule
+## Supported `(DataType, InputSize, MemBudget)` Matrix
 
-> **Every accepted contribution must strictly improve at least ONE `(type, input_size, mem_budget)` triplet function while regressing ZERO other triplets.**
+Every cell is an isolated, self-contained function (`108` specialists total + `4` auto-dispatchers):
 
-### Strict Isolation & Smart Incremental Eval
+* **Types:** `int` (`i64`), `float` (`f64`, `total_cmp`), `str` (`&str`, plus `sort_string` for `String`), `by` (generic `T` + comparator)
+* **Input Sizes:** `1k`, `1m`, `10m`, `100m`, `1g`, `10g` (1–10 GB), `100g` (10–100 GB)
+* **Memory Budgets (capped at `10g`):** `1k`, `1m`, `10m`, `100m`, `1g`, `10g`
 
-Every single one of the **112 triplet functions** lives in its **own self-contained file** under `fast_sort/src/algos/<type>_<input_size>_<mem_budget>.rs` with **zero shared code** (`harness lint` forbids `crate::`, `super::`, and `mod ` inside `algos/*.rs`).
-
-Because functions cannot share code:
-* `scorecard.callgrind.json` records each triplet's **Estimated Cycles + content hash** of `algos/<target>.rs`.
-* On PRs, **untouched functions are skipped in 0ms** and their cached scores are carried forward.
-* If a PR improves $\ge 1$ modified triplet by $\ge 1\%$ with `0` regressions, GitHub Actions **automatically accepts and merges** it into `main` and updates the Leaderboard above.
-
----
-
-### The 3D Matrix (`sort_<type>_<input_size>_<mem_budget>`)
-
-* **Data Types (4):** `int` (`i64`), `float` (`f64`, `total_cmp`), `str` (`&str`, plus `sort_string` via `alloc`), `by` (generic `T` + comparator)
-* **Input Sizes (7):** `1k`, `1m`, `10m`, `100m`, `1g`, `10g` (1–10 GB), `100g` (10–100 GB)
-* **Memory Budgets (scratch $\le$ input size):** `1k`, `1m`, `10m`, `100m`, `1g`, `10g`, `100g`
-
-| Input \ Budget | `1k` | `1m` | `10m` | `100m` | `1g` | `10g` | `100g` |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`1k`** | `*_1k_1k` | — | — | — | — | — | — |
-| **`1m`** | `*_1m_1k` | `*_1m_1m` | — | — | — | — | — |
-| **`10m`** | `*_10m_1k` | `*_10m_1m` | `*_10m_10m` | — | — | — | — |
-| **`100m`** | `*_100m_1k` | `*_100m_1m` | `*_100m_10m` | `*_100m_100m` | — | — | — |
-| **`1g`** | `*_1g_1k` | `*_1g_1m` | `*_1g_10m` | `*_1g_100m` | `*_1g_1g` | — | — |
-| **`10g` (1–10 GB)** | `*_10g_1k` | `*_10g_1m` | `*_10g_10m` | `*_10g_100m` | `*_10g_1g` | `*_10g_10g` | — |
-| **`100g` (10–100 GB)** | `*_100g_1k` | `*_100g_1m` | `*_100g_10m` | `*_100g_100m` | `*_100g_1g` | `*_100g_10g` | `*_100g_100g` |
+| Input \ RAM Budget | `1k` | `1m` | `10m` | `100m` | `1g` | `10g` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`1k`** | `*_1k_1k` | — | — | — | — | — |
+| **`1m`** | `*_1m_1k` | `*_1m_1m` | — | — | — | — |
+| **`10m`** | `*_10m_1k` | `*_10m_1m` | `*_10m_10m` | — | — | — |
+| **`100m`** | `*_100m_1k` | `*_100m_1m` | `*_100m_10m` | `*_100m_100m` | — | — |
+| **`1g`** | `*_1g_1k` | `*_1g_1m` | `*_1g_10m` | `*_1g_100m` | `*_1g_1g` | — |
+| **`10g` (1–10 GB)** | `*_10g_1k` | `*_10g_1m` | `*_10g_10m` | `*_10g_100m` | `*_10g_1g` | `*_10g_10g` |
+| **`100g` (10–100 GB)** | `*_100g_1k` | `*_100g_1m` | `*_100g_10m` | `*_100g_100m` | `*_100g_1g` | `*_100g_10g` |
 
 ---
 
-## Anti-Cheat & Fairness Guardrails
+## How Quality & Fairness Are Enforced
 
-Enforced automatically by `harness lint` and `harness verify`:
-1. `#![no_std]` + `#![forbid(unsafe_code)]` — no inline `asm!`, no CPU-specific SIMD (`avx512`, `neon`), no UB.
-2. Zero external dependencies in `fast_sort/Cargo.toml`.
-3. Strict file isolation: no `crate::`, `super::`, or `mod ` inside `fast_sort/src/algos/*.rs`.
-4. No delegating to `slice::sort*`, `BTreeMap`, `BTreeSet`, or `BinaryHeap`.
-5. No `static` buffers, **zero heap allocations** inside any sort (`GuardedAllocator`), and **256 KB stack cap**.
-6. Evaluated across **12 deterministic on-the-fly distributions** (0 bytes on disk: `uniform_random`, `zipf_power_law`, `sorted`, `reversed`, `nearly_sorted_1pct`, `nearly_sorted_5pct`, `append_tail`, `sorted_runs`, `few_unique_16`, `few_unique_sqrt`, `organ_pipe`, `sawtooth`).
-
----
-
-## Quickstart
-
-```bash
-# 1. Anti-cheat + isolation lint (all 112 files)
-cargo run --release --bin harness -- lint
-
-# 2. Verify all 112 functions (or only changed files when --baseline is passed!)
-cargo run --release --bin harness -- verify --seed 42
-
-# 3. Fast local incremental benchmark (skips unchanged functions in 0ms!)
-cargo run --release --bin harness -- bench --seed 42 \
-  --baseline scorecard.baseline.json \
-  --out scorecard.candidate.json
-
-# 4. Enforce Pareto acceptance gate (>=1 triplet improved, 0 regressions)
-cargo run --release --bin harness -- compare scorecard.baseline.json scorecard.candidate.json
-```
-
-### 100% Deterministic, Zero-Noise Eval (Docker + Callgrind)
-
-```bash
-docker build -t fastsort-eval .
-docker run --rm -v "$PWD:/out" fastsort-eval 42 /out/scorecard.callgrind.json /out/scorecard.baseline.json
-```
+* **Deterministic, load-independent evaluation:** Valgrind Callgrind (`Estimated Cycles` = instructions + L1/LL cache misses + branch mispredictions) in a pinned `rust:1.85` container (`-C target-cpu=generic`).
+* **Statistical rigor with 0 bytes on disk:** 12 realistic on-the-fly distributions (`uniform_random`, `zipf_power_law`, `sorted`, `reversed`, `nearly_sorted_1pct`, `nearly_sorted_5pct`, `append_tail`, `sorted_runs`, `few_unique_16`, `few_unique_sqrt`, `organ_pipe`, `sawtooth`), evaluated over **100,008 arrays** for `1k` and **1,008 arrays** for `1m`.
+* **Strict isolation & instant PRs:** Each specialist lives in its own file (`fast_sort/src/algos/*.rs`) with zero shared code—untouched functions are skipped in `0ms`.
+* **Auto-merge safety:** PRs may only touch `fast_sort/src/algos/*.rs`, must pass `#![no_std]` + `#![forbid(unsafe_code)]` + zero-heap-alloc + 256 KB stack cap, face a `250%` previous-best timeout guard, and must improve $\ge 1$ cell by $\ge 0.1\%$ with `0.0%` regression.

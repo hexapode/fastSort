@@ -14,7 +14,7 @@ pub const ALL_SIZE_PAIRS: &[(&str, &str)] = &[
     ("100m", "1k"), ("100m", "1m"), ("100m", "10m"), ("100m", "100m"),
     ("1g", "1k"), ("1g", "1m"), ("1g", "10m"), ("1g", "100m"), ("1g", "1g"),
     ("10g", "1k"), ("10g", "1m"), ("10g", "10m"), ("10g", "100m"), ("10g", "1g"), ("10g", "10g"),
-    ("100g", "1k"), ("100g", "1m"), ("100g", "10m"), ("100g", "100m"), ("100g", "1g"), ("100g", "10g"), ("100g", "100g"),
+    ("100g", "1k"), ("100g", "1m"), ("100g", "10m"), ("100g", "100m"), ("100g", "1g"), ("100g", "10g"),
 ];
 
 pub fn dispatch_int(name: &str, data: &mut [i64], scratch: &mut [u8]) {
@@ -46,7 +46,6 @@ pub fn dispatch_int(name: &str, data: &mut [i64], scratch: &mut [u8]) {
         "int_100g_100m" => fast_sort::sort_int_100g_100m(data, scratch),
         "int_100g_1g" => fast_sort::sort_int_100g_1g(data, scratch),
         "int_100g_10g" => fast_sort::sort_int_100g_10g(data, scratch),
-        "int_100g_100g" => fast_sort::sort_int_100g_100g(data, scratch),
         _ => unreachable!("unknown int target {}", name),
     }
 }
@@ -80,7 +79,6 @@ pub fn dispatch_float(name: &str, data: &mut [f64], scratch: &mut [u8]) {
         "float_100g_100m" => fast_sort::sort_float_100g_100m(data, scratch),
         "float_100g_1g" => fast_sort::sort_float_100g_1g(data, scratch),
         "float_100g_10g" => fast_sort::sort_float_100g_10g(data, scratch),
-        "float_100g_100g" => fast_sort::sort_float_100g_100g(data, scratch),
         _ => unreachable!("unknown float target {}", name),
     }
 }
@@ -114,7 +112,6 @@ pub fn dispatch_str<'a>(name: &str, data: &mut [&'a str], scratch: &mut [u8]) {
         "str_100g_100m" => fast_sort::sort_str_100g_100m(data, scratch),
         "str_100g_1g" => fast_sort::sort_str_100g_1g(data, scratch),
         "str_100g_10g" => fast_sort::sort_str_100g_10g(data, scratch),
-        "str_100g_100g" => fast_sort::sort_str_100g_100g(data, scratch),
         _ => unreachable!("unknown str target {}", name),
     }
 }
@@ -151,7 +148,6 @@ where
         "by_100g_100m" => fast_sort::sort_by_100g_100m(data, scratch, cmp),
         "by_100g_1g" => fast_sort::sort_by_100g_1g(data, scratch, cmp),
         "by_100g_10g" => fast_sort::sort_by_100g_10g(data, scratch, cmp),
-        "by_100g_100g" => fast_sort::sort_by_100g_100g(data, scratch, cmp),
         _ => unreachable!("unknown generic target {}", name),
     }
 }

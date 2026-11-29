@@ -67,8 +67,7 @@ macro_rules! dispatch_matrix {
             else if mem_b >= B_1M as u64 { paste_call!($prefix, 10g, 1m, ($($args),+)); }
             else { paste_call!($prefix, 10g, 1k, ($($args),+)); }
         } else {
-            if mem_b >= sizes::B_100G { paste_call!($prefix, 100g, 100g, ($($args),+)); }
-            else if mem_b >= B_10G { paste_call!($prefix, 100g, 10g, ($($args),+)); }
+            if mem_b >= B_10G { paste_call!($prefix, 100g, 10g, ($($args),+)); }
             else if mem_b >= B_1G as u64 { paste_call!($prefix, 100g, 1g, ($($args),+)); }
             else if mem_b >= B_100M as u64 { paste_call!($prefix, 100g, 100m, ($($args),+)); }
             else if mem_b >= B_10M as u64 { paste_call!($prefix, 100g, 10m, ($($args),+)); }
@@ -106,7 +105,6 @@ macro_rules! paste_call {
     (int, 100g, 100m, ($d:expr, $s:expr)) => { sort_int_100g_100m($d, $s) };
     (int, 100g, 1g, ($d:expr, $s:expr)) => { sort_int_100g_1g($d, $s) };
     (int, 100g, 10g, ($d:expr, $s:expr)) => { sort_int_100g_10g($d, $s) };
-    (int, 100g, 100g, ($d:expr, $s:expr)) => { sort_int_100g_100g($d, $s) };
 
     (float, 1k, 1k, ($d:expr, $s:expr)) => { sort_float_1k_1k($d, $s) };
     (float, 1m, 1k, ($d:expr, $s:expr)) => { sort_float_1m_1k($d, $s) };
@@ -135,7 +133,6 @@ macro_rules! paste_call {
     (float, 100g, 100m, ($d:expr, $s:expr)) => { sort_float_100g_100m($d, $s) };
     (float, 100g, 1g, ($d:expr, $s:expr)) => { sort_float_100g_1g($d, $s) };
     (float, 100g, 10g, ($d:expr, $s:expr)) => { sort_float_100g_10g($d, $s) };
-    (float, 100g, 100g, ($d:expr, $s:expr)) => { sort_float_100g_100g($d, $s) };
 
     (str, 1k, 1k, ($d:expr, $s:expr)) => { sort_str_1k_1k($d, $s) };
     (str, 1m, 1k, ($d:expr, $s:expr)) => { sort_str_1m_1k($d, $s) };
@@ -164,7 +161,6 @@ macro_rules! paste_call {
     (str, 100g, 100m, ($d:expr, $s:expr)) => { sort_str_100g_100m($d, $s) };
     (str, 100g, 1g, ($d:expr, $s:expr)) => { sort_str_100g_1g($d, $s) };
     (str, 100g, 10g, ($d:expr, $s:expr)) => { sort_str_100g_10g($d, $s) };
-    (str, 100g, 100g, ($d:expr, $s:expr)) => { sort_str_100g_100g($d, $s) };
 
     (by, 1k, 1k, ($d:expr, $s:expr, $c:expr)) => { sort_by_1k_1k($d, $s, $c) };
     (by, 1m, 1k, ($d:expr, $s:expr, $c:expr)) => { sort_by_1m_1k($d, $s, $c) };
@@ -193,7 +189,6 @@ macro_rules! paste_call {
     (by, 100g, 100m, ($d:expr, $s:expr, $c:expr)) => { sort_by_100g_100m($d, $s, $c) };
     (by, 100g, 1g, ($d:expr, $s:expr, $c:expr)) => { sort_by_100g_1g($d, $s, $c) };
     (by, 100g, 10g, ($d:expr, $s:expr, $c:expr)) => { sort_by_100g_10g($d, $s, $c) };
-    (by, 100g, 100g, ($d:expr, $s:expr, $c:expr)) => { sort_by_100g_100g($d, $s, $c) };
 }
 
 /// Auto-dispatching `i64` sort.

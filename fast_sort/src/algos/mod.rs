@@ -1,4 +1,4 @@
-//! Auto-generated module index for all 112 isolated `(type, input_size, mem_budget)` sorts.
+//! Auto-generated module index for all 108 isolated `(type, input_size, mem_budget)` sorts.
 
 pub mod int_1k_1k;
 pub use int_1k_1k::sort_int_1k_1k;
@@ -54,8 +54,6 @@ pub mod int_100g_1g;
 pub use int_100g_1g::sort_int_100g_1g;
 pub mod int_100g_10g;
 pub use int_100g_10g::sort_int_100g_10g;
-pub mod int_100g_100g;
-pub use int_100g_100g::sort_int_100g_100g;
 pub mod float_1k_1k;
 pub use float_1k_1k::sort_float_1k_1k;
 pub mod float_1m_1k;
@@ -110,8 +108,6 @@ pub mod float_100g_1g;
 pub use float_100g_1g::sort_float_100g_1g;
 pub mod float_100g_10g;
 pub use float_100g_10g::sort_float_100g_10g;
-pub mod float_100g_100g;
-pub use float_100g_100g::sort_float_100g_100g;
 pub mod str_1k_1k;
 pub use str_1k_1k::sort_str_1k_1k;
 pub mod str_1m_1k;
@@ -166,8 +162,6 @@ pub mod str_100g_1g;
 pub use str_100g_1g::sort_str_100g_1g;
 pub mod str_100g_10g;
 pub use str_100g_10g::sort_str_100g_10g;
-pub mod str_100g_100g;
-pub use str_100g_100g::sort_str_100g_100g;
 pub mod by_1k_1k;
 pub use by_1k_1k::sort_by_1k_1k;
 pub mod by_1m_1k;
@@ -222,5 +216,3 @@ pub mod by_100g_1g;
 pub use by_100g_1g::sort_by_100g_1g;
 pub mod by_100g_10g;
 pub use by_100g_10g::sort_by_100g_10g;
-pub mod by_100g_100g;
-pub use by_100g_100g::sort_by_100g_100g;

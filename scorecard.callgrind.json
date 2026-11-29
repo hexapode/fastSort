@@ -1,0 +1,18 @@
+{
+  "mode": "callgrind_estimated_cycles",
+  "seed": 42,
+  "entries": {
+    "int_1k_1k": { "score": 2426849432.000000, "hash": "e4f22da35ebd1e0386963b58498f7b3d", "wall_secs": 10.00 },
+    "int_1m_1k": { "score": 105661449248.000000, "hash": "3343ebb1a470a2659795eab08e580335", "wall_secs": 1520.00 },
+    "int_1m_1m": { "score": 105662043378.000000, "hash": "5970493e50647e3b0d6748951b7c7375", "wall_secs": 1520.00 },
+    "float_1k_1k": { "score": 3097464752.000000, "hash": "3f36266c6eebc2ae6d499cb3d7f7d250", "wall_secs": 10.00 },
+    "float_1m_1k": { "score": 141720998809.000000, "hash": "0ca061d7f52461ffe0a2a34edf40694e", "wall_secs": 1815.00 },
+    "float_1m_1m": { "score": 141721481769.000000, "hash": "5e0a19375b2fa4e2924450ede8c82cf6", "wall_secs": 1815.00 },
+    "str_1k_1k": { "score": 305732052.000000, "hash": "a739fdef931029ed7e9d433dbdeafcf3", "wall_secs": 10.00 },
+    "str_1m_1k": { "score": 18560836852.000000, "hash": "d083716d773d836fb9f2398450f2b32f", "wall_secs": 660.00 },
+    "str_1m_1m": { "score": 18561002102.000000, "hash": "543c45417da5e185d0f87a5c75cb1407", "wall_secs": 710.00 },
+    "by_1k_1k": { "score": 584923420.000000, "hash": "f72a57e32d2562edc44339c0c6d4db6a", "wall_secs": 10.00 },
+    "by_1m_1k": { "score": 47411170270.000000, "hash": "05d431789834276a8c5d04f8f5a99b25", "wall_secs": 500.00 },
+    "by_1m_1m": { "score": 47420578260.000000, "hash": "e3172eb190026e9e0552550740d30299", "wall_secs": 530.00 }
+  }
+}

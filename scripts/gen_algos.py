@@ -3,7 +3,8 @@
 from pathlib import Path
 
 TYPES = ["int", "float", "str", "by"]
-SIZES = ["1k", "1m", "10m", "100m", "1g", "10g", "100g"]
+INPUT_SIZES = ["1k", "1m", "10m", "100m", "1g", "10g", "100g"]
+MEM_BUDGETS = ["1k", "1m", "10m", "100m", "1g", "10g"] # capped at 10 GB max RAM
 
 ALGO_DIR = Path("fast_sort/src/algos")
 ALGO_DIR.mkdir(parents=True, exist_ok=True)
@@ -215,11 +216,12 @@ fn partition_3way{generics}({part_args}) -> (usize, usize){where_clause}
 
 
 def main():
-    mod_lines = ["//! Auto-generated module index for all 112 isolated `(type, input_size, mem_budget)` sorts.\n"]
+    mod_lines = ["//! Auto-generated module index for all 108 isolated `(type, input_size, mem_budget)` sorts.\n"]
     count = 0
     for dtype in TYPES:
-        for i, in_size in enumerate(SIZES):
-            for mem in SIZES[: i + 1]:
+        for i, in_size in enumerate(INPUT_SIZES):
+            max_m = min(i + 1, len(MEM_BUDGETS))
+            for mem in MEM_BUDGETS[:max_m]:
                 mod_name = f"{dtype}_{in_size}_{mem}"
                 fn_name = f"sort_{mod_name}"
                 out_file = ALGO_DIR / f"{mod_name}.rs"

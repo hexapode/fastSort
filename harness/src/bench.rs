@@ -119,7 +119,7 @@ pub const TARGETS_10G: &[TargetSpec] = &[
     TargetSpec { name: "by_10g_10g", elem_count: 134_217_728, scratch_bytes: 4 * B_1G, trials: 1, samples_per_dist: 1 },
 ];
 
-/// 10-100 GB input tier (dedicated large-memory server, enabled via `--include-100g`; uses 16 GB sample).
+/// 10-100 GB input tier (max 10 GB RAM budget, enabled via `--include-100g`; uses 16 GB sample).
 pub const TARGETS_100G: &[TargetSpec] = &[
     TargetSpec { name: "int_100g_1k", elem_count: 2_147_483_648, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "int_100g_1m", elem_count: 2_147_483_648, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
@@ -127,28 +127,24 @@ pub const TARGETS_100G: &[TargetSpec] = &[
     TargetSpec { name: "int_100g_100m", elem_count: 2_147_483_648, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "int_100g_1g", elem_count: 2_147_483_648, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "int_100g_10g", elem_count: 2_147_483_648, scratch_bytes: 10 * B_1G, trials: 1, samples_per_dist: 1 },
-    TargetSpec { name: "int_100g_100g", elem_count: 2_147_483_648, scratch_bytes: 16 * B_1G, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "float_100g_1k", elem_count: 2_147_483_648, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "float_100g_1m", elem_count: 2_147_483_648, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "float_100g_10m", elem_count: 2_147_483_648, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "float_100g_100m", elem_count: 2_147_483_648, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "float_100g_1g", elem_count: 2_147_483_648, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "float_100g_10g", elem_count: 2_147_483_648, scratch_bytes: 10 * B_1G, trials: 1, samples_per_dist: 1 },
-    TargetSpec { name: "float_100g_100g", elem_count: 2_147_483_648, scratch_bytes: 16 * B_1G, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "str_100g_1k", elem_count: 268_435_456, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "str_100g_1m", elem_count: 268_435_456, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "str_100g_10m", elem_count: 268_435_456, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "str_100g_100m", elem_count: 268_435_456, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "str_100g_1g", elem_count: 268_435_456, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "str_100g_10g", elem_count: 268_435_456, scratch_bytes: 10 * B_1G, trials: 1, samples_per_dist: 1 },
-    TargetSpec { name: "str_100g_100g", elem_count: 268_435_456, scratch_bytes: 16 * B_1G, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "by_100g_1k", elem_count: 536_870_912, scratch_bytes: B_1K, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "by_100g_1m", elem_count: 536_870_912, scratch_bytes: B_1M, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "by_100g_10m", elem_count: 536_870_912, scratch_bytes: B_10M, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "by_100g_100m", elem_count: 536_870_912, scratch_bytes: B_100M, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "by_100g_1g", elem_count: 536_870_912, scratch_bytes: B_1G, trials: 1, samples_per_dist: 1 },
     TargetSpec { name: "by_100g_10g", elem_count: 536_870_912, scratch_bytes: 10 * B_1G, trials: 1, samples_per_dist: 1 },
-    TargetSpec { name: "by_100g_100g", elem_count: 536_870_912, scratch_bytes: 16 * B_1G, trials: 1, samples_per_dist: 1 },
 ];
 
 pub fn find_target(name: &str) -> Option<TargetSpec> {

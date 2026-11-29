@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Deterministic, zero-noise, PARALLEL & INCREMENTAL evaluation using Valgrind Callgrind.
-# Because Callgrind is 100% deterministic, running across all CPU cores gives identical cycle
-# counts while cutting wall-clock CI time by `nproc`x.
+# - Runs across all CPU cores (0% determinism loss since Callgrind is load-independent).
+# - Enforces a strict 250% previous-best wall-clock timeout per target (floor 30s) to prevent
+#   infinite loops or O(N^2) regressions from burning GitHub Actions minutes.
 set -euo pipefail
 
 SEED="${1:-42}"
@@ -45,34 +46,56 @@ eval_one() {
   local T="$1"
   local CUR_HASH
   CUR_HASH="$("$BIN" hash --target "$T")"
-  local EST_CYCLES=""
+  local CACHED_INFO=""
+  local TIMEOUT_SECS="1200"
 
   if [ -n "$BASELINE_JSON" ] && [ -f "$BASELINE_JSON" ]; then
-    EST_CYCLES="$(python3 - "$BASELINE_JSON" "$T" "$CUR_HASH" <<'PY'
-import json, sys
+    CACHED_INFO="$(python3 - "$BASELINE_JSON" "$T" "$CUR_HASH" <<'PY'
+import json, math, sys
 data = json.load(open(sys.argv[1]))
 entry = data.get("entries", {}).get(sys.argv[2])
-if entry and entry.get("hash") == sys.argv[3]:
-    print(f"{entry['score']:.6f}")
+if entry:
+    wall = float(entry.get("wall_secs", 0.0))
+    timeout_s = max(30, math.ceil(wall * 2.5)) if wall > 0 else 1200
+    if entry.get("hash") == sys.argv[3]:
+        print(f"CACHED {entry['score']:.6f} {wall:.2f} {timeout_s}")
+    else:
+        print(f"RUN 0.0 {wall:.2f} {timeout_s}")
 PY
 )"
   fi
 
-  if [ -n "$EST_CYCLES" ]; then
-    printf "  %-16s -> %s est. cycles [CACHED]\n" "$T" "$EST_CYCLES"
-    printf '%s %s CACHED\n' "$EST_CYCLES" "$CUR_HASH" > "$TMP_DIR/${T}.res"
-    return 0
+  if [ -n "$CACHED_INFO" ]; then
+    local STATUS SCORE PREV_WALL TO_S
+    read -r STATUS SCORE PREV_WALL TO_S <<< "$CACHED_INFO"
+    TIMEOUT_SECS="$TO_S"
+    if [ "$STATUS" = "CACHED" ]; then
+      printf "  %-16s -> %s est. cycles (%ss) [CACHED]\n" "$T" "$SCORE" "$PREV_WALL"
+      printf '%s %s %s CACHED\n' "$SCORE" "$CUR_HASH" "$PREV_WALL" > "$TMP_DIR/${T}.res"
+      return 0
+    fi
   fi
 
   local CG_OUT="$TMP_DIR/${T}.cg"
-  valgrind --tool=callgrind \
-    --cache-sim=yes \
-    --branch-sim=yes \
-    --collect-atstart=no \
-    --toggle-collect="fast_sort::*" \
-    --callgrind-out-file="$CG_OUT" \
-    "$BIN" exec --target "$T" --seed "$SEED" >/dev/null 2>&1
+  local T_START T_END WALL_SECS
+  T_START="$(python3 -c 'import time; print(time.monotonic())')"
 
+  if ! timeout --kill-after=10 "${TIMEOUT_SECS}" \
+    valgrind --tool=callgrind \
+      --cache-sim=yes \
+      --branch-sim=yes \
+      --collect-atstart=no \
+      --toggle-collect="fast_sort::*" \
+      --callgrind-out-file="$CG_OUT" \
+      "$BIN" exec --target "$T" --seed "$SEED" >/dev/null 2>&1; then
+    echo "  ERROR: ${T} failed or exceeded 250% timeout (${TIMEOUT_SECS}s)!" >&2
+    return 1
+  fi
+
+  T_END="$(python3 -c 'import time; print(time.monotonic())')"
+  WALL_SECS="$(python3 -c "print(f'{${T_END} - ${T_START}:.2f}')")"
+
+  local EST_CYCLES
   EST_CYCLES="$(python3 - "$CG_OUT" <<'PY'
 import sys
 events, summary = [], []
@@ -91,8 +114,8 @@ br = m.get("Bcm", 0) + m.get("Bim", 0)
 print(f"{ir + 10 * l1 + 100 * ll + 20 * br:.6f}")
 PY
 )"
-  printf "  %-16s -> %s est. cycles [EVALUATED]\n" "$T" "$EST_CYCLES"
-  printf '%s %s EVALUATED\n' "$EST_CYCLES" "$CUR_HASH" > "$TMP_DIR/${T}.res"
+  printf "  %-16s -> %s est. cycles (%ss, limit=%ss) [EVALUATED]\n" "$T" "$EST_CYCLES" "$WALL_SECS" "$TIMEOUT_SECS"
+  printf '%s %s %s EVALUATED\n' "$EST_CYCLES" "$CUR_HASH" "$WALL_SECS" > "$TMP_DIR/${T}.res"
 }
 
 export -f eval_one
@@ -112,7 +135,7 @@ CACHED=0
 
 for T in "${TARGETS[@]}"; do
   IDX=$((IDX + 1))
-  read -r EST_CYCLES CUR_HASH MODE < "$TMP_DIR/${T}.res"
+  read -r EST_CYCLES CUR_HASH WALL_SECS MODE < "$TMP_DIR/${T}.res"
   if [ "$MODE" = "CACHED" ]; then
     CACHED=$((CACHED + 1))
   else
@@ -122,7 +145,7 @@ for T in "${TARGETS[@]}"; do
   if [ "$IDX" -eq "$COUNT" ]; then
     COMMA=""
   fi
-  echo "    \"$T\": { \"score\": ${EST_CYCLES}, \"hash\": \"${CUR_HASH}\" }${COMMA}" >> "$OUT_JSON"
+  echo "    \"$T\": { \"score\": ${EST_CYCLES}, \"hash\": \"${CUR_HASH}\", \"wall_secs\": ${WALL_SECS} }${COMMA}" >> "$OUT_JSON"
 done
 
 echo "  }" >> "$OUT_JSON"
