@@ -151,5 +151,18 @@ jobs:
           # 2. Auto-merge pinned to the exact evaluated commit SHA (blocks TOCTOU races).
           gh pr merge "$PR_NUM" --squash --delete-branch \
             --match-head-commit "$EVAL_HEAD_SHA" \
-            --subject "${{ github.event.pull_request.title }} (#${PR_NUM})" || \
-            echo "Note: auto-merge requires merge permission or rebase if main moved."
+            --subject "${{ github.event.pull_request.title }} (#${PR_NUM})"
+
+          # 3. Sync scorecard.callgrind.json & README leaderboard immediately on main
+          #    (needed because GITHUB_TOKEN merges do not trigger `on: push` workflows).
+          git fetch origin main
+          git checkout -B main origin/main
+          cp scorecard.candidate.json scorecard.callgrind.json
+          python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
+          git config user.name "fastSort-bot"
+          git config user.email "fastsort-bot@users.noreply.github.com"
+          git add scorecard.callgrind.json README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(leaderboard): update frontier after PR #${PR_NUM} [skip ci]"
+            git push origin main
+          fi
