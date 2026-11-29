@@ -14,6 +14,9 @@ jobs:
   eval:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     container:
       image: rust:1.85-bookworm
     env:
