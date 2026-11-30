@@ -80,6 +80,9 @@ fn radix(data: &mut [i64]) {
         if different == 0 {
             continue;
         }
+        if slice.len() >= 1024 && different < 65536 && count_low16(slice, first & !65535) {
+            continue;
+        }
         let shift = (63 - different.leading_zeros()) & !7;
         let mut ends = [0usize; 256];
         for &x in slice.iter() {
@@ -116,4 +119,28 @@ fn radix(data: &mut [i64]) {
             start = end;
         }
     }
+}
+
+#[inline(always)]
+fn count_low16(data: &mut [i64], prefix: u64) -> bool {
+    // Large buckets with a shared high prefix need only a low-word histogram.
+    // Overflow aborts before any data is changed, leaving radix as the fallback.
+    let mut counts = [0u16; 65536];
+    for &value in data.iter() {
+        let bucket = value as u64 as u16 as usize;
+        if counts[bucket] == u16::MAX {
+            return false;
+        }
+        counts[bucket] += 1;
+    }
+    let mut output = 0;
+    for (bucket, &count) in counts.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        let end = output + count as usize;
+        data[output..end].fill(((prefix | bucket as u64) ^ (1u64 << 63)) as i64);
+        output = end;
+    }
+    true
 }
