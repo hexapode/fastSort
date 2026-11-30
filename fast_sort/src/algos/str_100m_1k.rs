@@ -59,11 +59,26 @@ pub fn sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8]) {
         let mut ends = [0usize; 257];
         let mut minimum = 256;
         let mut maximum = 0;
-        for value in slice.iter() {
-            let bucket = digit(value, depth);
-            ends[bucket] += 1;
-            minimum = minimum.min(bucket);
-            maximum = maximum.max(bucket);
+        // Independent histograms break dependencies for repeated radix digits.
+        let mut extra = [[0usize; 257]; 3];
+        let mut chunks = slice.chunks_exact(4);
+        for values in &mut chunks {
+            let buckets = [digit(values[0], depth), digit(values[1], depth),
+                           digit(values[2], depth), digit(values[3], depth)];
+            ends[buckets[0]] += 1;
+            extra[0][buckets[1]] += 1;
+            extra[1][buckets[2]] += 1;
+            extra[2][buckets[3]] += 1;
+        }
+        for value in chunks.remainder() {
+            ends[digit(value, depth)] += 1;
+        }
+        for bucket in 0..257 {
+            ends[bucket] += extra[0][bucket] + extra[1][bucket] + extra[2][bucket];
+            if ends[bucket] != 0 {
+                minimum = minimum.min(bucket);
+                maximum = maximum.max(bucket);
+            }
         }
         if ends[0] == slice.len() {
             continue;
@@ -217,13 +232,10 @@ pub fn buffered_sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8], initial_
             let mut keys = [0u64; 24];
             for i in lo..hi {
                 let bytes = &data[buffered_get_index(indices, i)].as_bytes()[depth..];
-                keys[i - lo] = if bytes.len() >= 8 {
-                    u64::from_be_bytes(bytes[..8].try_into().unwrap())
-                } else {
-                    let mut prefix = [0u8; 8];
-                    prefix[..bytes.len()].copy_from_slice(bytes);
-                    u64::from_be_bytes(prefix)
-                };
+                let mut prefix = [0u8; 8];
+                let len = bytes.len().min(8);
+                prefix[..len].copy_from_slice(&bytes[..len]);
+                keys[i - lo] = u64::from_be_bytes(prefix);
             }
             for i in lo + 1..hi {
                 let value = buffered_get_index(indices, i);
