@@ -2,7 +2,7 @@
 
 Scope: **all 144 specialist triples exposed by the library**, including the 92 README frontier cells and 52 additional scratch-budget combinations. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**82 distinct targets have measured native wins; 45 have merged improvements. 37 algorithm PRs are open.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
+**82 distinct targets have measured native wins; 45 have merged improvements. 38 algorithm PRs are open.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -36,6 +36,7 @@ The following new targets beat std in both Linux CI aggregates, but their accept
 | `int_100m_1k` | [#87](https://github.com/hexapode/fastSort/pull/87) | 0.8225 | 184.04 /189.97 | [CI run](https://github.com/hexapode/fastSort/actions/runs/46352986567) |
 | `str_10m_100k` | [#89](https://github.com/hexapode/fastSort/pull/89) | 0.8258 | 12.03 /14.55 | [CI run](https://github.com/hexapode/fastSort/actions/runs/46354182738) |
 | `int_10m_100k` | [#91](https://github.com/hexapode/fastSort/pull/91) | 0.5455 | 8.10 /13.91 | [CI run](https://github.com/hexapode/fastSort/actions/runs/46354684231) |
+| `by_10m_100k` | [#92](https://github.com/hexapode/fastSort/pull/92) | 0.9418 | 8.59 /8.79 | [CI run](https://github.com/hexapode/fastSort/actions/runs/46354863893) |
 
 | Triple | Native result | Delivery |
 | --- | --- | --- |
@@ -91,7 +92,7 @@ The following new targets beat std in both Linux CI aggregates, but their accept
 | [`by_1m_1k`](fast_sort/src/algos/by_1m_1k.rs) | Measured win | [Merged PR #16](https://github.com/hexapode/fastSort/pull/16) |
 | [`by_1m_1m`](fast_sort/src/algos/by_1m_1m.rs) | Measured win | [Merged PR #11](https://github.com/hexapode/fastSort/pull/11) |
 | [`by_10m_1k`](fast_sort/src/algos/by_10m_1k.rs) | Measured win | [Merged PR #33](https://github.com/hexapode/fastSort/pull/33) |
-| [`by_10m_1m`](fast_sort/src/algos/by_10m_1m.rs) | Measured win | [Merged PR #23](https://github.com/hexapode/fastSort/pull/23) |
+| [`by_10m_1m`](fast_sort/src/algos/by_10m_1m.rs) | Measured win | [Merged PR #23](https://github.com/hexapode/fastSort/pull/23); [Open follow-up PR #93](https://github.com/hexapode/fastSort/pull/93) |
 | [`by_10m_10m`](fast_sort/src/algos/by_10m_10m.rs) | Measured win | [Merged PR #22](https://github.com/hexapode/fastSort/pull/22) |
 | [`by_100m_1m`](fast_sort/src/algos/by_100m_1m.rs) | Measured win | [Merged PR #29](https://github.com/hexapode/fastSort/pull/29) |
 | [`by_100m_10m`](fast_sort/src/algos/by_100m_10m.rs) | Measured win | [Merged PR #41](https://github.com/hexapode/fastSort/pull/41) |
