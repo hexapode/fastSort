@@ -216,10 +216,21 @@ jobs:
             exit 1
           fi
 
-          # Auto-merge pinned to the exact evaluated commit SHA (blocks TOCTOU races).
-          gh pr merge "$PR_NUM" --squash --delete-branch \
-            --match-head-commit "$EVAL_HEAD_SHA" \
-            --subject "${{ github.event.pull_request.title }} (#${PR_NUM})"
+          # Auto-merge pinned to the exact evaluated commit SHA (with retry for parallel merge races).
+          MERGED=0
+          for attempt in 1 2 3 4 5; do
+            if gh pr merge "$PR_NUM" --squash --delete-branch \
+              --match-head-commit "$EVAL_HEAD_SHA" \
+              --subject "${{ github.event.pull_request.title }} (#${PR_NUM})"; then
+              MERGED=1
+              break
+            fi
+            sleep $((attempt * 3))
+          done
+          if [ "$MERGED" -ne 1 ]; then
+            echo "ERROR: failed to merge PR #${PR_NUM} after 5 attempts."
+            exit 1
+          fi
 
           # Sync scorecard & README leaderboard immediately on main (retry-safe for parallel merges).
           git config user.name "fastSort-bot"
