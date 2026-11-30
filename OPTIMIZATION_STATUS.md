@@ -2,7 +2,7 @@
 
 Scope: the original 64 frontier triples plus the 36 specialists added by commit `7b113d5`: **100 tracked triples**. The current README frontier lists 92; eight new 10 MiB targets with 10/100 KiB scratch are additionally tracked here. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**37 measured native wins: 12 merged and 25 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. Three additional 1 GiB candidates have passed correctness and await completed performance measurements; other new candidates remain under validation.
+**38 measured native wins: 12 merged and 26 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. Two additional 1 GiB candidates have passed correctness and await completed performance measurements; other new candidates remain under validation.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -39,7 +39,7 @@ The existing CI gate does not automatically validate all scale targets. PR descr
 | [`float_100m_100m`](fast_sort/src/algos/float_100m_100m.rs) | Measured win | [Open PR #31](https://github.com/hexapode/fastSort/pull/31) |
 | [`float_1g_10m`](fast_sort/src/algos/float_1g_10m.rs) | Not yet validated | Pending |
 | [`float_1g_100m`](fast_sort/src/algos/float_1g_100m.rs) | Not yet validated | Pending |
-| [`float_1g_1g`](fast_sort/src/algos/float_1g_1g.rs) | Not yet measured | Full-size correctness passed; timing pending |
+| [`float_1g_1g`](fast_sort/src/algos/float_1g_1g.rs) | Measured win | [Open PR #44](https://github.com/hexapode/fastSort/pull/44) |
 | [`float_10g_1g`](fast_sort/src/algos/float_10g_1g.rs) | Not yet validated | Pending |
 | [`float_10g_10g`](fast_sort/src/algos/float_10g_10g.rs) | Not yet validated | Pending |
 | [`float_100g_1g`](fast_sort/src/algos/float_100g_1g.rs) | Not yet validated | Pending |
