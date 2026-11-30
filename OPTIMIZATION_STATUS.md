@@ -2,7 +2,7 @@
 
 Scope: **all 144 specialist triples exposed by the library**, including the 92 README frontier cells and 52 additional scratch-budget combinations. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**60 measured native wins: 42 merged and 18 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
+**62 measured native wins: 42 merged and 20 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -79,7 +79,7 @@ Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; small
 | [`by_100g_1g`](fast_sort/src/algos/by_100g_1g.rs) | Not yet validated | Pending |
 | [`by_100g_10g`](fast_sort/src/algos/by_100g_10g.rs) | Not yet validated | Pending |
 | [`by_100k_100k`](fast_sort/src/algos/by_100k_100k.rs) | Measured win | [Open PR #54](https://github.com/hexapode/fastSort/pull/54) |
-| [`by_100k_10k`](fast_sort/src/algos/by_100k_10k.rs) | Validation pending | Active independent tuning and measurement |
+| [`by_100k_10k`](fast_sort/src/algos/by_100k_10k.rs) | Measured win | [Open PR #67](https://github.com/hexapode/fastSort/pull/67) |
 | [`by_100k_1k`](fast_sort/src/algos/by_100k_1k.rs) | Not yet validated | Pending |
 | [`by_10k_10k`](fast_sort/src/algos/by_10k_10k.rs) | Validation pending | Active independent tuning and measurement |
 | [`by_10k_1k`](fast_sort/src/algos/by_10k_1k.rs) | Validation pending | Active independent tuning and measurement |
@@ -97,7 +97,7 @@ Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; small
 | [`float_1m_100k`](fast_sort/src/algos/float_1m_100k.rs) | Measured win | [Open PR #49](https://github.com/hexapode/fastSort/pull/49) |
 | [`float_1m_10k`](fast_sort/src/algos/float_1m_10k.rs) | Measured win | [Open PR #50](https://github.com/hexapode/fastSort/pull/50) |
 | [`int_100k_100k`](fast_sort/src/algos/int_100k_100k.rs) | Measured win | [Open PR #65](https://github.com/hexapode/fastSort/pull/65) |
-| [`int_100k_10k`](fast_sort/src/algos/int_100k_10k.rs) | Not yet validated | Pending |
+| [`int_100k_10k`](fast_sort/src/algos/int_100k_10k.rs) | Measured win | [Open PR #68](https://github.com/hexapode/fastSort/pull/68) |
 | [`int_100k_1k`](fast_sort/src/algos/int_100k_1k.rs) | Not yet validated | Pending |
 | [`int_10k_10k`](fast_sort/src/algos/int_10k_10k.rs) | Measured win | [Open PR #47](https://github.com/hexapode/fastSort/pull/47) |
 | [`int_10k_1k`](fast_sort/src/algos/int_10k_1k.rs) | Measured win | [Open PR #57](https://github.com/hexapode/fastSort/pull/57) |
