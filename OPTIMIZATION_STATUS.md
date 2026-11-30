@@ -2,7 +2,7 @@
 
 Scope: **all 144 specialist triples exposed by the library**, including the 92 README frontier cells and 52 additional scratch-budget combinations. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**67 distinct targets have measured native wins; 43 have merged improvements. 24 algorithm PRs are open.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
+**70 distinct targets have measured native wins; 43 have merged improvements. 27 algorithm PRs are open.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -27,7 +27,7 @@ Small-target CI has a confirmed bootstrap dependency: [PR #47 run](https://githu
 | [`int_100m_1m`](fast_sort/src/algos/int_100m_1m.rs) | Measured win | [Merged PR #28](https://github.com/hexapode/fastSort/pull/28) |
 | [`int_100m_10m`](fast_sort/src/algos/int_100m_10m.rs) | Measured win | [Merged PR #37](https://github.com/hexapode/fastSort/pull/37) |
 | [`int_100m_100m`](fast_sort/src/algos/int_100m_100m.rs) | Measured win | [Merged PR #27](https://github.com/hexapode/fastSort/pull/27) |
-| [`int_1g_10m`](fast_sort/src/algos/int_1g_10m.rs) | Not yet validated | Pending |
+| [`int_1g_10m`](fast_sort/src/algos/int_1g_10m.rs) | Measured win | [Open PR #75](https://github.com/hexapode/fastSort/pull/75) |
 | [`int_1g_100m`](fast_sort/src/algos/int_1g_100m.rs) | Measured win | [Merged PR #63](https://github.com/hexapode/fastSort/pull/63) |
 | [`int_1g_1g`](fast_sort/src/algos/int_1g_1g.rs) | Measured win | [Merged PR #42](https://github.com/hexapode/fastSort/pull/42) |
 | [`int_10g_1g`](fast_sort/src/algos/int_10g_1g.rs) | Not yet validated | Pending |
@@ -96,13 +96,13 @@ Small-target CI has a confirmed bootstrap dependency: [PR #47 run](https://githu
 | [`float_100k_1k`](fast_sort/src/algos/float_100k_1k.rs) | Measured win | [Open PR #66](https://github.com/hexapode/fastSort/pull/66) |
 | [`float_10k_10k`](fast_sort/src/algos/float_10k_10k.rs) | Measured win | [Open PR #48](https://github.com/hexapode/fastSort/pull/48) |
 | [`float_10k_1k`](fast_sort/src/algos/float_10k_1k.rs) | Measured win | [Open PR #74](https://github.com/hexapode/fastSort/pull/74) |
-| [`float_10m_100k`](fast_sort/src/algos/float_10m_100k.rs) | Not yet validated | Pending |
+| [`float_10m_100k`](fast_sort/src/algos/float_10m_100k.rs) | Measured win | [Open PR #77](https://github.com/hexapode/fastSort/pull/77) |
 | [`float_10m_10k`](fast_sort/src/algos/float_10m_10k.rs) | Measured win | [Open PR #70](https://github.com/hexapode/fastSort/pull/70) |
 | [`float_1m_100k`](fast_sort/src/algos/float_1m_100k.rs) | Measured win | [Open PR #49](https://github.com/hexapode/fastSort/pull/49) |
 | [`float_1m_10k`](fast_sort/src/algos/float_1m_10k.rs) | Measured win | [Open PR #50](https://github.com/hexapode/fastSort/pull/50) |
 | [`int_100k_100k`](fast_sort/src/algos/int_100k_100k.rs) | Measured win | [Open PR #65](https://github.com/hexapode/fastSort/pull/65) |
 | [`int_100k_10k`](fast_sort/src/algos/int_100k_10k.rs) | Measured win | [Open PR #68](https://github.com/hexapode/fastSort/pull/68) |
-| [`int_100k_1k`](fast_sort/src/algos/int_100k_1k.rs) | Not yet validated | Pending |
+| [`int_100k_1k`](fast_sort/src/algos/int_100k_1k.rs) | Measured win | [Open PR #76](https://github.com/hexapode/fastSort/pull/76) |
 | [`int_10k_10k`](fast_sort/src/algos/int_10k_10k.rs) | Measured win | [Open PR #47](https://github.com/hexapode/fastSort/pull/47) |
 | [`int_10k_1k`](fast_sort/src/algos/int_10k_1k.rs) | Measured win | [Open PR #57](https://github.com/hexapode/fastSort/pull/57) |
 | [`int_10m_100k`](fast_sort/src/algos/int_10m_100k.rs) | Not yet validated | Pending |
