@@ -2,7 +2,7 @@
 
 Scope: **all 144 specialist triples exposed by the library**, including the 92 README frontier cells and 52 additional scratch-budget combinations. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**84 distinct targets have measured native wins; 47 have merged improvements. 38 algorithm PRs are open.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
+**84 distinct targets have measured native wins; 49 have merged improvements. 36 algorithm PRs are open.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -30,9 +30,9 @@ Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; small
 
 Earlier small-target CI had a confirmed bootstrap dependency: [PR #47 run](https://github.com/hexapode/fastSort/actions/runs/46344169843) completed the changed `int_10k_10k` measurement (635,922,068 estimated cycles), but failed after untouched `int_1m_10k`, `int_1m_100k`, `float_1m_10k`, and `float_1m_100k` each reached the 1,200-second limit. Their independently validated replacements are PRs #51, #52, #50, and #49.
 
-Upstream [commit 7a58cff](https://github.com/hexapode/fastSort/commit/7a58cfff010066099dd261344bbe6610251e1cd2) now evaluates only PR-modified Callgrind targets and accepts new scorecard entries. PR #96 merged under this corrected gate with 656,738,254 estimated cycles. All 36 older validated PRs have now been refreshed onto current main with byte-identical measured algorithm sources and target-only diffs; their new CI runs are pending. Active revisions #84 and #95 remain owned by their optimization agents. No workflow changes were authored in these algorithm PRs.
+Upstream [commit 7a58cff](https://github.com/hexapode/fastSort/commit/7a58cfff010066099dd261344bbe6610251e1cd2) now evaluates only PR-modified Callgrind targets and accepts new scorecard entries. PR #96 merged under this corrected gate with 656,738,254 estimated cycles. All 36 older validated PRs have now been refreshed onto current main with byte-identical measured algorithm sources and target-only diffs; fresh CI results are being reviewed and merges are reflected below. Active revisions #84 and #95 remain owned by their optimization agents. No workflow changes were authored in these algorithm PRs.
 
-The following new targets beat std in both Linux CI aggregates, but their earlier acceptance runs lacked stored baseline entries. They have been refreshed to trigger fresh runs using the upstream fix. These gate failures are distinct from algorithm regressions; no baseline scores are fabricated. The `by_10m_10k` batch margin is small.
+The following new targets beat std in both Linux CI aggregates, but their earlier acceptance runs lacked stored baseline entries. They have been refreshed using the upstream fix. The new runs for PRs #82, #83, #86, #91 and #92 passed performance acceptance but encountered transient GitHub mergeability `UNKNOWN`; sequential retries are underway. PR #87 has merged. PR #51 likewise passed Callgrind acceptance and is being retried after its head was confirmed unchanged and mergeable. These gate failures are distinct from algorithm regressions; no baseline scores are fabricated. The `by_10m_10k` batch margin is small.
 
 | Target | PR | Linux score vs std | Candidate /std batch ms | Evidence |
 | --- | --- | --- | --- | --- |
@@ -133,7 +133,7 @@ The following new targets beat std in both Linux CI aggregates, but their earlie
 | [`int_100k_100k`](fast_sort/src/algos/int_100k_100k.rs) | Measured win | [Open PR #65](https://github.com/hexapode/fastSort/pull/65) |
 | [`int_100k_10k`](fast_sort/src/algos/int_100k_10k.rs) | Measured win | [Open PR #68](https://github.com/hexapode/fastSort/pull/68) |
 | [`int_100k_1k`](fast_sort/src/algos/int_100k_1k.rs) | Measured win | [Open PR #76](https://github.com/hexapode/fastSort/pull/76) |
-| [`int_10k_10k`](fast_sort/src/algos/int_10k_10k.rs) | Measured win | [Open PR #47](https://github.com/hexapode/fastSort/pull/47) |
+| [`int_10k_10k`](fast_sort/src/algos/int_10k_10k.rs) | Measured win | [Merged PR #47](https://github.com/hexapode/fastSort/pull/47) |
 | [`int_10k_1k`](fast_sort/src/algos/int_10k_1k.rs) | Measured win | [Open PR #57](https://github.com/hexapode/fastSort/pull/57) |
 | [`int_10m_100k`](fast_sort/src/algos/int_10m_100k.rs) | Measured win | [Open PR #91](https://github.com/hexapode/fastSort/pull/91) |
 | [`int_10m_10k`](fast_sort/src/algos/int_10m_10k.rs) | Measured win | [Open PR #83](https://github.com/hexapode/fastSort/pull/83) |
@@ -174,7 +174,7 @@ The following new targets beat std in both Linux CI aggregates, but their earlie
 | [`int_100g_10m`](fast_sort/src/algos/int_100g_10m.rs) | Not yet validated | Pending |
 | [`int_100g_1k`](fast_sort/src/algos/int_100g_1k.rs) | Not yet validated | Pending |
 | [`int_100g_1m`](fast_sort/src/algos/int_100g_1m.rs) | Not yet validated | Pending |
-| [`int_100m_1k`](fast_sort/src/algos/int_100m_1k.rs) | Measured win | [Open PR #87](https://github.com/hexapode/fastSort/pull/87) |
+| [`int_100m_1k`](fast_sort/src/algos/int_100m_1k.rs) | Measured win | [Merged PR #87](https://github.com/hexapode/fastSort/pull/87) |
 | [`int_10g_100m`](fast_sort/src/algos/int_10g_100m.rs) | Not yet validated | Pending |
 | [`int_10g_10m`](fast_sort/src/algos/int_10g_10m.rs) | Not yet validated | Pending |
 | [`int_10g_1k`](fast_sort/src/algos/int_10g_1k.rs) | Not yet validated | Pending |
