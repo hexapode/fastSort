@@ -14,10 +14,10 @@ if command -v setarch >/dev/null 2>&1 && setarch "$(uname -m)" -R true 2>/dev/nu
 fi
 
 UNIQUE_TARGETS=(
-  int_1k_1k int_1m_1m
-  float_1k_1k float_1m_1m
-  str_1k_1k str_1m_1m
-  by_1k_1k by_1m_1m
+  int_1k_1k int_10k_10k int_100k_100k int_1m_1m
+  float_1k_1k float_10k_10k float_100k_100k float_1m_1m
+  str_1k_1k str_10k_10k str_100k_100k str_1m_1m
+  by_1k_1k by_10k_10k by_100k_100k by_1m_1m
 )
 
 TMP_DIR="$(mktemp -d)"
@@ -74,17 +74,21 @@ out = pathlib.Path(sys.argv[3])
 
 mapping = [
     ("int_1k_1k", "int_1k_1k"),
-    ("int_1m_1k", "int_1m_1m"),
-    ("int_1m_1m", "int_1m_1m"),
+    ("int_10k_1k", "int_10k_10k"), ("int_10k_10k", "int_10k_10k"),
+    ("int_100k_1k", "int_100k_100k"), ("int_100k_10k", "int_100k_100k"), ("int_100k_100k", "int_100k_100k"),
+    ("int_1m_1k", "int_1m_1m"), ("int_1m_10k", "int_1m_1m"), ("int_1m_100k", "int_1m_1m"), ("int_1m_1m", "int_1m_1m"),
     ("float_1k_1k", "float_1k_1k"),
-    ("float_1m_1k", "float_1m_1m"),
-    ("float_1m_1m", "float_1m_1m"),
+    ("float_10k_1k", "float_10k_10k"), ("float_10k_10k", "float_10k_10k"),
+    ("float_100k_1k", "float_100k_100k"), ("float_100k_10k", "float_100k_100k"), ("float_100k_100k", "float_100k_100k"),
+    ("float_1m_1k", "float_1m_1m"), ("float_1m_10k", "float_1m_1m"), ("float_1m_100k", "float_1m_1m"), ("float_1m_1m", "float_1m_1m"),
     ("str_1k_1k", "str_1k_1k"),
-    ("str_1m_1k", "str_1m_1m"),
-    ("str_1m_1m", "str_1m_1m"),
+    ("str_10k_1k", "str_10k_10k"), ("str_10k_10k", "str_10k_10k"),
+    ("str_100k_1k", "str_100k_100k"), ("str_100k_10k", "str_100k_100k"), ("str_100k_100k", "str_100k_100k"),
+    ("str_1m_1k", "str_1m_1m"), ("str_1m_10k", "str_1m_1m"), ("str_1m_100k", "str_1m_1m"), ("str_1m_1m", "str_1m_1m"),
     ("by_1k_1k", "by_1k_1k"),
-    ("by_1m_1k", "by_1m_1m"),
-    ("by_1m_1m", "by_1m_1m"),
+    ("by_10k_1k", "by_10k_10k"), ("by_10k_10k", "by_10k_10k"),
+    ("by_100k_1k", "by_100k_100k"), ("by_100k_10k", "by_100k_100k"), ("by_100k_100k", "by_100k_100k"),
+    ("by_1m_1k", "by_1m_1m"), ("by_1m_10k", "by_1m_1m"), ("by_1m_100k", "by_1m_1m"), ("by_1m_1m", "by_1m_1m"),
 ]
 
 lines = ["{", '  "mode": "callgrind_std_reference",', f'  "seed": {seed},', '  "entries": {']
