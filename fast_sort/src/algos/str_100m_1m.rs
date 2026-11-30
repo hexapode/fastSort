@@ -22,7 +22,7 @@ pub fn sort_str_100m_1m(data: &mut [&str], scratch: &mut [u8]) {
         used -= 1;
         let (lo, hi, mut depth) = stack[used];
         let slice = &mut data[lo..hi];
-        if slice.len() > 32 && slice.len() <= 65536 && scratch.len() / 8 >= slice.len() {
+        if slice.len() > 32 && slice.len() <= 65536 && scratch.len() / 6 >= slice.len() {
             buffered_sort_str_100m_1m(slice, scratch, depth);
             continue;
         }
@@ -197,15 +197,16 @@ pub fn buffered_sort_str_100m_1m(data: &mut [&str], scratch: &mut [u8], initial_
     if n < 2 {
         return;
     }
-    if n > u32::MAX as usize || scratch.len() / 8 < n {
+    if n > 65536 || scratch.len() / 6 < n {
         buffered_introsort(data);
         return;
     }
-    // Two compact index buffers require eight scratch bytes per reference.
+    // Two compact index buffers and cached digits require six scratch bytes per reference.
     // Keeping the references untouched until the final permutation makes a
     // whole-input fallback safe even after some index buckets are sorted.
-    let (indices, remaining) = scratch.split_at_mut(n * 4);
-    let temporary = &mut remaining[..n * 4];
+    let (indices, remaining) = scratch.split_at_mut(n * 2);
+    let (temporary, remaining) = remaining.split_at_mut(n * 2);
+    let digits = &mut remaining[..n * 2];
     for i in 0..n {
         buffered_set_index(indices, i, i);
     }
@@ -255,6 +256,7 @@ pub fn buffered_sort_str_100m_1m(data: &mut [&str], scratch: &mut [u8], initial_
         let mut max_bucket = 0;
         for i in lo..hi {
             let bucket = buffered_digit(data[buffered_get_index(indices, i)], depth);
+            buffered_set_index(digits, i, bucket);
             counts[bucket] += 1;
             min_bucket = min_bucket.min(bucket);
             max_bucket = max_bucket.max(bucket);
@@ -270,11 +272,11 @@ pub fn buffered_sort_str_100m_1m(data: &mut [&str], scratch: &mut [u8], initial_
         }
         for i in lo..hi {
             let value = buffered_get_index(indices, i);
-            let bucket = buffered_digit(data[value], depth);
+            let bucket = buffered_get_index(digits, i);
             buffered_set_index(temporary, ends[bucket], value);
             ends[bucket] += 1;
         }
-        indices[lo * 4..hi * 4].copy_from_slice(&temporary[lo * 4..hi * 4]);
+        indices[lo * 2..hi * 2].copy_from_slice(&temporary[lo * 2..hi * 2]);
         for bucket in min_bucket.max(1)..=max_bucket {
             if counts[bucket] > 1 {
                 if sp == stack.len() {
@@ -286,17 +288,22 @@ pub fn buffered_sort_str_100m_1m(data: &mut [&str], scratch: &mut [u8], initial_
             }
         }
     }
-    // Each sorted position names its original source. Walk permutation cycles
-    // with swaps and mark visited indices in the scratch buffer.
+    // Each sorted position names its original source. Carry one reference
+    // through the cycle and mark each consumed source link in scratch.
     for i in 0..n {
+        let mut next = buffered_get_index(indices, i);
+        if next == i {
+            continue;
+        }
+        let saved = data[i];
         let mut current = i;
-        let mut next = buffered_get_index(indices, current);
         while next != i {
-            data.swap(current, next);
+            data[current] = data[next];
             buffered_set_index(indices, current, current);
             current = next;
             next = buffered_get_index(indices, current);
         }
+        data[current] = saved;
         buffered_set_index(indices, current, current);
     }
 }
@@ -312,12 +319,12 @@ fn buffered_digit(value: &str, depth: usize) -> usize {
 
 #[inline(always)]
 fn buffered_get_index(indices: &[u8], i: usize) -> usize {
-    u32::from_ne_bytes(indices[i * 4..i * 4 + 4].try_into().unwrap()) as usize
+    u16::from_ne_bytes(indices[i * 2..i * 2 + 2].try_into().unwrap()) as usize
 }
 
 #[inline(always)]
 fn buffered_set_index(indices: &mut [u8], i: usize, value: usize) {
-    indices[i * 4..i * 4 + 4].copy_from_slice(&(value as u32).to_ne_bytes());
+    indices[i * 2..i * 2 + 2].copy_from_slice(&(value as u16).to_ne_bytes());
 }
 
 #[inline(always)]
