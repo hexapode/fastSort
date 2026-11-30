@@ -2,7 +2,7 @@
 
 Scope: **all 144 specialist triples exposed by the library**, including the 92 README frontier cells and 52 additional scratch-budget combinations. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**55 measured native wins: 23 merged and 32 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
+**55 measured native wins: 24 merged and 31 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -33,7 +33,7 @@ Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; small
 | [`float_1k_1k`](fast_sort/src/algos/float_1k_1k.rs) | Measured win | [Merged PR #4](https://github.com/hexapode/fastSort/pull/4) |
 | [`float_1m_1k`](fast_sort/src/algos/float_1m_1k.rs) | Measured win | [Merged PR #15](https://github.com/hexapode/fastSort/pull/15) |
 | [`float_1m_1m`](fast_sort/src/algos/float_1m_1m.rs) | Measured win | [Merged PR #7](https://github.com/hexapode/fastSort/pull/7) |
-| [`float_10m_1k`](fast_sort/src/algos/float_10m_1k.rs) | Measured win | [Open PR #34](https://github.com/hexapode/fastSort/pull/34) |
+| [`float_10m_1k`](fast_sort/src/algos/float_10m_1k.rs) | Measured win | [Merged PR #34](https://github.com/hexapode/fastSort/pull/34) |
 | [`float_10m_1m`](fast_sort/src/algos/float_10m_1m.rs) | Measured win | [Open PR #26](https://github.com/hexapode/fastSort/pull/26) |
 | [`float_10m_10m`](fast_sort/src/algos/float_10m_10m.rs) | Measured win | [Open PR #21](https://github.com/hexapode/fastSort/pull/21) |
 | [`float_100m_1m`](fast_sort/src/algos/float_100m_1m.rs) | Measured win | [Merged PR #38](https://github.com/hexapode/fastSort/pull/38) |
