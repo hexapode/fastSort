@@ -1,7 +1,7 @@
 //! Isolated specialist sort for `(by, input=1m, mem_budget=1k)`.
 //! Adaptive run merging with an in-place buffer and block-partition quicksort.
 //! All values stay inside the input slice; stack storage holds only bounded
-//! run boundaries, partition offsets, and traversal frames.
+//! run boundaries, partition masks, and traversal frames.
 
 use core::cmp::Ordering;
 
@@ -277,95 +277,82 @@ where
         r -= 1;
     }
     let already = l == r;
-    // Each block contributes at most 64 offsets. Masked indexing exposes the
-    // fixed bound to the optimizer; live counters never exceed that bound.
-    let mut left = [0u8; 64];
-    let mut right = [0u8; 64];
-    let (mut nl, mut nr, mut il, mut ir) = (0, 0, 0, 0);
-    while r - l >= 128 {
-        if il == nl {
-            nl = 0;
-            il = 0;
-            for (block, chunk) in tail[l..l + 64].chunks_exact(8).enumerate() {
+    let mut left = 0u32;
+    let mut right = 0u32;
+    while r - l >= 64 {
+        if left == 0 {
+            for (block, chunk) in tail[l..l + 32].chunks_exact(8).enumerate() {
                 let chunk: &[T; 8] = chunk.try_into().unwrap();
-                left[nl & 63] = (block * 8 + 0) as u8;
-                nl += (compare(&chunk[0], pivot) != Ordering::Less) as usize;
-                left[nl & 63] = (block * 8 + 1) as u8;
-                nl += (compare(&chunk[1], pivot) != Ordering::Less) as usize;
-                left[nl & 63] = (block * 8 + 2) as u8;
-                nl += (compare(&chunk[2], pivot) != Ordering::Less) as usize;
-                left[nl & 63] = (block * 8 + 3) as u8;
-                nl += (compare(&chunk[3], pivot) != Ordering::Less) as usize;
-                left[nl & 63] = (block * 8 + 4) as u8;
-                nl += (compare(&chunk[4], pivot) != Ordering::Less) as usize;
-                left[nl & 63] = (block * 8 + 5) as u8;
-                nl += (compare(&chunk[5], pivot) != Ordering::Less) as usize;
-                left[nl & 63] = (block * 8 + 6) as u8;
-                nl += (compare(&chunk[6], pivot) != Ordering::Less) as usize;
-                left[nl & 63] = (block * 8 + 7) as u8;
-                nl += (compare(&chunk[7], pivot) != Ordering::Less) as usize;
+                let bits = (((compare(&chunk[0], pivot) != Ordering::Less) as u32) << 0)
+                    | (((compare(&chunk[1], pivot) != Ordering::Less) as u32) << 1)
+                    | (((compare(&chunk[2], pivot) != Ordering::Less) as u32) << 2)
+                    | (((compare(&chunk[3], pivot) != Ordering::Less) as u32) << 3)
+                    | (((compare(&chunk[4], pivot) != Ordering::Less) as u32) << 4)
+                    | (((compare(&chunk[5], pivot) != Ordering::Less) as u32) << 5)
+                    | (((compare(&chunk[6], pivot) != Ordering::Less) as u32) << 6)
+                    | (((compare(&chunk[7], pivot) != Ordering::Less) as u32) << 7);
+                left |= bits << (block * 8);
             }
         }
-        if ir == nr {
-            nr = 0;
-            ir = 0;
-            for (block, chunk) in tail[r - 64..r].rchunks_exact(8).enumerate() {
+        if right == 0 {
+            for (block, chunk) in tail[r - 32..r].rchunks_exact(8).enumerate() {
                 let chunk: &[T; 8] = chunk.try_into().unwrap();
-                right[nr & 63] = (block * 8 + 0) as u8;
-                nr += (compare(&chunk[7], pivot) == Ordering::Less) as usize;
-                right[nr & 63] = (block * 8 + 1) as u8;
-                nr += (compare(&chunk[6], pivot) == Ordering::Less) as usize;
-                right[nr & 63] = (block * 8 + 2) as u8;
-                nr += (compare(&chunk[5], pivot) == Ordering::Less) as usize;
-                right[nr & 63] = (block * 8 + 3) as u8;
-                nr += (compare(&chunk[4], pivot) == Ordering::Less) as usize;
-                right[nr & 63] = (block * 8 + 4) as u8;
-                nr += (compare(&chunk[3], pivot) == Ordering::Less) as usize;
-                right[nr & 63] = (block * 8 + 5) as u8;
-                nr += (compare(&chunk[2], pivot) == Ordering::Less) as usize;
-                right[nr & 63] = (block * 8 + 6) as u8;
-                nr += (compare(&chunk[1], pivot) == Ordering::Less) as usize;
-                right[nr & 63] = (block * 8 + 7) as u8;
-                nr += (compare(&chunk[0], pivot) == Ordering::Less) as usize;
+                let bits = (((compare(&chunk[7], pivot) == Ordering::Less) as u32) << 0)
+                    | (((compare(&chunk[6], pivot) == Ordering::Less) as u32) << 1)
+                    | (((compare(&chunk[5], pivot) == Ordering::Less) as u32) << 2)
+                    | (((compare(&chunk[4], pivot) == Ordering::Less) as u32) << 3)
+                    | (((compare(&chunk[3], pivot) == Ordering::Less) as u32) << 4)
+                    | (((compare(&chunk[2], pivot) == Ordering::Less) as u32) << 5)
+                    | (((compare(&chunk[1], pivot) == Ordering::Less) as u32) << 6)
+                    | (((compare(&chunk[0], pivot) == Ordering::Less) as u32) << 7);
+                right |= bits << (block * 8);
             }
         }
-        let count = (nl - il).min(nr - ir);
-        let (front, back) = tail.split_at_mut(r - 64);
-        let front: &mut [T; 64] = (&mut front[l..l + 64]).try_into().unwrap();
-        let back: &mut [T; 64] = (&mut back[..64]).try_into().unwrap();
-        if count == 64 {
+        let (front, back) = tail.split_at_mut(r - 32);
+        let front: &mut [T; 32] = (&mut front[l..l + 32]).try_into().unwrap();
+        let back: &mut [T; 32] = (&mut back[..32]).try_into().unwrap();
+        if left == u32::MAX && right == u32::MAX {
             front.swap_with_slice(back);
+            left = 0;
+            right = 0;
         } else {
-            for i in 0..count {
-                core::mem::swap(
-                    &mut front[left[(il + i) & 63] as usize & 63],
-                    &mut back[63 - (right[(ir + i) & 63] as usize & 63)],
-                );
+            while left != 0 && right != 0 {
+                let li = left.trailing_zeros() as usize;
+                let ri = right.trailing_zeros() as usize;
+                core::mem::swap(&mut front[li & 31], &mut back[31 - (ri & 31)]);
+                left &= left - 1;
+                right &= right - 1;
             }
         }
-        il += count;
-        ir += count;
-        if il == nl {
-            l += 64;
+        if left == 0 {
+            l += 32;
         }
-        if ir == nr {
-            r -= 64;
+        if right == 0 {
+            r -= 32;
         }
     }
-    loop {
-        while l < r && compare(&tail[l], pivot) == Ordering::Less {
-            l += 1;
-        }
-        while l < r && compare(&tail[r - 1], pivot) != Ordering::Less {
-            r -= 1;
-        }
-        if l == r {
-            break;
-        }
-        r -= 1;
-        tail.swap(l, r);
-        l += 1;
+    // Fewer than 64 elements remain. Classify them once, then exchange
+    // misplaced elements across the cut given by the number of low bits.
+    // All indices come from set bits inside this remaining slice.
+    let start = l;
+    let len = r - l;
+    let mut mask = 0u64;
+    for i in 0..len {
+        mask |= ((compare(&tail[start + i], pivot) == Ordering::Less) as u64) << i;
     }
+    let count = mask.count_ones() as usize;
+    let low = (1u64 << count) - 1;
+    let mut holes = !mask & low;
+    let mut values = mask & !low;
+    while holes != 0 {
+        tail.swap(
+            start + holes.trailing_zeros() as usize,
+            start + values.trailing_zeros() as usize,
+        );
+        holes &= holes - 1;
+        values &= values - 1;
+    }
+    l = start + count;
     v.swap(0, l);
     (l, already)
 }
