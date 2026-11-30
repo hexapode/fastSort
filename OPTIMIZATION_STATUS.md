@@ -6,6 +6,8 @@ Scope: **all 144 specialist triples exposed by the library**, including the 92 R
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
+Recent upstream native CI results identify cross-platform follow-ups despite local wins: `str_10m_1k` candidate/std 1.0261 ([run](https://github.com/hexapode/fastSort/actions/runs/46344078335)), `str_10m_1m` 1.0845 ([run](https://github.com/hexapode/fastSort/actions/runs/46344121966)), `str_100m_1m` 1.1103 ([run](https://github.com/hexapode/fastSort/actions/runs/46344153801)), and `by_10m_1m` 1.0903 ([run](https://github.com/hexapode/fastSort/actions/runs/46344076526)). These improved the stored implementation baseline, but did not beat std on that CI host. They remain follow-up work; the local win count is not cross-platform completion.
+
 Each target is measured independently at its configured representative input size. Copied scores across scratch budgets, extrapolated timings and smaller-input tests do not establish a win. Larger tiers use the harness representative sizes, not an implicit claim of full nominal-size measurement. The largest targets require suitable high-memory validation.
 
 Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; smaller tiers use Callgrind. The 100 GiB tier still requires separate validation. PR descriptions separate native evidence from measured Callgrind counts and disclose individual distribution regressions. No workflow changes are included in these algorithm PRs.
