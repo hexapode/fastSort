@@ -15,6 +15,8 @@ where
     if n < 2 {
         return;
     }
+    // Large inputs avoid packed-index permutations across the full value array.
+    let wide = n > u16::MAX as usize;
     // Detect a small number of monotone runs without changing the input yet.
     let mut ends = [0usize; 17];
     let mut descending = 0u16;
@@ -52,7 +54,7 @@ where
             // Several runs benefit from a small buffer made from existing
             // input values. Its multiset is restored after each merge; sort
             // that prefix and merge it through scratch only at the end.
-            if runs >= 4 && ends[1] > 512 {
+            if (runs >= 4 || wide) && ends[1] > 512 {
                 let buffer_len = 512;
                 ends[0] = buffer_len;
                 for end in &mut ends[..=runs] {
@@ -84,7 +86,11 @@ where
                 ends[2] = n;
                 runs = 2;
             }
-            merge_indices(data, scratch, &mut ends, runs, compare);
+            if wide && runs == 2 && ends[1] == 512 {
+                merge_runs(data, 512, compare);
+            } else {
+                merge_indices(data, scratch, &mut ends, runs, compare);
+            }
             return;
         }
         while runs > 1 {
@@ -111,7 +117,12 @@ where
     if descending & 1 == 0 && ends[1] > n / 2 {
         let mid = ends[1];
         pdqsort_by(&mut data[mid..], compare);
-        if n < (1 << 24) && scratch.len() / 3 >= n {
+        if wide && mid > 512 {
+            let (buffer, rest) = data.split_at_mut(512);
+            merge_buffered(rest, mid - 512, buffer, compare);
+            pdqsort_by(buffer, compare);
+            merge_runs(data, 512, compare);
+        } else if n < (1 << 24) && scratch.len() / 3 >= n {
             ends[0] = 0;
             ends[1] = mid;
             ends[2] = n;
@@ -123,7 +134,7 @@ where
     }
     // Preserve partial-insertion quicksort's advantage on nearly ordered data.
     // Short initial runs are only a hint: sample_sort performs a second probe.
-    if lo < 96 && n >= 4096 && n < (1 << 19) && scratch.len() / 3 >= n {
+    if !wide && lo < 96 && n >= 4096 && n < (1 << 19) && scratch.len() / 3 >= n {
         sample_sort(data, scratch, compare);
     } else {
         pdqsort_by(data, compare);
