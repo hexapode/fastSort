@@ -11,11 +11,11 @@ permissions:
   contents: write
   pull-requests: write
 
-# Serialize evaluations/merges so concurrent PRs targeting the same frontier cell
-# are always compared against the latest accepted winner (strictly keeping the best).
+# Per-PR concurrency: different isolated PRs run 100% in parallel (up to 20 free runners!),
+# while new pushes to the SAME PR cancel its stale run.
 concurrency:
-  group: fastsort-frontier-gate
-  cancel-in-progress: false
+  group: fastsort-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   eval:
@@ -53,17 +53,19 @@ jobs:
           apt-get install -y --no-install-recommends gh
           rm -rf /var/lib/apt/lists/*
 
-      - name: Strict PR File Allowlist & Title Convention Guard
+      - name: Strict PR File Allowlist, Title Convention & Tier Routing
         if: github.event_name == 'pull_request'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          if ! echo "$PR_TITLE" | grep -qE '^perf\([a-z0-9_, -]+\)\[[0-9_.,]+[kKmMbB]?\]: .+'; then
-            echo "BLOCKED: PR title must match: perf(<target>)[<est_cycles>]: <description>"
-            echo "  Example: perf(float_1m_1m)[28081338884]: adaptive LSD radix sort"
-            echo "  Got:     $PR_TITLE"
+          if ! echo "$PR_TITLE" | grep -qE '^perf\([a-z0-9_, -]+\)\[[A-Za-z0-9_.,% -]+\]: .+'; then
+            echo "BLOCKED: PR title must match: perf(<target>)[<metric>]: <description>"
+            echo "  Examples: perf(float_1m_1m)[28081338884]: adaptive LSD radix sort"
+            echo "            perf(int_1g_1g)[native]: full-scratch radix sort"
+            echo "  Got:      $PR_TITLE"
             exit 1
           fi
+
           CHANGED="$(git diff --name-only origin/main...HEAD)"
           echo "Changed files:"
           echo "$CHANGED"
@@ -71,15 +73,34 @@ jobs:
             echo "No files changed."
             exit 1
           fi
+
+          HAS_CALLGRIND=0
+          HAS_SCALE=0
+          SCALE_TARGETS=""
+
           while IFS= read -r f; do
             if ! echo "$f" | grep -qE '^fast_sort/src/algos/[a-z0-9_]+\.rs$'; then
               echo "BLOCKED: PR modifies protected file outside fast_sort/src/algos/*.rs: $f"
-              echo "Only isolated algorithm files are eligible for automatic benchcoding merge."
               exit 1
             fi
+            t="$(basename "$f" .rs)"
+            if echo "$t" | grep -qE '_(10m|100m|1g|10g)_'; then
+              HAS_SCALE=1
+              SCALE_TARGETS="${SCALE_TARGETS} ${t}"
+            else
+              HAS_CALLGRIND=1
+            fi
           done <<< "$CHANGED"
-          # Always evaluate against origin/main's trusted baseline scorecard.
-          git checkout origin/main -- scorecard.callgrind.json 2>/dev/null || true
+
+          # Always evaluate against origin/main's trusted baseline scorecards.
+          git checkout origin/main -- scorecard.callgrind.json scorecard.scale.json 2>/dev/null || true
+
+          if [ "$HAS_SCALE" -eq 1 ] && [ "$HAS_CALLGRIND" -eq 0 ]; then
+            echo "EVAL_TIER=scale" >> "$GITHUB_ENV"
+            echo "SCALE_TARGETS=${SCALE_TARGETS# }" >> "$GITHUB_ENV"
+          else
+            echo "EVAL_TIER=callgrind" >> "$GITHUB_ENV"
+          fi
 
       - name: Build harness (release)
         run: cargo build --release --bin harness
@@ -87,13 +108,42 @@ jobs:
       - name: Anti-cheat & strict isolation lint
         run: ./target/release/harness lint
 
-      - name: Incremental Callgrind Eval (0.00% host-load noise)
+      - name: Incremental Callgrind Eval (1k-1m, 0.00% host-load noise)
+        if: github.event_name != 'pull_request' || env.EVAL_TIER == 'callgrind'
         run: |
           BASELINE=""
           if [ -f "scorecard.callgrind.json" ]; then
             BASELINE="scorecard.callgrind.json"
           fi
           ./scripts/eval_callgrind.sh "$EVAL_SEED" scorecard.candidate.json "$BASELINE"
+
+      - name: Incremental Native Scale Eval (10m-10g)
+        if: github.event_name == 'pull_request' && env.EVAL_TIER == 'scale'
+        run: |
+          cp scorecard.scale.json scorecard.scale.candidate.json
+          for T in $SCALE_TARGETS; do
+            echo "=== Verifying & benchmarking scale target: $T ==="
+            ./target/release/harness verify --seed "$EVAL_SEED" --filter "$T"
+            ./target/release/harness bench --seed "$EVAL_SEED" \
+              --include-100m --include-1g --include-10g \
+              --filter "$T" --out "sc_${T}.json"
+            python3 - "$T" "sc_${T}.json" scorecard.scale.candidate.json <<'PY'
+          import json, sys
+          t, src, dst = sys.argv[1], sys.argv[2], sys.argv[3]
+          d = json.load(open(dst))
+          s = json.load(open(src))["entries"][t]
+          d["entries"][t] = s
+          lines = ["{", f'  "mode": "{d["mode"]}",', f'  "seed": {d["seed"]},', '  "entries": {']
+          keys = sorted(d["entries"].keys())
+          for idx, k in enumerate(keys):
+              e = d["entries"][k]
+              extra = f', "cand_ms": {e["cand_ms"]:.3f}, "std_ms": {e["std_ms"]:.3f}' if "cand_ms" in e else ""
+              comma = "," if idx + 1 < len(keys) else ""
+              lines.append(f'    "{k}": {{ "score": {e["score"]:.6f}, "hash": "{e["hash"]}"{extra} }}{comma}')
+          lines.extend(["  }", "}", ""])
+          open(dst, "w").write("\n".join(lines))
+          PY
+          done
 
       - name: Update Baseline Scorecard & README Leaderboard (on main)
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
@@ -115,25 +165,35 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ ! -f "scorecard.callgrind.json" ]; then
-            echo "No baseline scorecard.callgrind.json on main yet; wait for main bootstrap."
+          if [ "$EVAL_TIER" = "scale" ]; then
+            BASE_FILE="scorecard.scale.json"
+            CAND_FILE="scorecard.scale.candidate.json"
+            MIN_GAIN="0.02"
+            MAX_REGRESS="0.03"
+          else
+            BASE_FILE="scorecard.callgrind.json"
+            CAND_FILE="scorecard.candidate.json"
+            MIN_GAIN="0.001"
+            MAX_REGRESS="0.0"
+          fi
+
+          if [ ! -f "$BASE_FILE" ]; then
+            echo "Missing baseline $BASE_FILE on main."
             exit 1
           fi
 
           set +e
-          DIFF_OUT="$(./target/release/harness compare scorecard.callgrind.json scorecard.candidate.json --min-gain 0.001 --max-regress 0.0 2>&1)"
+          DIFF_OUT="$(./target/release/harness compare "$BASE_FILE" "$CAND_FILE" --min-gain "$MIN_GAIN" --max-regress "$MAX_REGRESS" 2>&1)"
           GATE_RC=$?
           set -e
 
           {
-            echo "## fastSort Benchcoding Gate"
+            echo "## fastSort Benchcoding Gate (\`$EVAL_TIER\`)"
             echo ""
             echo "$DIFF_OUT"
           } > pr_comment.md
 
           cat pr_comment.md | tee -a "$GITHUB_STEP_SUMMARY"
-
-          # Post scorecard comment on the PR
           gh pr comment "${{ github.event.pull_request.number }}" --body-file pr_comment.md || true
 
           if [ "$GATE_RC" -ne 0 ]; then
@@ -142,7 +202,6 @@ jobs:
           fi
 
           # Safety checks before auto-merge:
-          # 1. Verify PR has no merge conflicts and no new commits arrived during evaluation.
           PR_NUM="${{ github.event.pull_request.number }}"
           EVAL_HEAD_SHA="${{ github.event.pull_request.head.sha }}"
           LIVE_HEAD_SHA="$(gh pr view "$PR_NUM" --json headRefOid --jq .headRefOid)"
@@ -157,21 +216,50 @@ jobs:
             exit 1
           fi
 
-          # 2. Auto-merge pinned to the exact evaluated commit SHA (blocks TOCTOU races).
+          # Auto-merge pinned to the exact evaluated commit SHA (blocks TOCTOU races).
           gh pr merge "$PR_NUM" --squash --delete-branch \
             --match-head-commit "$EVAL_HEAD_SHA" \
             --subject "${{ github.event.pull_request.title }} (#${PR_NUM})"
 
-          # 3. Sync scorecard.callgrind.json & README leaderboard immediately on main
-          #    (needed because GITHUB_TOKEN merges do not trigger `on: push` workflows).
-          git fetch origin main
-          git checkout -B main origin/main
-          cp scorecard.candidate.json scorecard.callgrind.json
-          python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
+          # Sync scorecard & README leaderboard immediately on main (retry-safe for parallel merges).
           git config user.name "fastSort-bot"
           git config user.email "fastsort-bot@users.noreply.github.com"
-          git add scorecard.callgrind.json README.md
-          if ! git diff --cached --quiet; then
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git checkout -B main origin/main
+            # Merge ONLY the evaluated target(s) from CAND_FILE into latest origin/main BASE_FILE
+            python3 - "$BASE_FILE" "$CAND_FILE" <<'PY'
+          import json, sys
+          base_p, cand_p = sys.argv[1], sys.argv[2]
+          base = json.load(open(base_p))
+          cand = json.load(open(cand_p))
+          for k, v in cand["entries"].items():
+              if k not in base["entries"] or v["score"] < base["entries"][k]["score"]:
+                  base["entries"][k] = v
+          lines = ["{", f'  "mode": "{base["mode"]}",', f'  "seed": {base["seed"]},', '  "entries": {']
+          keys = sorted(base["entries"].keys())
+          for idx, k in enumerate(keys):
+              e = base["entries"][k]
+              parts = [f'"score": {e["score"]:.6f}', f'"hash": "{e["hash"]}"']
+              if "wall_secs" in e:
+                  parts.append(f'"wall_secs": {e["wall_secs"]:.2f}')
+              if "cand_ms" in e:
+                  parts.append(f'"cand_ms": {e["cand_ms"]:.3f}')
+              if "std_ms" in e:
+                  parts.append(f'"std_ms": {e["std_ms"]:.3f}')
+              comma = "," if idx + 1 < len(keys) else ""
+              lines.append(f'    "{k}": {{ {", ".join(parts)} }}{comma}')
+          lines.extend(["  }", "}", ""])
+          open(base_p, "w").write("\n".join(lines))
+          PY
+            python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
+            git add "$BASE_FILE" README.md
+            if git diff --cached --quiet; then
+              break
+            fi
             git commit -m "chore(leaderboard): update frontier after PR #${PR_NUM} [skip ci]"
-            git push origin main
-          fi
+            if git push origin main; then
+              break
+            fi
+            sleep $((attempt * 2))
+          done
