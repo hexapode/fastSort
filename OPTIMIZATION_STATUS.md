@@ -14,6 +14,8 @@ Each target is measured independently at its configured representative input siz
 
 Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; smaller tiers use Callgrind. The 100 GiB tier still requires separate validation. PR descriptions separate native evidence from measured Callgrind counts and disclose individual distribution regressions. No workflow changes are included in these algorithm PRs.
 
+Small-target CI has a confirmed bootstrap dependency: [PR #47 run](https://github.com/hexapode/fastSort/actions/runs/46344169843) completed the changed `int_10k_10k` measurement (635,922,068 estimated cycles), but failed after untouched `int_1m_10k`, `int_1m_100k`, `float_1m_10k`, and `float_1m_100k` each reached the 1,200-second limit. Their independently validated replacements are PRs #51, #52, #50, and #49. Separately, [PR #70](https://github.com/hexapode/fastSort/pull/70) beats std in Linux CI (score 0.6417; 15.83/20.17 ms), but the gate lacks its new target baseline entry. These gate issues remain distinct from algorithm validation; no baseline scores are fabricated.
+
 | Triple | Native result | Delivery |
 | --- | --- | --- |
 | [`int_1k_1k`](fast_sort/src/algos/int_1k_1k.rs) | Measured win | [Merged PR #10](https://github.com/hexapode/fastSort/pull/10) |
