@@ -67,13 +67,21 @@ pub fn sort_str_1m_1k(data: &mut [&str], _scratch: &mut [u8]) {
         }
         for bucket in minimum..=maximum {
             while next[bucket] < ends[bucket] {
-                let destination = digit(slice[next[bucket]], depth);
-                if destination == bucket {
-                    next[bucket] += 1;
-                } else {
-                    slice.swap(next[bucket], next[destination]);
-                    next[destination] += 1;
+                let index = next[bucket];
+                let mut value = slice[index];
+                let mut destination = digit(value, depth);
+                if destination != bucket {
+                    // Carry the displaced reference through the cycle: each
+                    // destination is written once instead of swapping through
+                    // the source slot on every hop.
+                    while destination != bucket {
+                        value = core::mem::replace(&mut slice[next[destination]], value);
+                        next[destination] += 1;
+                        destination = digit(value, depth);
+                    }
+                    slice[index] = value;
                 }
+                next[bucket] += 1;
             }
         }
         for bucket in minimum.max(1)..=maximum {
