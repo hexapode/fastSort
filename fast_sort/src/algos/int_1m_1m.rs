@@ -1,6 +1,7 @@
 //! Isolated specialist sort for `(int, input=1m, mem_budget=1m)`.
 //! Algorithm: Adaptive counting / 11-bit LSD radix sort with:
-//! - Early ordered-input detection and range-bounded counting in caller scratch
+//! - Blockwise ordered-input detection and range-bounded counting in caller scratch
+//! - Four independent stack histograms for small signed ranges
 //! - Six-lane radix histogram and constant-digit skipping for wide keys
 //! - Ping-pong scatter between `data` and caller-provided `scratch` (zero heap alloc, zero `unsafe`)
 //! - Safe introsort fallback when `scratch.len() < data.len() * 8` or `data.len() <= 256`
@@ -29,12 +30,25 @@ pub fn sort_int_1m_1m(data: &mut [i64], scratch: &mut [u8]) {
     }
 
     // Ordered inputs need no histogram or scratch traffic.
-    if data.windows(2).all(|w| w[0] <= w[1]) {
+    if is_ordered::<false>(data) {
         return;
     }
-    if data.windows(2).all(|w| w[0] >= w[1]) {
+    if is_ordered::<true>(data) {
         data.reverse();
         return;
+    }
+
+    // Signed magnitude bounds cheaply recognize small keys across zero.
+    let magnitude = |x: i64| (x ^ (x >> 63)) as u64;
+    if magnitude(data[0]) < 512 && magnitude(data[n - 1]) < 512 {
+        let mut radius = 0u64;
+        for &x in data.iter() {
+            radius |= magnitude(x);
+        }
+        if radius < 512 {
+            count_small_range(data, -(radius as i64) - 1, (radius as usize + 1) * 2);
+            return;
+        }
     }
 
     let counting_limit = (scratch.len() / 4).min(n * 2) as u64;
@@ -63,6 +77,10 @@ pub fn sort_int_1m_1m(data: &mut [i64], scratch: &mut [u8]) {
             }
             range = (max as u64).wrapping_sub(min as u64);
         }
+    }
+    if range < 1024 {
+        count_small_range(data, min, range as usize + 1);
+        return;
     }
     // Dense keys can be counted directly without repeated radix scatters.
     // Wrapping unsigned subtraction covers negative ranges and signed extremes.
@@ -158,6 +176,52 @@ pub fn sort_int_1m_1m(data: &mut [i64], scratch: &mut [u8]) {
             ]);
         }
     }
+}
+
+#[inline(never)]
+fn count_small_range(data: &mut [i64], min: i64, bins: usize) {
+    let mut counts = [[0u32; 1024]; 4];
+    let mut chunks = data.chunks_exact(4);
+    for chunk in &mut chunks {
+        counts[0][(chunk[0] as u64).wrapping_sub(min as u64) as usize] += 1;
+        counts[1][(chunk[1] as u64).wrapping_sub(min as u64) as usize] += 1;
+        counts[2][(chunk[2] as u64).wrapping_sub(min as u64) as usize] += 1;
+        counts[3][(chunk[3] as u64).wrapping_sub(min as u64) as usize] += 1;
+    }
+    for &x in chunks.remainder() {
+        counts[0][(x as u64).wrapping_sub(min as u64) as usize] += 1;
+    }
+    let mut rest = data;
+    for i in 0..bins {
+        let count = (counts[0][i] + counts[1][i] + counts[2][i] + counts[3][i]) as usize;
+        let (out, tail) = rest.split_at_mut(count);
+        out.fill((min as u64).wrapping_add(i as u64) as i64);
+        rest = tail;
+    }
+}
+
+// Check independent comparisons in blocks so portable compiler vectorization
+// can accelerate long runs without giving random data a full-slice scan.
+fn is_ordered<const DESC: bool>(data: &[i64]) -> bool {
+    let mut start = 0;
+    while start + 32 < data.len() {
+        let block = &data[start..start + 33];
+        let mut ordered = true;
+        for i in 0..32 {
+            ordered &= if DESC {
+                block[i] >= block[i + 1]
+            } else {
+                block[i] <= block[i + 1]
+            };
+        }
+        if !ordered {
+            return false;
+        }
+        start += 32;
+    }
+    data[start..]
+        .windows(2)
+        .all(|w| if DESC { w[0] >= w[1] } else { w[0] <= w[1] })
 }
 
 #[inline(always)]
@@ -348,5 +412,39 @@ fn sparse_counting_range_with_shared_prefix() {
     sort_int_1m_1m(&mut data, &mut scratch);
     for (i, &x) in data.iter().enumerate() {
         assert_eq!(x, 0x50_0000 + (((i / 17) as i64) << 4));
+    }
+}
+
+#[test]
+fn block_order_checks_every_boundary() {
+    let mut data = [0i64; 130];
+    for (i, x) in data.iter_mut().enumerate() {
+        *x = i as i64;
+    }
+    assert!(is_ordered::<false>(&data));
+    for i in 0..data.len() - 1 {
+        data.swap(i, i + 1);
+        assert!(!is_ordered::<false>(&data));
+        data.swap(i, i + 1);
+    }
+    data.reverse();
+    assert!(is_ordered::<true>(&data));
+    for i in 0..data.len() - 1 {
+        data.swap(i, i + 1);
+        assert!(!is_ordered::<true>(&data));
+        data.swap(i, i + 1);
+    }
+}
+
+#[test]
+fn small_signed_counts_include_partial_chunk() {
+    let mut data = [0i64; 515];
+    for (i, x) in data.iter_mut().enumerate() {
+        *x = (i % 5) as i64 - 2;
+    }
+    let mut scratch = [0xa5u8; 515 * 8];
+    sort_int_1m_1m(&mut data, &mut scratch);
+    for (i, &x) in data.iter().enumerate() {
+        assert_eq!(x, (i / 103) as i64 - 2);
     }
 }
