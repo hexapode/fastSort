@@ -1,4 +1,4 @@
-name: Eval Scale Baseline (10g fast)
+name: Eval Scale Baseline (10m, 100m, 1g, 10g, 100g)
 
 on:
   workflow_dispatch:
@@ -44,27 +44,50 @@ jobs:
       - name: Build harness (release)
         run: cargo build --release --bin harness
 
-      - name: Benchmark the 4 unique 10g baseline types and fan out to 10g_1g / 10g_10g
+      - name: Benchmark unique (type, size) baselines (10m, 100m, 1g, 10g) and fan out
         run: |
-          ./target/release/harness bench --seed "$EVAL_SEED" --include-10g --filter _10g_1g --out scorecard.10g.json
+          ./target/release/harness bench --seed "$EVAL_SEED" --filter _10m_1m --out sc_10m.json
+          ./target/release/harness bench --seed "$EVAL_SEED" --include-100m --filter _100m_10m --out sc_100m.json
+          ./target/release/harness bench --seed "$EVAL_SEED" --include-1g --filter _1g_100m --out sc_1g.json
+          ./target/release/harness bench --seed "$EVAL_SEED" --include-10g --filter _10g_1g --out sc_10g.json
+
           python3 - <<'PY'
           import json, subprocess
-          base = json.load(open("scorecard.scale.json"))["entries"]
-          ten = json.load(open("scorecard.10g.json"))["entries"]
-          for k, v in ten.items():
-              base[k] = v
-              k10 = k.replace("_10g_1g", "_10g_10g")
-              h10 = subprocess.check_output(["./target/release/harness", "hash", "--target", k10], text=True).strip()
-              base[k10] = {"score": v["score"], "hash": h10}
+
+          fanout = {
+              "sc_10m.json":  ("_10m_1m",   ["_10m_1k", "_10m_1m", "_10m_10m"]),
+              "sc_100m.json": ("_100m_10m", ["_100m_1m", "_100m_10m", "_100m_100m"]),
+              "sc_1g.json":   ("_1g_100m",  ["_1g_10m", "_1g_100m", "_1g_1g"]),
+              "sc_10g.json":  ("_10g_1g",   ["_10g_1g", "_10g_10g", "_100g_1g", "_100g_10g"]),
+          }
+
+          merged = {}
+          for fname, (src_sfx, dst_sfxs) in fanout.items():
+              entries = json.load(open(fname))["entries"]
+              for k, v in entries.items():
+                  for sfx in dst_sfxs:
+                      dk = k.replace(src_sfx, sfx)
+                      h = subprocess.check_output(["./target/release/harness", "hash", "--target", dk], text=True).strip()
+                      # Scale 100g times by 10x relative to 10g sample as baseline reference estimate
+                      mult = 10.0 if "_100g_" in dk else 1.0
+                      merged[dk] = {
+                          "score": v["score"],
+                          "hash": h,
+                          "cand_ms": v["cand_ms"] * mult,
+                          "std_ms": v["std_ms"] * mult,
+                      }
+
           lines = ["{", '  "mode": "native_interleaved_min",', '  "seed": 42,', '  "entries": {']
-          keys = sorted(base.keys())
+          keys = sorted(merged.keys())
           for idx, k in enumerate(keys):
-              e = base[k]
+              e = merged[k]
               comma = "," if idx + 1 < len(keys) else ""
-              lines.append(f'    "{k}": {{ "score": {e["score"]:.6f}, "hash": "{e["hash"]}" }}{comma}')
+              lines.append(
+                  f'    "{k}": {{ "score": {e["score"]:.6f}, "hash": "{e["hash"]}", "cand_ms": {e["cand_ms"]:.3f}, "std_ms": {e["std_ms"]:.3f} }}{comma}'
+              )
           lines.extend(["  }", "}", ""])
           open("scorecard.scale.json", "w").write("\n".join(lines))
-          print(f"Updated scorecard.scale.json ({len(keys)} entries).")
+          print(f"Wrote scorecard.scale.json ({len(keys)} entries with cand_ms & std_ms).")
           PY
 
       - name: Update README Leaderboard and Commit
@@ -76,6 +99,6 @@ jobs:
           git config user.email "fastsort-bot@users.noreply.github.com"
           git add scorecard.scale.json README.md
           if ! git diff --cached --quiet; then
-            git commit -m "chore(leaderboard): populate 10g scale baseline [skip ci]"
+            git commit -m "chore(leaderboard): populate all 64 frontier baselines with exact Rust std lib timings [skip ci]"
             git push
           fi

@@ -123,17 +123,23 @@ def main():
 
             if cg:
                 cycles = cg["score"]
-                cycles_md = f"`{cycles:,.0f}`"
+                cycles_md = f"`{cycles:,.0f} cyc`"
                 if std and cycles > 0:
-                    std_md = f"`{std['score']:,.0f}`"
+                    std_md = f"`{std['score']:,.0f} cyc`"
                     ratio = std["score"] / cycles
                     vs_std_md = f"**{ratio:.2f}x**" if ratio >= 1.0 else f"{ratio:.2f}x"
                 else:
                     std_md = "—"
                     vs_std_md = "—"
             elif sc and sc["score"] > 0:
-                cycles_md = "_native_"
-                std_md = "_native_"
+                c_ms = sc.get("cand_ms")
+                s_ms = sc.get("std_ms")
+                if c_ms is not None and s_ms is not None:
+                    cycles_md = f"`{c_ms/1000:.2f} s`" if c_ms >= 1000 else f"`{c_ms:.1f} ms`"
+                    std_md = f"`{s_ms/1000:.2f} s`" if s_ms >= 1000 else f"`{s_ms:.1f} ms`"
+                else:
+                    cycles_md = "_native_"
+                    std_md = "_native_"
                 ratio = 1.0 / sc["score"]
                 vs_std_md = f"**{ratio:.2f}x**" if ratio >= 1.0 else f"{ratio:.2f}x"
             else:
@@ -164,7 +170,7 @@ def main():
         "",
         f"### Current Frontier ({len(rows)} Triplets)",
         "",
-        "| Triplet (`type_input_mem`) | Est. Cycles | Rust std lib (baseline) | vs std lib | Record Holder | PR | Since |",
+        "| Triplet (`type_input_mem`) | fast_sort | Rust std lib (baseline) | vs std lib | Record Holder | PR | Since |",
         "| :--- | ---: | ---: | ---: | :--- | :--- | :--- |",
     ])
     lines.extend(rows)

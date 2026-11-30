@@ -8,6 +8,8 @@ use std::path::Path;
 pub struct ScoreEntry {
     pub score: f64,
     pub hash: String,
+    pub cand_ms: Option<f64>,
+    pub std_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -47,9 +49,13 @@ impl Scorecard {
         let len = self.entries.len();
         for (idx, (k, e)) in self.entries.iter().enumerate() {
             let comma = if idx + 1 < len { "," } else { "" };
+            let extra = match (e.cand_ms, e.std_ms) {
+                (Some(c), Some(s)) => format!(", \"cand_ms\": {:.3}, \"std_ms\": {:.3}", c, s),
+                _ => String::new(),
+            };
             out.push_str(&format!(
-                "    \"{}\": {{ \"score\": {:.6}, \"hash\": \"{}\" }}{}\n",
-                k, e.score, e.hash, comma
+                "    \"{}\": {{ \"score\": {:.6}, \"hash\": \"{}\"{} }}{}\n",
+                k, e.score, e.hash, extra, comma
             ));
         }
         out.push_str("  }\n");
@@ -92,7 +98,9 @@ impl Scorecard {
                         .ok_or_else(|| format!("Missing score for {}", key))?;
                     let hash = extract_json_string(rest, "\"hash\"")
                         .ok_or_else(|| format!("Missing hash for {}", key))?;
-                    entries.insert(key, ScoreEntry { score, hash });
+                    let cand_ms = extract_json_number(rest, "\"cand_ms\"");
+                    let std_ms = extract_json_number(rest, "\"std_ms\"");
+                    entries.insert(key, ScoreEntry { score, hash, cand_ms, std_ms });
                 }
             }
         }

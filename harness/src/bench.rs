@@ -205,22 +205,33 @@ pub fn run_native_bench(opts: BenchOptions<'_>) -> Result<Scorecard, String> {
         }
 
         let mut log_sum = 0.0f64;
+        let mut total_cand_ms = 0.0f64;
+        let mut total_std_ms = 0.0f64;
         let mut count = 0usize;
         for &dist in Distribution::ALL {
             for s in 0..spec.samples_per_dist.min(16) {
                 let sample_seed = opts.seed.wrapping_add((s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-                let ratio = bench_target_dist(spec, dist, sample_seed);
+                let (ratio, c_ms, s_ms) = bench_target_dist(spec, dist, sample_seed);
                 log_sum += ratio.ln();
+                total_cand_ms += c_ms;
+                total_std_ms += s_ms;
                 count += 1;
             }
         }
         let geo_mean = (log_sum / count as f64).exp();
-        println!("| `{}` | {:.4}x | EVALUATED |", spec.name, geo_mean);
+        let avg_cand_ms = total_cand_ms / count as f64;
+        let avg_std_ms = total_std_ms / count as f64;
+        println!(
+            "| `{}` | {:.4}x ({:.2}ms vs {:.2}ms) | EVALUATED |",
+            spec.name, geo_mean, avg_cand_ms, avg_std_ms
+        );
         entries.insert(
             spec.name.to_string(),
             ScoreEntry {
                 score: geo_mean,
                 hash: cur_hash,
+                cand_ms: Some(avg_cand_ms),
+                std_ms: Some(avg_std_ms),
             },
         );
         ran += 1;
@@ -235,7 +246,7 @@ pub fn run_native_bench(opts: BenchOptions<'_>) -> Result<Scorecard, String> {
     })
 }
 
-fn bench_target_dist(spec: TargetSpec, dist: Distribution, seed: u64) -> f64 {
+fn bench_target_dist(spec: TargetSpec, dist: Distribution, seed: u64) -> (f64, f64, f64) {
     let mut scratch = vec![0u8; spec.scratch_bytes];
     let mut best_cand_ns = u128::MAX;
     let mut best_std_ns = u128::MAX;
@@ -315,7 +326,9 @@ fn bench_target_dist(spec: TargetSpec, dist: Distribution, seed: u64) -> f64 {
         }
     }
 
-    (best_cand_ns.max(1) as f64) / (best_std_ns.max(1) as f64)
+    let cand_ms = (best_cand_ns.max(1) as f64) / 1_000_000.0;
+    let std_ms = (best_std_ns.max(1) as f64) / 1_000_000.0;
+    (cand_ms / std_ms, cand_ms, std_ms)
 }
 
 pub fn run_exec_single(target_name: &str, seed: u64, std_mode: bool) -> Result<(), String> {
