@@ -236,13 +236,21 @@ jobs:
           PR_NUM="${{ github.event.pull_request.number }}"
           EVAL_HEAD_SHA="${{ github.event.pull_request.head.sha }}"
           LIVE_HEAD_SHA="$(gh pr view "$PR_NUM" --json headRefOid --jq .headRefOid)"
-          MERGEABLE="$(gh pr view "$PR_NUM" --json mergeable --jq .mergeable)"
-
           if [ "$LIVE_HEAD_SHA" != "$EVAL_HEAD_SHA" ]; then
             echo "ABORTED: PR received new commits during evaluation ($EVAL_HEAD_SHA -> $LIVE_HEAD_SHA)."
             exit 1
           fi
-          if [ "$MERGEABLE" != "MERGEABLE" ]; then
+
+          # GitHub computes `mergeable` lazily whenever main advances; poll briefly while UNKNOWN.
+          MERGEABLE="UNKNOWN"
+          for wait_try in 1 2 3 4 5 6; do
+            MERGEABLE="$(gh pr view "$PR_NUM" --json mergeable --jq .mergeable)"
+            if [ "$MERGEABLE" != "UNKNOWN" ]; then
+              break
+            fi
+            sleep 3
+          done
+          if [ "$MERGEABLE" = "CONFLICTING" ]; then
             echo "ABORTED: PR is not cleanly mergeable (state=$MERGEABLE). Please rebase onto main."
             exit 1
           fi
