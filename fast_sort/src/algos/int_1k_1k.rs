@@ -542,7 +542,22 @@ macro_rules! sort_network {
     };
 }
 
+// Share the 32-element sort and 64-element merge bodies across blocks.
+// Expanding the complete 128-element network exceeds the evaluator's 32 KiB
+// instruction cache; these loops retain the same worst-case comparisons.
+// Monotone blocks and already ordered adjacent runs can skip their networks.
 #[inline(always)]
 fn network(a: &mut [i64; 128]) {
-    sort_network!(a, 0, 128);
+    for chunk in a.chunks_exact_mut(32) {
+        if chunk.windows(2).all(|p| p[0] <= p[1]) { continue; }
+        if chunk.windows(2).all(|p| p[0] >= p[1]) { chunk.reverse(); continue; }
+        let a: &mut [i64; 32] = chunk.try_into().unwrap();
+        sort_network!(a, 0, 32);
+    }
+    for chunk in a.chunks_exact_mut(64) {
+        if chunk[31] <= chunk[32] { continue; }
+        let a: &mut [i64; 64] = chunk.try_into().unwrap();
+        merge_network!(a, 0, 64, 1);
+    }
+    if a[63] > a[64] { merge_network!(a, 0, 128, 1); }
 }
