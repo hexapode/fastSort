@@ -37,6 +37,6 @@
     "str_10m_1m": { "score": 2.150200, "hash": "102775529c19123672c71f95bb6bec21" },
     "str_1g_100m": { "score": 1.915800, "hash": "47f425d8d2fb127315c462fefa3599db" },
     "str_1g_10m": { "score": 1.929300, "hash": "53f65ddaa0c9319611ef3a1c3e607817" },
-    "str_1g_1g": { "score": 1.915800, "hash": "2296f26d50a1cb8ecdd9f9bee82743bb" }
+    "str_1g_1g": { "score": 1.324285, "hash": "3f8a1354cf4153ef04c297a6c8b106be", "cand_ms": 4722.690, "std_ms": 3551.568 }
   }
 }

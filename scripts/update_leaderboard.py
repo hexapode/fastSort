@@ -15,10 +15,12 @@ END_MARKER = "<!-- LEADERBOARD_END -->"
 
 TYPES = ["int", "float", "str", "by"]
 
-# 16 realistic (input_size, mem_budget) cells x 4 types = 64 frontier cells in one unified table.
+# 23 realistic (input_size, mem_budget) cells x 4 types = 92 frontier cells in one unified table.
 FRONTIER_PAIRS = [
     ("1k", "1k"),
-    ("1m", "1k"), ("1m", "1m"),
+    ("10k", "1k"), ("10k", "10k"),
+    ("100k", "1k"), ("100k", "10k"), ("100k", "100k"),
+    ("1m", "1k"), ("1m", "10k"), ("1m", "100k"), ("1m", "1m"),
     ("10m", "1k"), ("10m", "1m"), ("10m", "10m"),
     ("100m", "1m"), ("100m", "10m"), ("100m", "100m"),
     ("1g", "10m"), ("1g", "100m"), ("1g", "1g"),
