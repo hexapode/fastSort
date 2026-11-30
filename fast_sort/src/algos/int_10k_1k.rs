@@ -1,142 +1,146 @@
-//! Isolated specialist sort for `(int, input=10k, mem_budget=1k)`.
-//! Rules: strictly self-contained (no `crate::`/`super::` imports), zero heap allocs, bounded stack.
-
-use core::cmp::Ordering;
+//! Isolated integer specialist: adaptive counting and in-place MSD radix sorting.
+//! No allocation, no scratch requirement, and bounded stack independent of input length.
 
 #[inline(never)]
-pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8])
-{
-    introsort(data);
+pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8]) {
+    if data.len() < 2 || data.windows(2).all(|p| p[0] <= p[1]) {
+        return;
+    }
+    if data.windows(2).all(|p| p[0] >= p[1]) {
+        data.reverse();
+        return;
+    }
+    if data.len() <= 32 {
+        insertion(data);
+        return;
+    }
+    let mut min = data[0];
+    let mut max = min;
+    for &x in data.iter() {
+        min = min.min(x);
+        max = max.max(x);
+    }
+    // Unsigned subtraction represents even the full signed span without overflow.
+    let range = (max as u64).wrapping_sub(min as u64);
+    if range < 16384 && data.len() <= u32::MAX as usize {
+        count_range(data, min, range as usize + 1);
+    } else {
+        radix(data);
+    }
 }
 
 #[inline(always)]
-fn cmp_elem(a: &i64, b: &i64) -> Ordering {
-    a.cmp(b)
+fn count_range(data: &mut [i64], min: i64, range: usize) {
+    // 64 KiB bounds the counting fast path; the caller guards counter overflow.
+    let mut counts = [0u32; 16384];
+    for &x in data.iter() {
+        counts[(x as u64).wrapping_sub(min as u64) as usize] += 1;
+    }
+    let mut out = 0;
+    for (key, &count) in counts[..range].iter().enumerate() {
+        let end = out + count as usize;
+        data[out..end].fill(min.wrapping_add(key as i64));
+        out = end;
+    }
 }
 
-fn insertion_sort(data: &mut [i64])
-{
+#[inline(always)]
+fn insertion(data: &mut [i64]) {
     for i in 1..data.len() {
+        let x = data[i];
         let mut j = i;
-        while j > 0 && cmp_elem(&data[j], &data[j - 1]) == Ordering::Less {
-            data.swap(j, j - 1);
+        while j > 0 && x < data[j - 1] {
+            data[j] = data[j - 1];
             j -= 1;
         }
+        data[j] = x;
     }
 }
 
-fn heapsort(data: &mut [i64])
-{
-    let len = data.len();
-    if len <= 1 {
-        return;
-    }
-    for start in (0..len / 2).rev() {
-        sift_down(data, start, len);
-    }
-    for end in (1..len).rev() {
-        data.swap(0, end);
-        sift_down(data, 0, end);
-    }
-}
-
-fn sift_down(data: &mut [i64], mut root: usize, end: usize)
-{
-    loop {
-        let left = 2 * root + 1;
-        if left >= end {
-            break;
+#[inline(always)]
+fn radix(data: &mut [i64]) {
+    // Each partition fixes a byte, so depth is at most eight. There can be at
+    // most 255 pending siblings per level; 2048 entries bound the work stack.
+    let mut pending = [(0usize, 0usize); 2048];
+    pending[0] = (0, data.len());
+    let mut used = 1;
+    while used > 0 {
+        used -= 1;
+        let (lo, hi) = pending[used];
+        let slice = &mut data[lo..hi];
+        if slice.len() <= 32 {
+            insertion(slice);
+            continue;
         }
-        let right = left + 1;
-        let mut swap_idx = root;
-        if cmp_elem(&data[swap_idx], &data[left]) == Ordering::Less {
-            swap_idx = left;
+        let first = (slice[0] as u64) ^ (1 << 63);
+        let mut different = 0;
+        for &x in slice.iter() {
+            different |= ((x as u64) ^ (1 << 63)) ^ first;
         }
-        if right < end && cmp_elem(&data[swap_idx], &data[right]) == Ordering::Less {
-            swap_idx = right;
+        if different == 0 {
+            continue;
         }
-        if swap_idx == root {
-            break;
+        if slice.len() >= 1024 && different < 65536 && count_low16(slice, first & !65535) {
+            continue;
         }
-        data.swap(root, swap_idx);
-        root = swap_idx;
-    }
-}
-
-fn introsort(data: &mut [i64])
-{
-    let len = data.len();
-    if len <= 1 {
-        return;
-    }
-    let max_depth = 2 * (usize::BITS - len.leading_zeros()) as usize;
-    let mut stack = [(0usize, 0usize, 0usize); 128];
-    let mut sp = 0usize;
-    stack[sp] = (0, len, max_depth);
-    sp += 1;
-
-    while sp > 0 {
-        sp -= 1;
-        let (mut lo, mut hi, mut depth) = stack[sp];
-        while hi - lo > 24 {
-            if depth == 0 {
-                heapsort(&mut data[lo..hi]);
-                lo = hi;
-                break;
-            }
-            depth -= 1;
-            let (lt, gt) = partition_3way(&mut data[lo..hi]);
-            let left_len = lt;
-            let right_lo = lo + gt;
-            let right_len = hi - right_lo;
-            if left_len > right_len {
-                if left_len > 1 && sp < stack.len() {
-                    stack[sp] = (lo, lo + lt, depth);
-                    sp += 1;
+        let shift = (63 - different.leading_zeros()) & !7;
+        let mut ends = [0usize; 256];
+        for &x in slice.iter() {
+            ends[((((x as u64) ^ (1 << 63)) >> shift) & 255) as usize] += 1;
+        }
+        let mut next = [0usize; 256];
+        let mut sum = 0;
+        for i in 0..256 {
+            next[i] = sum;
+            sum += ends[i];
+            ends[i] = sum;
+        }
+        for bucket in 0..256 {
+            while next[bucket] < ends[bucket] {
+                let pos = next[bucket];
+                let dest = ((((slice[pos] as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+                if dest == bucket {
+                    next[bucket] += 1;
+                } else {
+                    slice.swap(pos, next[dest]);
+                    next[dest] += 1;
                 }
-                lo = right_lo;
-            } else {
-                if right_len > 1 && sp < stack.len() {
-                    stack[sp] = (right_lo, hi, depth);
-                    sp += 1;
-                }
-                hi = lo + lt;
             }
         }
-        if hi - lo > 1 {
-            insertion_sort(&mut data[lo..hi]);
+        if shift == 0 {
+            continue;
+        }
+        let mut start = 0;
+        for end in ends {
+            if end - start > 1 {
+                pending[used] = (lo + start, lo + end);
+                used += 1;
+            }
+            start = end;
         }
     }
 }
 
-fn partition_3way(slice: &mut [i64]) -> (usize, usize)
-{
-    let len = slice.len();
-    let mid = len / 2;
-    let last = len - 1;
-    if cmp_elem(&slice[mid], &slice[0]) == Ordering::Less { slice.swap(0, mid); }
-    if cmp_elem(&slice[last], &slice[0]) == Ordering::Less { slice.swap(0, last); }
-    if cmp_elem(&slice[last], &slice[mid]) == Ordering::Less { slice.swap(mid, last); }
-    slice.swap(0, mid);
-
-    let mut lt = 0usize;
-    let mut i = 1usize;
-    let mut gt = len;
-    while i < gt {
-        match cmp_elem(&slice[i], &slice[lt]) {
-            Ordering::Less => {
-                slice.swap(lt, i);
-                lt += 1;
-                i += 1;
-            }
-            Ordering::Greater => {
-                gt -= 1;
-                slice.swap(i, gt);
-            }
-            Ordering::Equal => {
-                i += 1;
-            }
+#[inline(always)]
+fn count_low16(data: &mut [i64], prefix: u64) -> bool {
+    // Large buckets with a shared high prefix need only a low-word histogram.
+    // Overflow aborts before any data is changed, leaving radix as the fallback.
+    let mut counts = [0u16; 65536];
+    for &value in data.iter() {
+        let bucket = value as u64 as u16 as usize;
+        if counts[bucket] == u16::MAX {
+            return false;
         }
+        counts[bucket] += 1;
     }
-    (lt, gt)
+    let mut output = 0;
+    for (bucket, &count) in counts.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        let end = output + count as usize;
+        data[output..end].fill(((prefix | bucket as u64) ^ (1u64 << 63)) as i64);
+        output = end;
+    }
+    true
 }
