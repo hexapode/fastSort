@@ -88,11 +88,11 @@ fn encode(bits: u64) -> u64 {
 #[inline(always)]
 fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
     // Overflow falls back to bounded-space heapsort for that bucket.
-    let mut pending = [(0usize, 0usize, 0u64); 512];
+    let mut pending = [(0usize, 0usize, 0u64); 2048];
     pending[0] = (0, data.len(), different);
     let mut used = 1;
-    let mut counts = [0usize; 256];
-    let mut next = [0usize; 256];
+    let mut counts = [0usize; 1024];
+    let mut next = [0usize; 1024];
     while used > 0 {
         used -= 1;
         let (base, limit, different) = pending[used];
@@ -112,7 +112,7 @@ fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
         }
         let bits = (usize::BITS - data.len().leading_zeros())
             .saturating_sub(3)
-            .clamp(2, 8);
+            .clamp(2, 10);
         let bins = 1usize << bits;
         let mask = bins as u64 - 1;
         let shift = (63 - different.leading_zeros()).saturating_sub(bits - 1);
