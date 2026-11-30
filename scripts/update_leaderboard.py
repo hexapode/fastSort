@@ -164,7 +164,7 @@ def main():
         "",
         f"### Current Frontier ({len(rows)} Triplets)",
         "",
-        "| Triplet (`type_input_mem`) | Est. Cycles | Rust std | vs std | Record Holder | PR | Since |",
+        "| Triplet (`type_input_mem`) | Est. Cycles | Rust std lib (baseline) | vs std lib | Record Holder | PR | Since |",
         "| :--- | ---: | ---: | ---: | :--- | :--- | :--- |",
     ])
     lines.extend(rows)
