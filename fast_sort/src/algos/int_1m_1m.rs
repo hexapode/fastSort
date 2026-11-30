@@ -2,6 +2,7 @@
 //! Algorithm: Adaptive counting / 11-bit LSD radix sort with:
 //! - Blockwise ordered-input detection and range-bounded counting in caller scratch
 //! - Four independent stack histograms for small signed ranges
+//! - Exact bitmap validation for dense permutations; bounded overlapping count output
 //! - Six-lane radix histogram and constant-digit skipping for wide keys
 //! - Ping-pong scatter between `data` and caller-provided `scratch` (zero heap alloc, zero `unsafe`)
 //! - Safe introsort fallback when `scratch.len() < data.len() * 8` or `data.len() <= 256`
@@ -78,6 +79,11 @@ pub fn sort_int_1m_1m(data: &mut [i64], scratch: &mut [u8]) {
             range = (max as u64).wrapping_sub(min as u64);
         }
     }
+    // When n keys fit exactly n consecutive values, a bitmap can prove
+    // uniqueness before constructing the sorted interval directly.
+    if range == n as u64 - 1 && dense_permutation(data, min) {
+        return;
+    }
     if range < 1024 {
         count_small_range(data, min, range as usize + 1);
         return;
@@ -99,10 +105,14 @@ pub fn sort_int_1m_1m(data: &mut [i64], scratch: &mut [u8]) {
         for (i, bytes) in counts.chunks_exact(4).enumerate() {
             let count = u32::from_ne_bytes(bytes.try_into().unwrap()) as usize;
             let value = (min as u64).wrapping_add(i as u64) as i64;
-            if count == 1 {
-                rest[0] = value;
-                rest = &mut rest[1..];
-            } else if count != 0 {
+            // Most sparse/dense bins contain only a few values. A fixed-size
+            // store avoids unpredictable count-specific branches. Only `count`
+            // slots become output; later bins overwrite the speculative tail.
+            // At the end, use exact fills so every store stays inside the slice.
+            if count <= 2 && rest.len() >= 2 {
+                rest[..2].fill(value);
+                rest = &mut rest[count..];
+            } else {
                 let (out, tail) = rest.split_at_mut(count);
                 out.fill(value);
                 rest = tail;
@@ -176,6 +186,56 @@ pub fn sort_int_1m_1m(data: &mut [i64], scratch: &mut [u8]) {
             ]);
         }
     }
+}
+
+#[inline(never)]
+fn dense_permutation(data: &mut [i64], min: i64) -> bool {
+    // Four bitmaps occupy 64 KiB, keeping this path below the stack cap.
+    if data.len() > 131072 {
+        return false;
+    }
+    for &left in &data[..8] {
+        for &right in &data[data.len() - 8..] {
+            if left == right {
+                return false;
+            }
+        }
+    }
+    let mut bits = [[0u64; 2048]; 4];
+    let mut chunks = data.chunks_exact(4);
+    for chunk in &mut chunks {
+        for lane in 0..4 {
+            let index = (chunk[lane] as u64).wrapping_sub(min as u64) as usize;
+            let mask = 1u64 << (index & 63);
+            let word = &mut bits[lane][index >> 6];
+            if *word & mask != 0 {
+                return false;
+            }
+            *word |= mask;
+        }
+    }
+    for &x in chunks.remainder() {
+        let index = (x as u64).wrapping_sub(min as u64) as usize;
+        let mask = 1u64 << (index & 63);
+        let word = &mut bits[0][index >> 6];
+        if *word & mask != 0 {
+            return false;
+        }
+        *word |= mask;
+    }
+    // Per-lane checks caught local duplicates; reject intersections between
+    // lanes as well. There are n distinct keys inside an interval of size n,
+    // so all interval values are present before any output is reconstructed.
+    for i in 0..(data.len() + 63) / 64 {
+        let [a, b, c, d] = [bits[0][i], bits[1][i], bits[2][i], bits[3][i]];
+        if ((a & b) | (c & d) | ((a | b) & (c | d))) != 0 {
+            return false;
+        }
+    }
+    for (i, x) in data.iter_mut().enumerate() {
+        *x = (min as u64).wrapping_add(i as u64) as i64;
+    }
+    true
 }
 
 #[inline(never)]
@@ -447,4 +507,82 @@ fn small_signed_counts_include_partial_chunk() {
     for (i, &x) in data.iter().enumerate() {
         assert_eq!(x, (i / 103) as i64 - 2);
     }
+}
+
+#[test]
+fn overlapping_count_output_preserves_short_tail() {
+    let mut data = [0i64; 513];
+    data[..4].copy_from_slice(&[1024, 300, 900, 600]);
+    let mut scratch = [0xa5u8; 513 * 8 + 2];
+    sort_int_1m_1m(&mut data, &mut scratch[1..513 * 8 + 1]);
+    assert!(data[..509].iter().all(|&x| x == 0));
+    assert_eq!(&data[509..], &[300, 600, 900, 1024]);
+    assert_eq!(scratch[0], 0xa5);
+    assert_eq!(scratch[513 * 8 + 1], 0xa5);
+}
+
+#[test]
+fn overlapping_count_output_handles_each_small_frequency() {
+    let mut data = [0i64; 6150];
+    let mut scratch = [0xa5u8; 6150 * 8];
+    for repeats in 1..=6 {
+        let n = 1025 * repeats;
+        for (i, x) in data[..n].iter_mut().enumerate() {
+            *x = ((i * 37) % 1025) as i64;
+        }
+        sort_int_1m_1m(&mut data[..n], &mut scratch[..n * 8]);
+        for (i, &x) in data[..n].iter().enumerate() {
+            assert_eq!(x, (i / repeats) as i64);
+        }
+    }
+}
+
+#[test]
+fn dense_permutation_validates_all_lanes_and_remainder() {
+    let mut data = [0i64; 1024];
+    let mut scratch = [0u8; 1024 * 8];
+    for base in [i64::MIN, i64::MAX - 1023] {
+        for (i, x) in data.iter_mut().enumerate() {
+            *x = base + ((i * 37) % 1024) as i64;
+        }
+        sort_int_1m_1m(&mut data, &mut scratch);
+        for (i, &x) in data.iter().enumerate() {
+            assert_eq!(x, base + i as i64);
+        }
+    }
+    for (i, x) in data[..257].iter_mut().enumerate() {
+        *x = 1023 + ((i * 37) % 257) as i64;
+    }
+    sort_int_1m_1m(&mut data[..257], &mut scratch[..257 * 8]);
+    for (i, &x) in data[..257].iter().enumerate() {
+        assert_eq!(x, 1023 + i as i64);
+    }
+}
+
+#[test]
+fn dense_permutation_rejects_cross_lane_duplicates() {
+    let mut data = [0i64; 1024];
+    for (i, x) in data.iter_mut().enumerate() {
+        *x = ((i * 37) % 1024) as i64;
+    }
+    let missing = data[401];
+    let duplicate = data[400];
+    data[401] = duplicate;
+    let mut scratch = [0u8; 1024 * 8];
+    sort_int_1m_1m(&mut data, &mut scratch);
+    let mut out = 0;
+    for value in 0..1024 {
+        let copies = if value == missing {
+            0
+        } else if value == duplicate {
+            2
+        } else {
+            1
+        };
+        for _ in 0..copies {
+            assert_eq!(data[out], value);
+            out += 1;
+        }
+    }
+    assert_eq!(out, data.len());
 }
