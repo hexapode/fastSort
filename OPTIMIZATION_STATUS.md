@@ -1,8 +1,8 @@
 # Native optimization checklist
 
-Scope: the original 64 frontier triples plus the 36 specialists added by commit `7b113d5`: **100 tracked triples**. The current README frontier lists 92; eight new 10 MiB targets with 10/100 KiB scratch are additionally tracked here. Snapshot: 2026-11-29 (America/Los_Angeles).
+Scope: **all 144 specialist triples exposed by the library**, including the 92 README frontier cells and 52 additional scratch-budget combinations. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**49 measured native wins: 16 merged and 33 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; three prepared large-target pipelines remain deferred while this round runs.
+**50 measured native wins: 16 merged and 34 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; three prepared large-target pipelines remain deferred while this round runs.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -85,7 +85,7 @@ Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; small
 | [`by_10m_10k`](fast_sort/src/algos/by_10m_10k.rs) | Not yet validated | Pending |
 | [`by_1m_100k`](fast_sort/src/algos/by_1m_100k.rs) | Not yet validated | Pending |
 | [`by_1m_10k`](fast_sort/src/algos/by_1m_10k.rs) | Not yet validated | Pending |
-| [`float_100k_100k`](fast_sort/src/algos/float_100k_100k.rs) | Validation pending | Active independent tuning and measurement |
+| [`float_100k_100k`](fast_sort/src/algos/float_100k_100k.rs) | Measured win | [Open PR #56](https://github.com/hexapode/fastSort/pull/56) |
 | [`float_100k_10k`](fast_sort/src/algos/float_100k_10k.rs) | Not yet validated | Pending |
 | [`float_100k_1k`](fast_sort/src/algos/float_100k_1k.rs) | Not yet validated | Pending |
 | [`float_10k_10k`](fast_sort/src/algos/float_10k_10k.rs) | Measured win | [Open PR #48](https://github.com/hexapode/fastSort/pull/48) |
@@ -112,3 +112,47 @@ Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; small
 | [`str_10m_10k`](fast_sort/src/algos/str_10m_10k.rs) | Not yet validated | Pending |
 | [`str_1m_100k`](fast_sort/src/algos/str_1m_100k.rs) | Not yet validated | Pending |
 | [`str_1m_10k`](fast_sort/src/algos/str_1m_10k.rs) | Not yet validated | Pending |
+| [`by_100g_100m`](fast_sort/src/algos/by_100g_100m.rs) | Not yet validated | Pending |
+| [`by_100g_10m`](fast_sort/src/algos/by_100g_10m.rs) | Not yet validated | Pending |
+| [`by_100g_1k`](fast_sort/src/algos/by_100g_1k.rs) | Not yet validated | Pending |
+| [`by_100g_1m`](fast_sort/src/algos/by_100g_1m.rs) | Not yet validated | Pending |
+| [`by_100m_1k`](fast_sort/src/algos/by_100m_1k.rs) | Not yet validated | Pending |
+| [`by_10g_100m`](fast_sort/src/algos/by_10g_100m.rs) | Not yet validated | Pending |
+| [`by_10g_10m`](fast_sort/src/algos/by_10g_10m.rs) | Not yet validated | Pending |
+| [`by_10g_1k`](fast_sort/src/algos/by_10g_1k.rs) | Not yet validated | Pending |
+| [`by_10g_1m`](fast_sort/src/algos/by_10g_1m.rs) | Not yet validated | Pending |
+| [`by_1g_1k`](fast_sort/src/algos/by_1g_1k.rs) | Not yet validated | Pending |
+| [`by_1g_1m`](fast_sort/src/algos/by_1g_1m.rs) | Not yet validated | Pending |
+| [`float_100g_100m`](fast_sort/src/algos/float_100g_100m.rs) | Not yet validated | Pending |
+| [`float_100g_10m`](fast_sort/src/algos/float_100g_10m.rs) | Not yet validated | Pending |
+| [`float_100g_1k`](fast_sort/src/algos/float_100g_1k.rs) | Not yet validated | Pending |
+| [`float_100g_1m`](fast_sort/src/algos/float_100g_1m.rs) | Not yet validated | Pending |
+| [`float_100m_1k`](fast_sort/src/algos/float_100m_1k.rs) | Not yet validated | Pending |
+| [`float_10g_100m`](fast_sort/src/algos/float_10g_100m.rs) | Not yet validated | Pending |
+| [`float_10g_10m`](fast_sort/src/algos/float_10g_10m.rs) | Not yet validated | Pending |
+| [`float_10g_1k`](fast_sort/src/algos/float_10g_1k.rs) | Not yet validated | Pending |
+| [`float_10g_1m`](fast_sort/src/algos/float_10g_1m.rs) | Not yet validated | Pending |
+| [`float_1g_1k`](fast_sort/src/algos/float_1g_1k.rs) | Not yet validated | Pending |
+| [`float_1g_1m`](fast_sort/src/algos/float_1g_1m.rs) | Not yet validated | Pending |
+| [`int_100g_100m`](fast_sort/src/algos/int_100g_100m.rs) | Not yet validated | Pending |
+| [`int_100g_10m`](fast_sort/src/algos/int_100g_10m.rs) | Not yet validated | Pending |
+| [`int_100g_1k`](fast_sort/src/algos/int_100g_1k.rs) | Not yet validated | Pending |
+| [`int_100g_1m`](fast_sort/src/algos/int_100g_1m.rs) | Not yet validated | Pending |
+| [`int_100m_1k`](fast_sort/src/algos/int_100m_1k.rs) | Not yet validated | Pending |
+| [`int_10g_100m`](fast_sort/src/algos/int_10g_100m.rs) | Not yet validated | Pending |
+| [`int_10g_10m`](fast_sort/src/algos/int_10g_10m.rs) | Not yet validated | Pending |
+| [`int_10g_1k`](fast_sort/src/algos/int_10g_1k.rs) | Not yet validated | Pending |
+| [`int_10g_1m`](fast_sort/src/algos/int_10g_1m.rs) | Not yet validated | Pending |
+| [`int_1g_1k`](fast_sort/src/algos/int_1g_1k.rs) | Not yet validated | Pending |
+| [`int_1g_1m`](fast_sort/src/algos/int_1g_1m.rs) | Not yet validated | Pending |
+| [`str_100g_100m`](fast_sort/src/algos/str_100g_100m.rs) | Not yet validated | Pending |
+| [`str_100g_10m`](fast_sort/src/algos/str_100g_10m.rs) | Not yet validated | Pending |
+| [`str_100g_1k`](fast_sort/src/algos/str_100g_1k.rs) | Not yet validated | Pending |
+| [`str_100g_1m`](fast_sort/src/algos/str_100g_1m.rs) | Not yet validated | Pending |
+| [`str_100m_1k`](fast_sort/src/algos/str_100m_1k.rs) | Not yet validated | Pending |
+| [`str_10g_100m`](fast_sort/src/algos/str_10g_100m.rs) | Not yet validated | Pending |
+| [`str_10g_10m`](fast_sort/src/algos/str_10g_10m.rs) | Not yet validated | Pending |
+| [`str_10g_1k`](fast_sort/src/algos/str_10g_1k.rs) | Not yet validated | Pending |
+| [`str_10g_1m`](fast_sort/src/algos/str_10g_1m.rs) | Not yet validated | Pending |
+| [`str_1g_1k`](fast_sort/src/algos/str_1g_1k.rs) | Not yet validated | Pending |
+| [`str_1g_1m`](fast_sort/src/algos/str_1g_1m.rs) | Not yet validated | Pending |
