@@ -2,7 +2,7 @@
 
 Scope: **all 144 specialist triples exposed by the library**, including the 92 README frontier cells and 52 additional scratch-budget combinations. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**77 distinct targets have measured native wins; 44 have merged improvements. 33 algorithm PRs are open.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
+**78 distinct targets have measured native wins; 44 have merged improvements. 34 algorithm PRs are open.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -150,7 +150,7 @@ Small-target CI has a confirmed bootstrap dependency: [PR #47 run](https://githu
 | [`int_100g_10m`](fast_sort/src/algos/int_100g_10m.rs) | Not yet validated | Pending |
 | [`int_100g_1k`](fast_sort/src/algos/int_100g_1k.rs) | Not yet validated | Pending |
 | [`int_100g_1m`](fast_sort/src/algos/int_100g_1m.rs) | Not yet validated | Pending |
-| [`int_100m_1k`](fast_sort/src/algos/int_100m_1k.rs) | Not yet validated | Pending |
+| [`int_100m_1k`](fast_sort/src/algos/int_100m_1k.rs) | Measured win | [Open PR #87](https://github.com/hexapode/fastSort/pull/87) |
 | [`int_10g_100m`](fast_sort/src/algos/int_10g_100m.rs) | Not yet validated | Pending |
 | [`int_10g_10m`](fast_sort/src/algos/int_10g_10m.rs) | Not yet validated | Pending |
 | [`int_10g_1k`](fast_sort/src/algos/int_10g_1k.rs) | Not yet validated | Pending |
