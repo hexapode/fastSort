@@ -30,9 +30,9 @@ Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; small
 
 Earlier small-target CI had a confirmed bootstrap dependency: [PR #47 run](https://github.com/hexapode/fastSort/actions/runs/46344169843) completed the changed `int_10k_10k` measurement (635,922,068 estimated cycles), but failed after untouched `int_1m_10k`, `int_1m_100k`, `float_1m_10k`, and `float_1m_100k` each reached the 1,200-second limit. Their independently validated replacements are PRs #51, #52, #50, and #49.
 
-Upstream [commit 7a58cff](https://github.com/hexapode/fastSort/commit/7a58cfff010066099dd261344bbe6610251e1cd2) now evaluates only PR-modified Callgrind targets and accepts new scorecard entries. PR #96 merged under this corrected gate with 656,738,254 estimated cycles. PRs #47, #49, #50, #51 and #52 have been refreshed onto current main with byte-identical measured algorithm sources; their new CI runs are pending. No workflow changes were authored in these algorithm PRs.
+Upstream [commit 7a58cff](https://github.com/hexapode/fastSort/commit/7a58cfff010066099dd261344bbe6610251e1cd2) now evaluates only PR-modified Callgrind targets and accepts new scorecard entries. PR #96 merged under this corrected gate with 656,738,254 estimated cycles. All 36 older validated PRs have now been refreshed onto current main with byte-identical measured algorithm sources and target-only diffs; their new CI runs are pending. Active revisions #84 and #95 remain owned by their optimization agents. No workflow changes were authored in these algorithm PRs.
 
-The following new targets beat std in both Linux CI aggregates, but their earlier acceptance runs lacked stored baseline entries. They still need fresh runs using the upstream fix. These gate failures are distinct from algorithm regressions; no baseline scores are fabricated. The `by_10m_10k` batch margin is small.
+The following new targets beat std in both Linux CI aggregates, but their earlier acceptance runs lacked stored baseline entries. They have been refreshed to trigger fresh runs using the upstream fix. These gate failures are distinct from algorithm regressions; no baseline scores are fabricated. The `by_10m_10k` batch margin is small.
 
 | Target | PR | Linux score vs std | Candidate /std batch ms | Evidence |
 | --- | --- | --- | --- | --- |
