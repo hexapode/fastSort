@@ -19,6 +19,16 @@ macro_rules! network_pairs {
     };
 }
 
+macro_rules! record_pairs {
+    ($refs:ident, $compare:ident; $(($i:literal, $j:literal)),* $(,)?) => {
+        $({
+            if $compare(&$refs[$j], &$refs[$i]) == Ordering::Less {
+                $refs.swap($i, $j);
+            }
+        })*
+    };
+}
+
 #[inline(never)]
 pub fn sort_by_1k_1k<T, F>(data: &mut [T], _scratch: &mut [u8], compare: &mut F)
 where
@@ -27,10 +37,10 @@ where
     if data.len() < 2 {
         return;
     }
-    let mut prefix = 1;
-    while prefix < data.len() && compare(&data[prefix - 1], &data[prefix]) != Ordering::Greater {
-        prefix += 1;
-    }
+    let prefix = data
+        .windows(2)
+        .position(|p| compare(&p[0], &p[1]) == Ordering::Greater)
+        .map_or(data.len(), |i| i + 1);
     if prefix == data.len() {
         return;
     }
@@ -43,6 +53,24 @@ where
         return;
     }
     if data.len() == 32 {
+        // A short unsorted tail is cheaper to insert directly than to build
+        // and apply a permutation for all 32 records.
+        if prefix >= 24 {
+            for i in prefix..32 {
+                let mut j = i;
+                while j > 0 && compare(&data[i], &data[j - 1]) == Ordering::Less {
+                    j -= 1;
+                }
+                data[j..=i].rotate_right(1);
+            }
+            return;
+        }
+        // Medium-length initial runs benefit from skipping ordered network
+        // stages; heavily disordered inputs instead move only references.
+        if prefix >= 4 && prefix <= 16 {
+            direct_network(data, compare, prefix);
+            return;
+        }
         reference_sort(data, compare, prefix);
         return;
     }
@@ -440,4 +468,131 @@ fn permute<T, const I: usize>(data: &mut [T], indices: &mut [usize; 32]) {
         next = indices[current];
     }
     indices[current] = current;
+}
+
+#[inline(always)]
+fn direct_network<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F, prefix: usize) {
+    if prefix < 32 {
+        if prefix < 16 {
+            if prefix < 8 {
+                if prefix < 4 {
+                    if prefix < 2 {
+                        record_pairs!(data,compare;(0,1));
+                    }
+                    if prefix < 4 {
+                        record_pairs!(data,compare;(2,3));
+                    }
+                    if compare(&data[2], &data[1]) == Ordering::Less {
+                        record_pairs!(data,compare;(0,2),(1,3),(1,2));
+                    }
+                }
+                if prefix < 8 {
+                    if prefix < 6 {
+                        record_pairs!(data,compare;(4,5));
+                    }
+                    if prefix < 8 {
+                        record_pairs!(data,compare;(6,7));
+                    }
+                    if compare(&data[6], &data[5]) == Ordering::Less {
+                        record_pairs!(data,compare;(4,6),(5,7),(5,6));
+                    }
+                }
+                if compare(&data[4], &data[3]) == Ordering::Less {
+                    record_pairs!(data,compare;(0,4),(2,6),(2,4),(1,5),(3,7),(3,5),(1,2),(3,4),(5,6));
+                }
+            }
+            if prefix < 16 {
+                if prefix < 12 {
+                    if prefix < 10 {
+                        record_pairs!(data,compare;(8,9));
+                    }
+                    if prefix < 12 {
+                        record_pairs!(data,compare;(10,11));
+                    }
+                    if compare(&data[10], &data[9]) == Ordering::Less {
+                        record_pairs!(data,compare;(8,10),(9,11),(9,10));
+                    }
+                }
+                if prefix < 16 {
+                    if prefix < 14 {
+                        record_pairs!(data,compare;(12,13));
+                    }
+                    if prefix < 16 {
+                        record_pairs!(data,compare;(14,15));
+                    }
+                    if compare(&data[14], &data[13]) == Ordering::Less {
+                        record_pairs!(data,compare;(12,14),(13,15),(13,14));
+                    }
+                }
+                if compare(&data[12], &data[11]) == Ordering::Less {
+                    record_pairs!(data,compare;(8,12),(10,14),(10,12),(9,13),(11,15),(11,13),(9,10),(11,12),(13,14));
+                }
+            }
+            if compare(&data[8], &data[7]) == Ordering::Less {
+                record_pairs!(data,compare;(0,8),(4,12),(4,8),(2,10),(6,14),(6,10),(2,4),(6,8),(10,12),(1,9),(5,13),(5,9),(3,11),(7,15),(7,11),(3,5),(7,9),(11,13),(1,2),(3,4),(5,6),(7,8),(9,10),(11,12),(13,14));
+            }
+        }
+        if prefix < 32 {
+            if prefix < 24 {
+                if prefix < 20 {
+                    if prefix < 18 {
+                        record_pairs!(data,compare;(16,17));
+                    }
+                    if prefix < 20 {
+                        record_pairs!(data,compare;(18,19));
+                    }
+                    if compare(&data[18], &data[17]) == Ordering::Less {
+                        record_pairs!(data,compare;(16,18),(17,19),(17,18));
+                    }
+                }
+                if prefix < 24 {
+                    if prefix < 22 {
+                        record_pairs!(data,compare;(20,21));
+                    }
+                    if prefix < 24 {
+                        record_pairs!(data,compare;(22,23));
+                    }
+                    if compare(&data[22], &data[21]) == Ordering::Less {
+                        record_pairs!(data,compare;(20,22),(21,23),(21,22));
+                    }
+                }
+                if compare(&data[20], &data[19]) == Ordering::Less {
+                    record_pairs!(data,compare;(16,20),(18,22),(18,20),(17,21),(19,23),(19,21),(17,18),(19,20),(21,22));
+                }
+            }
+            if prefix < 32 {
+                if prefix < 28 {
+                    if prefix < 26 {
+                        record_pairs!(data,compare;(24,25));
+                    }
+                    if prefix < 28 {
+                        record_pairs!(data,compare;(26,27));
+                    }
+                    if compare(&data[26], &data[25]) == Ordering::Less {
+                        record_pairs!(data,compare;(24,26),(25,27),(25,26));
+                    }
+                }
+                if prefix < 32 {
+                    if prefix < 30 {
+                        record_pairs!(data,compare;(28,29));
+                    }
+                    if prefix < 32 {
+                        record_pairs!(data,compare;(30,31));
+                    }
+                    if compare(&data[30], &data[29]) == Ordering::Less {
+                        record_pairs!(data,compare;(28,30),(29,31),(29,30));
+                    }
+                }
+                if compare(&data[28], &data[27]) == Ordering::Less {
+                    record_pairs!(data,compare;(24,28),(26,30),(26,28),(25,29),(27,31),(27,29),(25,26),(27,28),(29,30));
+                }
+            }
+            if compare(&data[24], &data[23]) == Ordering::Less {
+                record_pairs!(data,compare;(16,24),(20,28),(20,24),(18,26),(22,30),(22,26),(18,20),(22,24),(26,28),(17,25),(21,29),(21,25),(19,27),(23,31),(23,27),(19,21),(23,25),(27,29),(17,18),(19,20),(21,22),(23,24),(25,26),(27,28),(29,30));
+            }
+        }
+        if compare(&data[16], &data[15]) == Ordering::Less {
+            record_pairs!(data,compare;(0,16),(8,24),(8,16),(4,20),(12,28),(12,20),(4,8),(12,16),(20,24),(2,18),(10,26),(10,18),(6,22),(14,30),(14,22),(6,10),(14,18),(22,26),(2,4),(6,8),(10,12),(14,16),(18,20),(22,24),(26,28),(1,17),(9,25),(9,17),(5,21),(13,29),(13,21),(5,9),(13,17),(21,25),(3,19),(11,27),(11,19),(7,23),(15,31),(15,23),(7,11),(15,19),(23,27),(3,5),(7,9),(11,13),(15,17),(19,21),(23,25),(27,29),(1,2),(3,4),(5,6),(7,8),(9,10),(11,12),(13,14),(15,16),(17,18),(19,20),(21,22),(23,24),(25,26),(27,28),(29,30));
+        }
+    }
 }
