@@ -70,27 +70,17 @@ pub fn sort_str_100m_1m(data: &mut [&str], scratch: &mut [u8]) {
             ends[bucket] = sum;
         }
         for bucket in minimum..=maximum {
-            // Four independent cycles overlap the pointer reads in large buckets.
+            // Eight independent cycles overlap the pointer reads in large buckets.
             // Reserve their source slots first; every returning value belongs to
             // this bucket, while all other writes advance a destination cursor.
             if slice.len() >= 4096 {
-                while ends[bucket] - next[bucket] >= 4 {
+                while ends[bucket] - next[bucket] >= 8 {
                     let base = next[bucket];
-                    let mut values = [
-                        slice[base],
-                        slice[base + 1],
-                        slice[base + 2],
-                        slice[base + 3],
-                    ];
-                    let mut destinations = [
-                        digit(values[0], depth),
-                        digit(values[1], depth),
-                        digit(values[2], depth),
-                        digit(values[3], depth),
-                    ];
-                    next[bucket] += 4;
+                    let mut values: [&str; 8] = core::array::from_fn(|lane| slice[base + lane]);
+                    let mut destinations = values.map(|value| digit(value, depth));
+                    next[bucket] += 8;
                     while destinations.iter().any(|&d| d != bucket) {
-                        for lane in 0..4 {
+                        for lane in 0..8 {
                             let dest = destinations[lane];
                             if dest != bucket {
                                 values[lane] =
@@ -100,7 +90,7 @@ pub fn sort_str_100m_1m(data: &mut [&str], scratch: &mut [u8]) {
                             }
                         }
                     }
-                    slice[base..base + 4].copy_from_slice(&values);
+                    slice[base..base + 8].copy_from_slice(&values);
                 }
             }
             while next[bucket] < ends[bucket] {
@@ -216,7 +206,7 @@ pub fn buffered_sort_str_100m_1m(data: &mut [&str], scratch: &mut [u8], initial_
     while sp != 0 {
         sp -= 1;
         let (lo, hi, mut depth) = stack[sp];
-        if hi - lo <= 8 {
+        if hi - lo <= 24 {
             for i in lo + 1..hi {
                 let value = buffered_get_index(indices, i);
                 let mut j = i;
