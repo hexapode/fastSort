@@ -32,6 +32,7 @@ The following new targets beat std in both Linux CI aggregates, but their accept
 | `int_10m_10k` | [#83](https://github.com/hexapode/fastSort/pull/83) | 0.8050 | 12.69 /14.45 | [CI run](https://github.com/hexapode/fastSort/actions/runs/46351781273) |
 | `by_10m_10k` | [#86](https://github.com/hexapode/fastSort/pull/86) | 0.9311 | 10.29 /10.49 | [CI run](https://github.com/hexapode/fastSort/actions/runs/46352409355) |
 | `int_100m_1k` | [#87](https://github.com/hexapode/fastSort/pull/87) | 0.8225 | 184.04 /189.97 | [CI run](https://github.com/hexapode/fastSort/actions/runs/46352986567) |
+| `str_10m_100k` | [#89](https://github.com/hexapode/fastSort/pull/89) | 0.8258 | 12.03 /14.55 | [CI run](https://github.com/hexapode/fastSort/actions/runs/46354182738) |
 
 | Triple | Native result | Delivery |
 | --- | --- | --- |
