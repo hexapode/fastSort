@@ -2,7 +2,7 @@
 
 Scope: **all 144 specialist triples exposed by the library**, including the 92 README frontier cells and 52 additional scratch-budget combinations. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**54 measured native wins: 17 merged and 37 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
+**54 measured native wins: 18 merged and 36 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -41,7 +41,7 @@ Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; small
 | [`float_100m_100m`](fast_sort/src/algos/float_100m_100m.rs) | Measured win | [Open PR #31](https://github.com/hexapode/fastSort/pull/31) |
 | [`float_1g_10m`](fast_sort/src/algos/float_1g_10m.rs) | Not yet validated | Pending |
 | [`float_1g_100m`](fast_sort/src/algos/float_1g_100m.rs) | Validation pending | Pipeline resumed under shared benchmark lock |
-| [`float_1g_1g`](fast_sort/src/algos/float_1g_1g.rs) | Measured win | [Open PR #44](https://github.com/hexapode/fastSort/pull/44) |
+| [`float_1g_1g`](fast_sort/src/algos/float_1g_1g.rs) | Measured win | [Merged PR #44](https://github.com/hexapode/fastSort/pull/44) |
 | [`float_10g_1g`](fast_sort/src/algos/float_10g_1g.rs) | Not yet validated | Pending |
 | [`float_10g_10g`](fast_sort/src/algos/float_10g_10g.rs) | Not yet validated | Pending |
 | [`float_100g_1g`](fast_sort/src/algos/float_100g_1g.rs) | Not yet validated | Pending |
