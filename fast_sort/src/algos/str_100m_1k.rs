@@ -217,10 +217,13 @@ pub fn buffered_sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8], initial_
             let mut keys = [0u64; 24];
             for i in lo..hi {
                 let bytes = &data[buffered_get_index(indices, i)].as_bytes()[depth..];
-                let mut prefix = [0u8; 8];
-                let len = bytes.len().min(8);
-                prefix[..len].copy_from_slice(&bytes[..len]);
-                keys[i - lo] = u64::from_be_bytes(prefix);
+                keys[i - lo] = if bytes.len() >= 8 {
+                    u64::from_be_bytes(bytes[..8].try_into().unwrap())
+                } else {
+                    let mut prefix = [0u8; 8];
+                    prefix[..bytes.len()].copy_from_slice(bytes);
+                    u64::from_be_bytes(prefix)
+                };
             }
             for i in lo + 1..hi {
                 let value = buffered_get_index(indices, i);
