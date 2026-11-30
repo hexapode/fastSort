@@ -2,7 +2,7 @@
 
 Scope: **all 144 specialist triples exposed by the library**, including the 92 README frontier cells and 52 additional scratch-budget combinations. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**70 distinct targets have measured native wins; 43 have merged improvements. 27 algorithm PRs are open.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
+**70 distinct targets have measured native wins; 44 have merged improvements. 26 algorithm PRs are open.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -14,7 +14,7 @@ Each target is measured independently at its configured representative input siz
 
 Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; smaller tiers use Callgrind. The 100 GiB tier still requires separate validation. PR descriptions separate native evidence from measured Callgrind counts and disclose individual distribution regressions. No workflow changes are included in these algorithm PRs.
 
-Small-target CI has a confirmed bootstrap dependency: [PR #47 run](https://github.com/hexapode/fastSort/actions/runs/46344169843) completed the changed `int_10k_10k` measurement (635,922,068 estimated cycles), but failed after untouched `int_1m_10k`, `int_1m_100k`, `float_1m_10k`, and `float_1m_100k` each reached the 1,200-second limit. Their independently validated replacements are PRs #51, #52, #50, and #49. Separately, [PR #70](https://github.com/hexapode/fastSort/pull/70) beats std in Linux CI (score 0.6417; 15.83/20.17 ms), but the gate lacks its new target baseline entry. These gate issues remain distinct from algorithm validation; no baseline scores are fabricated.
+Small-target CI has a confirmed bootstrap dependency: [PR #47 run](https://github.com/hexapode/fastSort/actions/runs/46344169843) completed the changed `int_10k_10k` measurement (635,922,068 estimated cycles), but failed after untouched `int_1m_10k`, `int_1m_100k`, `float_1m_10k`, and `float_1m_100k` each reached the 1,200-second limit. Their independently validated replacements are PRs #51, #52, #50, and #49. Separately, [PR #70](https://github.com/hexapode/fastSort/pull/70) beats std in Linux CI (score 0.6417; 15.83/20.17 ms), but the gate lacks its new target baseline entry. [PR #77](https://github.com/hexapode/fastSort/pull/77) likewise beats std in Linux CI (score 0.6463; 15.46/20.03 ms) but lacks its baseline entry. These gate issues remain distinct from algorithm validation; no baseline scores are fabricated.
 
 | Triple | Native result | Delivery |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ Small-target CI has a confirmed bootstrap dependency: [PR #47 run](https://githu
 | [`int_100m_1m`](fast_sort/src/algos/int_100m_1m.rs) | Measured win | [Merged PR #28](https://github.com/hexapode/fastSort/pull/28) |
 | [`int_100m_10m`](fast_sort/src/algos/int_100m_10m.rs) | Measured win | [Merged PR #37](https://github.com/hexapode/fastSort/pull/37) |
 | [`int_100m_100m`](fast_sort/src/algos/int_100m_100m.rs) | Measured win | [Merged PR #27](https://github.com/hexapode/fastSort/pull/27) |
-| [`int_1g_10m`](fast_sort/src/algos/int_1g_10m.rs) | Measured win | [Open PR #75](https://github.com/hexapode/fastSort/pull/75) |
+| [`int_1g_10m`](fast_sort/src/algos/int_1g_10m.rs) | Measured win | [Merged PR #75](https://github.com/hexapode/fastSort/pull/75) |
 | [`int_1g_100m`](fast_sort/src/algos/int_1g_100m.rs) | Measured win | [Merged PR #63](https://github.com/hexapode/fastSort/pull/63) |
 | [`int_1g_1g`](fast_sort/src/algos/int_1g_1g.rs) | Measured win | [Merged PR #42](https://github.com/hexapode/fastSort/pull/42) |
 | [`int_10g_1g`](fast_sort/src/algos/int_10g_1g.rs) | Not yet validated | Pending |
