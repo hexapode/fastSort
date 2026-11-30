@@ -2,7 +2,7 @@
 
 Scope: **all 144 specialist triples exposed by the library**, including the 92 README frontier cells and 52 additional scratch-budget combinations. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**79 distinct targets have measured native wins; 44 have merged improvements. 35 algorithm PRs are open.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
+**80 distinct targets have measured native wins; 44 have merged improvements. 36 algorithm PRs are open.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -131,7 +131,7 @@ The following new targets beat std in both Linux CI aggregates, but their accept
 | [`str_100k_1k`](fast_sort/src/algos/str_100k_1k.rs) | Measured win | [Open PR #60](https://github.com/hexapode/fastSort/pull/60) |
 | [`str_10k_10k`](fast_sort/src/algos/str_10k_10k.rs) | Measured win | [Open PR #55](https://github.com/hexapode/fastSort/pull/55) |
 | [`str_10k_1k`](fast_sort/src/algos/str_10k_1k.rs) | Measured win | [Open PR #53](https://github.com/hexapode/fastSort/pull/53) |
-| [`str_10m_100k`](fast_sort/src/algos/str_10m_100k.rs) | Not yet validated | Pending |
+| [`str_10m_100k`](fast_sort/src/algos/str_10m_100k.rs) | Measured win | [Open PR #89](https://github.com/hexapode/fastSort/pull/89) |
 | [`str_10m_10k`](fast_sort/src/algos/str_10m_10k.rs) | Measured win | [Open PR #84](https://github.com/hexapode/fastSort/pull/84) |
 | [`str_1m_100k`](fast_sort/src/algos/str_1m_100k.rs) | Measured win | [Open PR #79](https://github.com/hexapode/fastSort/pull/79) |
 | [`str_1m_10k`](fast_sort/src/algos/str_1m_10k.rs) | Measured win | [Open PR #64](https://github.com/hexapode/fastSort/pull/64) |
