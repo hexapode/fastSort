@@ -193,6 +193,17 @@ pub fn compare_scorecards(
         }
     }
 
+    // Brand-new targets present in candidate but not yet in baseline establish the initial frontier.
+    for (key, cand_entry) in &candidate.entries {
+        if !baseline.entries.contains_key(key) {
+            improved_count += 1;
+            println!(
+                "| `{}` | (new) | {:.4} | NEW | ACCEPTED (new target) |",
+                key, cand_entry.score
+            );
+        }
+    }
+
     println!();
     if !missing.is_empty() {
         return Err(format!("REJECTED: missing targets: {:?}", missing));

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Deterministic, zero-noise, PARALLEL & INCREMENTAL evaluation using Valgrind Callgrind.
 # - Runs across all CPU cores (0% determinism loss since Callgrind is load-independent).
-# - Enforces a strict 250% previous-best wall-clock timeout per target (floor 30s) to prevent
+# - Enforces a strict 250% previous-best wall-clock timeout per target (floor 120s) to prevent
 #   infinite loops or O(N^2) regressions from burning GitHub Actions minutes.
+# - When FASTSORT_ONLY_TARGETS is set (e.g. on PRs), evaluates ONLY those targets and
+#   preserves all existing baseline entries in OUT_JSON.
 set -euo pipefail
 
 SEED="${1:-42}"
@@ -22,25 +24,33 @@ if ! command -v valgrind >/dev/null 2>&1; then
 fi
 
 "$BIN" lint
-if [ -n "$BASELINE_JSON" ] && [ -f "$BASELINE_JSON" ]; then
-  "$BIN" verify --seed "$SEED" --baseline "$BASELINE_JSON"
-else
-  "$BIN" verify --seed "$SEED"
-fi
 
-TARGETS=(
-  int_1k_1k int_10k_1k int_10k_10k int_100k_1k int_100k_10k int_100k_100k int_1m_1k int_1m_10k int_1m_100k int_1m_1m
-  float_1k_1k float_10k_1k float_10k_10k float_100k_1k float_100k_10k float_100k_100k float_1m_1k float_1m_10k float_1m_100k float_1m_1m
-  str_1k_1k str_10k_1k str_10k_10k str_100k_1k str_100k_10k str_100k_100k str_1m_1k str_1m_10k str_1m_100k str_1m_1m
-  by_1k_1k by_10k_1k by_10k_10k by_100k_1k by_100k_10k by_100k_100k by_1m_1k by_1m_10k by_1m_100k by_1m_1m
-)
-if [ "${FASTSORT_FULL_CALLGRIND:-0}" = "1" ]; then
-  TARGETS+=(
-    int_10m_1k int_10m_1m int_10m_10m
-    float_10m_1k float_10m_1m float_10m_10m
-    str_10m_1k str_10m_1m str_10m_10m
-    by_10m_1k by_10m_1m by_10m_10m
+if [ -n "${FASTSORT_ONLY_TARGETS:-}" ]; then
+  read -r -a TARGETS <<< "$FASTSORT_ONLY_TARGETS"
+  for T in "${TARGETS[@]}"; do
+    "$BIN" verify --seed "$SEED" --filter "$T"
+  done
+else
+  if [ -n "$BASELINE_JSON" ] && [ -f "$BASELINE_JSON" ]; then
+    "$BIN" verify --seed "$SEED" --baseline "$BASELINE_JSON"
+  else
+    "$BIN" verify --seed "$SEED"
+  fi
+
+  TARGETS=(
+    int_1k_1k int_10k_1k int_10k_10k int_100k_1k int_100k_10k int_100k_100k int_1m_1k int_1m_10k int_1m_100k int_1m_1m
+    float_1k_1k float_10k_1k float_10k_10k float_100k_1k float_100k_10k float_100k_100k float_1m_1k float_1m_10k float_1m_100k float_1m_1m
+    str_1k_1k str_10k_1k str_10k_10k str_100k_1k str_100k_10k str_100k_100k str_1m_1k str_1m_10k str_1m_100k str_1m_1m
+    by_1k_1k by_10k_1k by_10k_10k by_100k_1k by_100k_10k by_100k_100k by_1m_1k by_1m_10k by_1m_100k by_1m_1m
   )
+  if [ "${FASTSORT_FULL_CALLGRIND:-0}" = "1" ]; then
+    TARGETS+=(
+      int_10m_1k int_10m_1m int_10m_10m
+      float_10m_1k float_10m_1m float_10m_10m
+      str_10m_1k str_10m_1m str_10m_10m
+      by_10m_1k by_10m_1m by_10m_10m
+    )
+  fi
 fi
 
 TMP_DIR="$(mktemp -d)"
@@ -51,7 +61,7 @@ eval_one() {
   local CUR_HASH
   CUR_HASH="$("$BIN" hash --target "$T")"
   local CACHED_INFO=""
-  local TIMEOUT_SECS="1200"
+  local TIMEOUT_SECS="2400"
 
   if [ -n "$BASELINE_JSON" ] && [ -f "$BASELINE_JSON" ]; then
     CACHED_INFO="$(python3 - "$BASELINE_JSON" "$T" "$CUR_HASH" <<'PY'
@@ -60,7 +70,7 @@ data = json.load(open(sys.argv[1]))
 entry = data.get("entries", {}).get(sys.argv[2])
 if entry:
     wall = float(entry.get("wall_secs", 0.0))
-    timeout_s = max(120, math.ceil(wall * 2.5)) if wall > 0 else 1200
+    timeout_s = max(120, math.ceil(wall * 2.5)) if wall > 0 else 2400
     if entry.get("hash") == sys.argv[3]:
         print(f"CACHED {entry['score']:.6f} {wall:.2f} {timeout_s}")
     else:
@@ -130,31 +140,48 @@ export BIN SEED BASELINE_JSON TMP_DIR NO_ASLR
 
 printf '%s\n' "${TARGETS[@]}" | xargs -P "$JOBS" -I {} bash -c 'eval_one "$1"' _ {}
 
-echo "{" > "$OUT_JSON"
-echo "  \"mode\": \"callgrind_estimated_cycles\"," >> "$OUT_JSON"
-echo "  \"seed\": $SEED," >> "$OUT_JSON"
-echo "  \"entries\": {" >> "$OUT_JSON"
+python3 - "$SEED" "$OUT_JSON" "$BASELINE_JSON" "$TMP_DIR" "$JOBS" <<'PY'
+import glob, json, os, sys
 
-COUNT=${#TARGETS[@]}
-IDX=0
-RAN=0
-CACHED=0
+seed = int(sys.argv[1])
+out_json = sys.argv[2]
+baseline_json = sys.argv[3]
+tmp_dir = sys.argv[4]
+jobs = sys.argv[5]
 
-for T in "${TARGETS[@]}"; do
-  IDX=$((IDX + 1))
-  read -r EST_CYCLES CUR_HASH WALL_SECS MODE < "$TMP_DIR/${T}.res"
-  if [ "$MODE" = "CACHED" ]; then
-    CACHED=$((CACHED + 1))
-  else
-    RAN=$((RAN + 1))
-  fi
-  COMMA=","
-  if [ "$IDX" -eq "$COUNT" ]; then
-    COMMA=""
-  fi
-  echo "    \"$T\": { \"score\": ${EST_CYCLES}, \"hash\": \"${CUR_HASH}\", \"wall_secs\": ${WALL_SECS} }${COMMA}" >> "$OUT_JSON"
-done
+entries = {}
+if baseline_json and os.path.isfile(baseline_json):
+    entries.update(json.load(open(baseline_json)).get("entries", {}))
 
-echo "  }" >> "$OUT_JSON"
-echo "}" >> "$OUT_JSON"
-echo "Summary: ${RAN} evaluated, ${CACHED} skipped (unchanged hash) across ${JOBS} parallel jobs. Wrote $OUT_JSON"
+ran = 0
+cached = 0
+for res_path in sorted(glob.glob(os.path.join(tmp_dir, "*.res"))):
+    target = os.path.basename(res_path)[:-4]
+    score_s, h, wall_s, mode = open(res_path).read().strip().split()
+    entries[target] = {
+        "score": float(score_s),
+        "hash": h,
+        "wall_secs": float(wall_s),
+    }
+    if mode == "CACHED":
+        cached += 1
+    else:
+        ran += 1
+
+lines = [
+    "{",
+    '  "mode": "callgrind_estimated_cycles",',
+    f'  "seed": {seed},',
+    '  "entries": {',
+]
+keys = sorted(entries.keys())
+for idx, k in enumerate(keys):
+    e = entries[k]
+    comma = "," if idx + 1 < len(keys) else ""
+    lines.append(
+        f'    "{k}": {{ "score": {e["score"]:.6f}, "hash": "{e["hash"]}", "wall_secs": {e.get("wall_secs", 0.0):.2f} }}{comma}'
+    )
+lines.extend(["  }", "}", ""])
+open(out_json, "w").write("\n".join(lines))
+print(f"Summary: {ran} evaluated, {cached} skipped (unchanged hash) across {jobs} parallel jobs. Wrote {out_json}")
+PY

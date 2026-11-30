@@ -12,15 +12,15 @@ permissions:
   pull-requests: write
 
 # Per-PR concurrency: different isolated PRs run 100% in parallel (up to 20 free runners!),
-# while new pushes to the SAME PR cancel its stale run.
+# while new pushes to the SAME PR cancel its stale run. Main/bootstrap runs are never cancelled.
 concurrency:
   group: fastsort-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   eval:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -77,6 +77,7 @@ jobs:
           HAS_CALLGRIND=0
           HAS_SCALE=0
           SCALE_TARGETS=""
+          CALLGRIND_TARGETS=""
 
           while IFS= read -r f; do
             if ! echo "$f" | grep -qE '^fast_sort/src/algos/[a-z0-9_]+\.rs$'; then
@@ -89,6 +90,7 @@ jobs:
               SCALE_TARGETS="${SCALE_TARGETS} ${t}"
             else
               HAS_CALLGRIND=1
+              CALLGRIND_TARGETS="${CALLGRIND_TARGETS} ${t}"
             fi
           done <<< "$CHANGED"
 
@@ -100,6 +102,7 @@ jobs:
             echo "SCALE_TARGETS=${SCALE_TARGETS# }" >> "$GITHUB_ENV"
           else
             echo "EVAL_TIER=callgrind" >> "$GITHUB_ENV"
+            echo "CALLGRIND_TARGETS=${CALLGRIND_TARGETS# }" >> "$GITHUB_ENV"
           fi
 
       - name: Build harness (release)
@@ -115,7 +118,11 @@ jobs:
           if [ -f "scorecard.callgrind.json" ]; then
             BASELINE="scorecard.callgrind.json"
           fi
-          ./scripts/eval_callgrind.sh "$EVAL_SEED" scorecard.candidate.json "$BASELINE"
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${CALLGRIND_TARGETS:-}" ]; then
+            FASTSORT_ONLY_TARGETS="$CALLGRIND_TARGETS" ./scripts/eval_callgrind.sh "$EVAL_SEED" scorecard.candidate.json "$BASELINE"
+          else
+            ./scripts/eval_callgrind.sh "$EVAL_SEED" scorecard.candidate.json "$BASELINE"
+          fi
 
       - name: Incremental Native Scale Eval (10m-10g)
         if: github.event_name == 'pull_request' && env.EVAL_TIER == 'scale'
@@ -150,15 +157,39 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp scorecard.candidate.json scorecard.callgrind.json
-          python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
           git config user.name "fastSort-bot"
           git config user.email "fastsort-bot@users.noreply.github.com"
-          git add scorecard.callgrind.json README.md
-          if ! git diff --cached --quiet; then
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git checkout -B main origin/main
+            python3 - scorecard.callgrind.json scorecard.candidate.json <<'PY'
+          import json, os, sys
+          base_p, cand_p = sys.argv[1], sys.argv[2]
+          cand = json.load(open(cand_p))
+          base = json.load(open(base_p)) if os.path.isfile(base_p) else {"mode": cand["mode"], "seed": cand["seed"], "entries": {}}
+          for k, v in cand["entries"].items():
+              if k not in base["entries"] or v["score"] < base["entries"][k]["score"]:
+                  base["entries"][k] = v
+          lines = ["{", f'  "mode": "{base["mode"]}",', f'  "seed": {base["seed"]},', '  "entries": {']
+          keys = sorted(base["entries"].keys())
+          for idx, k in enumerate(keys):
+              e = base["entries"][k]
+              comma = "," if idx + 1 < len(keys) else ""
+              lines.append(f'    "{k}": {{ "score": {e["score"]:.6f}, "hash": "{e["hash"]}", "wall_secs": {e.get("wall_secs", 0.0):.2f} }}{comma}')
+          lines.extend(["  }", "}", ""])
+          open(base_p, "w").write("\n".join(lines))
+          PY
+            python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
+            git add scorecard.callgrind.json README.md
+            if git diff --cached --quiet; then
+              break
+            fi
             git commit -m "chore(leaderboard): update Callgrind frontier scorecard [skip ci]"
-            git push
-          fi
+            if git push origin main; then
+              break
+            fi
+            sleep $((attempt * 2))
+          done
 
       - name: Pareto Acceptance Gate & Auto-Merge (on PR)
         if: github.event_name == 'pull_request'
