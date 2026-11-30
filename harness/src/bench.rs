@@ -1,7 +1,7 @@
 use crate::distributions::{gen_floats, gen_ints, gen_records, gen_strings, Distribution, Record};
 use crate::scorecard::{hash_algo_file, ScoreEntry, Scorecard};
 use crate::verify::{dispatch_float, dispatch_generic, dispatch_int, dispatch_str};
-use fast_sort::sizes::{B_100M, B_10M, B_1G, B_1K, B_1M};
+use fast_sort::sizes::{B_100K, B_100M, B_10K, B_10M, B_1G, B_1K, B_1M};
 use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::path::Path;
@@ -17,34 +17,76 @@ pub struct TargetSpec {
     pub samples_per_dist: usize,
 }
 
-/// Core 3D matrix (`1k`, `1m`, `10m` inputs × valid `mem_budget <= input_size` × 4 types = 24 cells).
+/// Core 3D matrix (`1k`, `10k`, `100k`, `1m`, `10m` inputs × 4 types = 60 cells).
 /// Sample counts per distribution (× 12 distributions):
-/// - `1k`: 8,334 × 12 = 100,008 distinct arrays (~100 MB total sorted)
-/// - `1m`:    84 × 12 =   1,008 distinct arrays (~1 GB total sorted)
-/// - `10m`:   10 × 12 =     120 distinct arrays (~1.2 GB total sorted)
+/// - `1k`:   8,334 × 12 = 100,008 distinct arrays (~100 MB total sorted)
+/// - `10k`:    834 × 12 =  10,008 distinct arrays (~100 MB total sorted)
+/// - `100k`:    84 × 12 =   1,008 distinct arrays (~100 MB total sorted)
+/// - `1m`:      84 × 12 =   1,008 distinct arrays (~1 GB total sorted)
+/// - `10m`:     10 × 12 =     120 distinct arrays (~1.2 GB total sorted)
 pub const CORE_TARGETS: &[TargetSpec] = &[
+    // Int (`i64` = 8 bytes/elem)
     TargetSpec { name: "int_1k_1k", elem_count: 128, scratch_bytes: B_1K, trials: 3, samples_per_dist: 8_334 },
+    TargetSpec { name: "int_10k_1k", elem_count: 1_280, scratch_bytes: B_1K, trials: 3, samples_per_dist: 834 },
+    TargetSpec { name: "int_10k_10k", elem_count: 1_280, scratch_bytes: B_10K, trials: 3, samples_per_dist: 834 },
+    TargetSpec { name: "int_100k_1k", elem_count: 12_800, scratch_bytes: B_1K, trials: 3, samples_per_dist: 84 },
+    TargetSpec { name: "int_100k_10k", elem_count: 12_800, scratch_bytes: B_10K, trials: 3, samples_per_dist: 84 },
+    TargetSpec { name: "int_100k_100k", elem_count: 12_800, scratch_bytes: B_100K, trials: 3, samples_per_dist: 84 },
     TargetSpec { name: "int_1m_1k", elem_count: 131_072, scratch_bytes: B_1K, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "int_1m_10k", elem_count: 131_072, scratch_bytes: B_10K, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "int_1m_100k", elem_count: 131_072, scratch_bytes: B_100K, trials: 2, samples_per_dist: 84 },
     TargetSpec { name: "int_1m_1m", elem_count: 131_072, scratch_bytes: B_1M, trials: 2, samples_per_dist: 84 },
     TargetSpec { name: "int_10m_1k", elem_count: 1_310_720, scratch_bytes: B_1K, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "int_10m_10k", elem_count: 1_310_720, scratch_bytes: B_10K, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "int_10m_100k", elem_count: 1_310_720, scratch_bytes: B_100K, trials: 2, samples_per_dist: 10 },
     TargetSpec { name: "int_10m_1m", elem_count: 1_310_720, scratch_bytes: B_1M, trials: 2, samples_per_dist: 10 },
     TargetSpec { name: "int_10m_10m", elem_count: 1_310_720, scratch_bytes: B_10M, trials: 2, samples_per_dist: 10 },
+    // Float (`f64` = 8 bytes/elem)
     TargetSpec { name: "float_1k_1k", elem_count: 128, scratch_bytes: B_1K, trials: 3, samples_per_dist: 8_334 },
+    TargetSpec { name: "float_10k_1k", elem_count: 1_280, scratch_bytes: B_1K, trials: 3, samples_per_dist: 834 },
+    TargetSpec { name: "float_10k_10k", elem_count: 1_280, scratch_bytes: B_10K, trials: 3, samples_per_dist: 834 },
+    TargetSpec { name: "float_100k_1k", elem_count: 12_800, scratch_bytes: B_1K, trials: 3, samples_per_dist: 84 },
+    TargetSpec { name: "float_100k_10k", elem_count: 12_800, scratch_bytes: B_10K, trials: 3, samples_per_dist: 84 },
+    TargetSpec { name: "float_100k_100k", elem_count: 12_800, scratch_bytes: B_100K, trials: 3, samples_per_dist: 84 },
     TargetSpec { name: "float_1m_1k", elem_count: 131_072, scratch_bytes: B_1K, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "float_1m_10k", elem_count: 131_072, scratch_bytes: B_10K, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "float_1m_100k", elem_count: 131_072, scratch_bytes: B_100K, trials: 2, samples_per_dist: 84 },
     TargetSpec { name: "float_1m_1m", elem_count: 131_072, scratch_bytes: B_1M, trials: 2, samples_per_dist: 84 },
     TargetSpec { name: "float_10m_1k", elem_count: 1_310_720, scratch_bytes: B_1K, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "float_10m_10k", elem_count: 1_310_720, scratch_bytes: B_10K, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "float_10m_100k", elem_count: 1_310_720, scratch_bytes: B_100K, trials: 2, samples_per_dist: 10 },
     TargetSpec { name: "float_10m_1m", elem_count: 1_310_720, scratch_bytes: B_1M, trials: 2, samples_per_dist: 10 },
     TargetSpec { name: "float_10m_10m", elem_count: 1_310_720, scratch_bytes: B_10M, trials: 2, samples_per_dist: 10 },
+    // String (`&str` ~64 bytes/elem)
     TargetSpec { name: "str_1k_1k", elem_count: 16, scratch_bytes: B_1K, trials: 3, samples_per_dist: 8_334 },
+    TargetSpec { name: "str_10k_1k", elem_count: 160, scratch_bytes: B_1K, trials: 3, samples_per_dist: 834 },
+    TargetSpec { name: "str_10k_10k", elem_count: 160, scratch_bytes: B_10K, trials: 3, samples_per_dist: 834 },
+    TargetSpec { name: "str_100k_1k", elem_count: 1_600, scratch_bytes: B_1K, trials: 3, samples_per_dist: 84 },
+    TargetSpec { name: "str_100k_10k", elem_count: 1_600, scratch_bytes: B_10K, trials: 3, samples_per_dist: 84 },
+    TargetSpec { name: "str_100k_100k", elem_count: 1_600, scratch_bytes: B_100K, trials: 3, samples_per_dist: 84 },
     TargetSpec { name: "str_1m_1k", elem_count: 16_384, scratch_bytes: B_1K, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "str_1m_10k", elem_count: 16_384, scratch_bytes: B_10K, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "str_1m_100k", elem_count: 16_384, scratch_bytes: B_100K, trials: 2, samples_per_dist: 84 },
     TargetSpec { name: "str_1m_1m", elem_count: 16_384, scratch_bytes: B_1M, trials: 2, samples_per_dist: 84 },
     TargetSpec { name: "str_10m_1k", elem_count: 163_840, scratch_bytes: B_1K, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "str_10m_10k", elem_count: 163_840, scratch_bytes: B_10K, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "str_10m_100k", elem_count: 163_840, scratch_bytes: B_100K, trials: 2, samples_per_dist: 10 },
     TargetSpec { name: "str_10m_1m", elem_count: 163_840, scratch_bytes: B_1M, trials: 2, samples_per_dist: 10 },
     TargetSpec { name: "str_10m_10m", elem_count: 163_840, scratch_bytes: B_10M, trials: 2, samples_per_dist: 10 },
+    // Generic (`Record` = 32 bytes/elem)
     TargetSpec { name: "by_1k_1k", elem_count: 32, scratch_bytes: B_1K, trials: 3, samples_per_dist: 8_334 },
+    TargetSpec { name: "by_10k_1k", elem_count: 320, scratch_bytes: B_1K, trials: 3, samples_per_dist: 834 },
+    TargetSpec { name: "by_10k_10k", elem_count: 320, scratch_bytes: B_10K, trials: 3, samples_per_dist: 834 },
+    TargetSpec { name: "by_100k_1k", elem_count: 3_200, scratch_bytes: B_1K, trials: 3, samples_per_dist: 84 },
+    TargetSpec { name: "by_100k_10k", elem_count: 3_200, scratch_bytes: B_10K, trials: 3, samples_per_dist: 84 },
+    TargetSpec { name: "by_100k_100k", elem_count: 3_200, scratch_bytes: B_100K, trials: 3, samples_per_dist: 84 },
     TargetSpec { name: "by_1m_1k", elem_count: 32_768, scratch_bytes: B_1K, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "by_1m_10k", elem_count: 32_768, scratch_bytes: B_10K, trials: 2, samples_per_dist: 84 },
+    TargetSpec { name: "by_1m_100k", elem_count: 32_768, scratch_bytes: B_100K, trials: 2, samples_per_dist: 84 },
     TargetSpec { name: "by_1m_1m", elem_count: 32_768, scratch_bytes: B_1M, trials: 2, samples_per_dist: 84 },
     TargetSpec { name: "by_10m_1k", elem_count: 327_680, scratch_bytes: B_1K, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "by_10m_10k", elem_count: 327_680, scratch_bytes: B_10K, trials: 2, samples_per_dist: 10 },
+    TargetSpec { name: "by_10m_100k", elem_count: 327_680, scratch_bytes: B_100K, trials: 2, samples_per_dist: 10 },
     TargetSpec { name: "by_10m_1m", elem_count: 327_680, scratch_bytes: B_1M, trials: 2, samples_per_dist: 10 },
     TargetSpec { name: "by_10m_10m", elem_count: 327_680, scratch_bytes: B_10M, trials: 2, samples_per_dist: 10 },
 ];

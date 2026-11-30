@@ -29,10 +29,10 @@ else
 fi
 
 TARGETS=(
-  int_1k_1k int_1m_1k int_1m_1m
-  float_1k_1k float_1m_1k float_1m_1m
-  str_1k_1k str_1m_1k str_1m_1m
-  by_1k_1k by_1m_1k by_1m_1m
+  int_1k_1k int_10k_1k int_10k_10k int_100k_1k int_100k_10k int_100k_100k int_1m_1k int_1m_10k int_1m_100k int_1m_1m
+  float_1k_1k float_10k_1k float_10k_10k float_100k_1k float_100k_10k float_100k_100k float_1m_1k float_1m_10k float_1m_100k float_1m_1m
+  str_1k_1k str_10k_1k str_10k_10k str_100k_1k str_100k_10k str_100k_100k str_1m_1k str_1m_10k str_1m_100k str_1m_1m
+  by_1k_1k by_10k_1k by_10k_10k by_100k_1k by_100k_10k by_100k_100k by_1m_1k by_1m_10k by_1m_100k by_1m_1m
 )
 if [ "${FASTSORT_FULL_CALLGRIND:-0}" = "1" ]; then
   TARGETS+=(
