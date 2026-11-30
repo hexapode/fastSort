@@ -16,7 +16,7 @@ pub fn sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8]) {
     // Pending buckets use a fixed stack. Overflow falls back to heapsort rather
     // than dropping work or recursing with data-dependent stack consumption.
     // Fixed workspace independent of input length, within the 256 KiB stack cap.
-    let mut local_scratch = [0u8; 96 * 1024];
+    let mut local_scratch = [0u8; 192 * 1024];
     let mut stack = [(0usize, 0usize, 0usize); 512];
     let mut used = 1;
     stack[0] = (0, data.len(), 0);
@@ -24,11 +24,11 @@ pub fn sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8]) {
         used -= 1;
         let (lo, hi, mut depth) = stack[used];
         let slice = &mut data[lo..hi];
-        if slice.len() > 32 && slice.len() <= local_scratch.len() / 6 {
+        if slice.len() > 32 && slice.len() <= local_scratch.len() / 5 {
             buffered_sort_str_100m_1k(slice, &mut local_scratch, depth);
             continue;
         }
-        if slice.len() > 32 && slice.len() <= 65536 && scratch.len() / 6 >= slice.len() {
+        if slice.len() > 32 && slice.len() <= 65536 && scratch.len() / 5 >= slice.len() {
             buffered_sort_str_100m_1k(slice, scratch, depth);
             continue;
         }
@@ -193,16 +193,17 @@ pub fn buffered_sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8], initial_
     if n < 2 {
         return;
     }
-    if n > 65536 || scratch.len() / 6 < n {
+    if n > 65536 || scratch.len() / 5 < n {
         buffered_introsort(data);
         return;
     }
-    // Two compact index buffers and cached digits require six scratch bytes per reference.
+    // Two compact index buffers and cached digits require five scratch bytes per reference.
     // Keeping the references untouched until the final permutation makes a
     // whole-input fallback safe even after some index buckets are sorted.
     let (indices, remaining) = scratch.split_at_mut(n * 2);
     let (temporary, remaining) = remaining.split_at_mut(n * 2);
-    let digits = &mut remaining[..n * 2];
+    // Valid UTF-8 bytes are at most 244; byte+1 and the zero end marker fit u8.
+    let digits = &mut remaining[..n];
     for i in 0..n {
         buffered_set_index(indices, i, i);
     }
@@ -213,17 +214,27 @@ pub fn buffered_sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8], initial_
         sp -= 1;
         let (lo, hi, mut depth) = stack[sp];
         if hi - lo <= 24 {
+            let mut keys = [0u64; 24];
+            for i in lo..hi {
+                let bytes = &data[buffered_get_index(indices, i)].as_bytes()[depth..];
+                let mut prefix = [0u8; 8];
+                let len = bytes.len().min(8);
+                prefix[..len].copy_from_slice(&bytes[..len]);
+                keys[i - lo] = u64::from_be_bytes(prefix);
+            }
             for i in lo + 1..hi {
                 let value = buffered_get_index(indices, i);
+                let key = keys[i - lo];
                 let mut j = i;
-                while j > lo
-                    && data[value].as_bytes()[depth..]
-                        < data[buffered_get_index(indices, j - 1)].as_bytes()[depth..]
-                {
+                while j > lo && (key < keys[j - lo - 1] ||
+                    (key == keys[j - lo - 1] && data[value].as_bytes()[depth..]
+                    < data[buffered_get_index(indices, j - 1)].as_bytes()[depth..])) {
                     buffered_set_index(indices, j, buffered_get_index(indices, j - 1));
+                    keys[j - lo] = keys[j - lo - 1];
                     j -= 1;
                 }
                 buffered_set_index(indices, j, value);
+                keys[j - lo] = key;
             }
             continue;
         }
@@ -252,7 +263,7 @@ pub fn buffered_sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8], initial_
         let mut max_bucket = 0;
         for i in lo..hi {
             let bucket = buffered_digit(data[buffered_get_index(indices, i)], depth);
-            buffered_set_index(digits, i, bucket);
+            digits[i] = bucket as u8;
             counts[bucket] += 1;
             min_bucket = min_bucket.min(bucket);
             max_bucket = max_bucket.max(bucket);
@@ -268,7 +279,7 @@ pub fn buffered_sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8], initial_
         }
         for i in lo..hi {
             let value = buffered_get_index(indices, i);
-            let bucket = buffered_get_index(digits, i);
+            let bucket = digits[i] as usize;
             buffered_set_index(temporary, ends[bucket], value);
             ends[bucket] += 1;
         }
