@@ -53,8 +53,19 @@ pub fn sort_str_100m_10m(data: &mut [&str], scratch: &mut [u8]) {
         let mut ends = [0usize; 257];
         let mut minimum = 256;
         let mut maximum = 0;
-        for value in slice.iter() {
+        // Destination cursors only read previously unfilled slots. Reserved
+        // source slots are skipped, so cached original digits remain valid
+        // throughout the permutation without updating them after each write.
+        let cache = if scratch.len() / 2 >= slice.len() {
+            &mut scratch[..slice.len() * 2]
+        } else {
+            &mut scratch[..0]
+        };
+        for (i, value) in slice.iter().enumerate() {
             let bucket = digit(value, depth);
+            if !cache.is_empty() {
+                cache[i * 2..i * 2 + 2].copy_from_slice(&(bucket as u16).to_ne_bytes());
+            }
             ends[bucket] += 1;
             minimum = minimum.min(bucket);
             maximum = maximum.max(bucket);
@@ -77,16 +88,16 @@ pub fn sort_str_100m_10m(data: &mut [&str], scratch: &mut [u8]) {
                 while ends[bucket] - next[bucket] >= 8 {
                     let base = next[bucket];
                     let mut values: [&str; 8] = core::array::from_fn(|lane| slice[base + lane]);
-                    let mut destinations = values.map(|value| digit(value, depth));
+                    let mut destinations: [usize; 8] = core::array::from_fn(|lane| cached_digit(cache, base + lane, values[lane], depth));
                     next[bucket] += 8;
                     while destinations.iter().any(|&d| d != bucket) {
                         for lane in 0..8 {
                             let dest = destinations[lane];
                             if dest != bucket {
-                                values[lane] =
-                                    core::mem::replace(&mut slice[next[dest]], values[lane]);
+                                let index = next[dest];
+                                values[lane] = core::mem::replace(&mut slice[index], values[lane]);
                                 next[dest] += 1;
-                                destinations[lane] = digit(values[lane], depth);
+                                destinations[lane] = cached_digit(cache, index, values[lane], depth);
                             }
                         }
                     }
@@ -96,15 +107,16 @@ pub fn sort_str_100m_10m(data: &mut [&str], scratch: &mut [u8]) {
             while next[bucket] < ends[bucket] {
                 let index = next[bucket];
                 let mut value = slice[index];
-                let mut destination = digit(value, depth);
+                let mut destination = cached_digit(cache, index, value, depth);
                 if destination != bucket {
                     // Carry the displaced reference through the cycle: each
                     // destination is written once instead of swapping through
                     // the source slot on every hop.
                     while destination != bucket {
-                        value = core::mem::replace(&mut slice[next[destination]], value);
+                        let index = next[destination];
+                        value = core::mem::replace(&mut slice[index], value);
                         next[destination] += 1;
-                        destination = digit(value, depth);
+                        destination = cached_digit(cache, index, value, depth);
                     }
                     slice[index] = value;
                 }
@@ -448,4 +460,9 @@ fn buffered_partition_3way<'a>(slice: &mut [&'a str]) -> (usize, usize) {
         }
     }
     (lt, gt)
+}
+#[inline(always)]
+fn cached_digit(cache: &[u8], index: usize, value: &str, depth: usize) -> usize {
+    if cache.is_empty() { digit(value, depth) }
+    else { u16::from_ne_bytes(cache[index * 2..index * 2 + 2].try_into().unwrap()) as usize }
 }
