@@ -1,142 +1,213 @@
-//! Isolated specialist sort for `(str, input=100k, mem_budget=1k)`.
-//! Rules: strictly self-contained (no `crate::`/`super::` imports), zero heap allocs, bounded stack.
-
-use core::cmp::Ordering;
+//! MSD string radix sort with bounded stable buckets and common-prefix skipping.
+//! Stable partition indices use caller scratch; bounded control state uses the stack.
 
 #[inline(never)]
-pub fn sort_str_100k_1k<'a>(data: &mut [&'a str], _scratch: &mut [u8])
-{
-    introsort(data);
+pub fn sort_str_100k_1k(data: &mut [&str], scratch: &mut [u8]) {
+    if data.len() < 2 {
+        return;
+    }
+    if data.len() <= 32 {
+        insertion(data, 0);
+        return;
+    }
+    if data.windows(2).all(|p| p[0] <= p[1]) {
+        return;
+    }
+    if data.windows(2).all(|p| p[0] >= p[1]) {
+        data.reverse();
+        return;
+    }
+    // Pending buckets use a fixed stack. Overflow falls back to heapsort rather
+    // than dropping work or recursing with data-dependent stack consumption.
+    // The 1600-string target needs at most 48 pending non-small buckets.
+    // Extra capacity serves larger caller inputs, with heapsort on overflow.
+    let mut stack = [(0usize, 0usize, 0usize); 64];
+    let mut used = 1;
+    stack[0] = (0, data.len(), 0);
+    while used != 0 {
+        used -= 1;
+        let (lo, hi, mut depth) = stack[used];
+        let slice = &mut data[lo..hi];
+        if slice.len() <= 32 {
+            insertion(slice, depth);
+            continue;
+        }
+
+        // Skip a common run of bytes in one scan instead of one radix pass per byte.
+        let first = slice[0].as_bytes();
+        let mut common = first.len();
+        for value in &slice[1..] {
+            let bytes = value.as_bytes();
+            common = common.min(bytes.len());
+            let mut offset = depth;
+            while offset + 8 <= common && first[offset..offset + 8] == bytes[offset..offset + 8] {
+                offset += 8;
+            }
+            while offset < common && first[offset] == bytes[offset] {
+                offset += 1;
+            }
+            common = offset;
+            if common == depth {
+                break;
+            }
+        }
+        depth = common;
+        let mut ends = [0usize; 257];
+        let mut minimum = 256;
+        let mut maximum = 0;
+        for value in slice.iter() {
+            let bucket = digit(value, depth);
+            ends[bucket] += 1;
+            minimum = minimum.min(bucket);
+            maximum = maximum.max(bucket);
+        }
+        if ends[0] == slice.len() {
+            continue;
+        }
+        let mut next = [0usize; 257];
+        let mut sum = 0;
+        for bucket in minimum..=maximum {
+            next[bucket] = sum;
+            sum += ends[bucket];
+            ends[bucket] = sum;
+        }
+        if slice.len() <= 256 && scratch.len() >= slice.len() {
+            for (i, &value) in slice.iter().enumerate() {
+                let bucket = digit(value, depth);
+                scratch[i] = next[bucket] as u8;
+                next[bucket] += 1;
+            }
+            for i in 0..slice.len() {
+                let mut dest = scratch[i] as usize;
+                if dest != i {
+                    let mut value = slice[i];
+                    scratch[i] = i as u8;
+                    while dest != i {
+                        value = core::mem::replace(&mut slice[dest], value);
+                        let next = scratch[dest] as usize;
+                        scratch[dest] = dest as u8;
+                        dest = next;
+                    }
+                    slice[i] = value;
+                }
+            }
+        } else {
+            for bucket in minimum..=maximum {
+                // Four independent cycles overlap the pointer reads in large buckets.
+                // Reserve their source slots first; every returning value belongs to
+                // this bucket, while all other writes advance a destination cursor.
+                if slice.len() >= 4096 {
+                    while ends[bucket] - next[bucket] >= 4 {
+                        let base = next[bucket];
+                        let mut values = [
+                            slice[base],
+                            slice[base + 1],
+                            slice[base + 2],
+                            slice[base + 3],
+                        ];
+                        let mut destinations = [
+                            digit(values[0], depth),
+                            digit(values[1], depth),
+                            digit(values[2], depth),
+                            digit(values[3], depth),
+                        ];
+                        next[bucket] += 4;
+                        while destinations.iter().any(|&d| d != bucket) {
+                            for lane in 0..4 {
+                                let dest = destinations[lane];
+                                if dest != bucket {
+                                    values[lane] =
+                                        core::mem::replace(&mut slice[next[dest]], values[lane]);
+                                    next[dest] += 1;
+                                    destinations[lane] = digit(values[lane], depth);
+                                }
+                            }
+                        }
+                        slice[base..base + 4].copy_from_slice(&values);
+                    }
+                }
+                while next[bucket] < ends[bucket] {
+                    let index = next[bucket];
+                    let mut value = slice[index];
+                    let mut destination = digit(value, depth);
+                    if destination != bucket {
+                        // Carry the displaced reference through the cycle: each
+                        // destination is written once instead of swapping through
+                        // the source slot on every hop.
+                        while destination != bucket {
+                            value = core::mem::replace(&mut slice[next[destination]], value);
+                            next[destination] += 1;
+                            destination = digit(value, depth);
+                        }
+                        slice[index] = value;
+                    }
+                    next[bucket] += 1;
+                }
+            }
+        }
+        for bucket in minimum.max(1)..=maximum {
+            let start = if bucket == minimum {
+                0
+            } else {
+                ends[bucket - 1]
+            };
+            let end = ends[bucket];
+            if end - start <= 1 {
+                continue;
+            }
+            if end - start <= 32 {
+                insertion(&mut slice[start..end], depth + 1);
+            } else if used < stack.len() {
+                stack[used] = (lo + start, lo + end, depth + 1);
+                used += 1;
+            } else {
+                heapsort(&mut slice[start..end]);
+            }
+        }
+    }
 }
 
 #[inline(always)]
-fn cmp_elem<'a>(a: &&'a str, b: &&'a str) -> Ordering {
-    a.cmp(b)
+fn digit(value: &str, depth: usize) -> usize {
+    // End-of-string sorts before every byte, including embedded NUL bytes.
+    value.as_bytes().get(depth).map_or(0, |&b| b as usize + 1)
 }
 
-fn insertion_sort<'a>(data: &mut [&'a str])
-{
+#[inline(always)]
+fn insertion(data: &mut [&str], depth: usize) {
     for i in 1..data.len() {
+        let value = data[i];
         let mut j = i;
-        while j > 0 && cmp_elem(&data[j], &data[j - 1]) == Ordering::Less {
-            data.swap(j, j - 1);
+        while j > 0 && value.as_bytes()[depth..] < data[j - 1].as_bytes()[depth..] {
+            data[j] = data[j - 1];
             j -= 1;
         }
+        data[j] = value;
     }
 }
 
-fn heapsort<'a>(data: &mut [&'a str])
-{
-    let len = data.len();
-    if len <= 1 {
-        return;
+#[inline(always)]
+fn heapsort(data: &mut [&str]) {
+    for start in (0..data.len() / 2).rev() {
+        sift(data, start, data.len());
     }
-    for start in (0..len / 2).rev() {
-        sift_down(data, start, len);
-    }
-    for end in (1..len).rev() {
+    for end in (1..data.len()).rev() {
         data.swap(0, end);
-        sift_down(data, 0, end);
+        sift(data, 0, end);
     }
 }
 
-fn sift_down<'a>(data: &mut [&'a str], mut root: usize, end: usize)
-{
-    loop {
-        let left = 2 * root + 1;
-        if left >= end {
+#[inline(always)]
+fn sift(data: &mut [&str], mut root: usize, end: usize) {
+    while root < end / 2 {
+        let mut child = root * 2 + 1;
+        if child + 1 < end && data[child] < data[child + 1] {
+            child += 1;
+        }
+        if data[root] >= data[child] {
             break;
         }
-        let right = left + 1;
-        let mut swap_idx = root;
-        if cmp_elem(&data[swap_idx], &data[left]) == Ordering::Less {
-            swap_idx = left;
-        }
-        if right < end && cmp_elem(&data[swap_idx], &data[right]) == Ordering::Less {
-            swap_idx = right;
-        }
-        if swap_idx == root {
-            break;
-        }
-        data.swap(root, swap_idx);
-        root = swap_idx;
+        data.swap(root, child);
+        root = child;
     }
-}
-
-fn introsort<'a>(data: &mut [&'a str])
-{
-    let len = data.len();
-    if len <= 1 {
-        return;
-    }
-    let max_depth = 2 * (usize::BITS - len.leading_zeros()) as usize;
-    let mut stack = [(0usize, 0usize, 0usize); 128];
-    let mut sp = 0usize;
-    stack[sp] = (0, len, max_depth);
-    sp += 1;
-
-    while sp > 0 {
-        sp -= 1;
-        let (mut lo, mut hi, mut depth) = stack[sp];
-        while hi - lo > 24 {
-            if depth == 0 {
-                heapsort(&mut data[lo..hi]);
-                lo = hi;
-                break;
-            }
-            depth -= 1;
-            let (lt, gt) = partition_3way(&mut data[lo..hi]);
-            let left_len = lt;
-            let right_lo = lo + gt;
-            let right_len = hi - right_lo;
-            if left_len > right_len {
-                if left_len > 1 && sp < stack.len() {
-                    stack[sp] = (lo, lo + lt, depth);
-                    sp += 1;
-                }
-                lo = right_lo;
-            } else {
-                if right_len > 1 && sp < stack.len() {
-                    stack[sp] = (right_lo, hi, depth);
-                    sp += 1;
-                }
-                hi = lo + lt;
-            }
-        }
-        if hi - lo > 1 {
-            insertion_sort(&mut data[lo..hi]);
-        }
-    }
-}
-
-fn partition_3way<'a>(slice: &mut [&'a str]) -> (usize, usize)
-{
-    let len = slice.len();
-    let mid = len / 2;
-    let last = len - 1;
-    if cmp_elem(&slice[mid], &slice[0]) == Ordering::Less { slice.swap(0, mid); }
-    if cmp_elem(&slice[last], &slice[0]) == Ordering::Less { slice.swap(0, last); }
-    if cmp_elem(&slice[last], &slice[mid]) == Ordering::Less { slice.swap(mid, last); }
-    slice.swap(0, mid);
-
-    let mut lt = 0usize;
-    let mut i = 1usize;
-    let mut gt = len;
-    while i < gt {
-        match cmp_elem(&slice[i], &slice[lt]) {
-            Ordering::Less => {
-                slice.swap(lt, i);
-                lt += 1;
-                i += 1;
-            }
-            Ordering::Greater => {
-                gt -= 1;
-                slice.swap(i, gt);
-            }
-            Ordering::Equal => {
-                i += 1;
-            }
-        }
-    }
-    (lt, gt)
 }
