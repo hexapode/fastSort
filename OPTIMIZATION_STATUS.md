@@ -2,11 +2,11 @@
 
 Scope: **all 144 specialist triples exposed by the library**, including the 92 README frontier cells and 52 additional scratch-budget combinations. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**54 measured native wins: 16 merged and 38 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
+**54 measured native wins: 17 merged and 37 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; large-target pipelines are resuming alongside the small-target tuning round.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
-Recent upstream native CI results identify cross-platform follow-ups despite local wins: `str_10m_1k` candidate/std 1.0261 ([run](https://github.com/hexapode/fastSort/actions/runs/46344078335)), `str_10m_1m` 1.0845 ([run](https://github.com/hexapode/fastSort/actions/runs/46344121966)), `str_100m_1m` 1.1103 ([run](https://github.com/hexapode/fastSort/actions/runs/46344153801)), and `by_10m_1m` 1.0903 ([run](https://github.com/hexapode/fastSort/actions/runs/46344076526)). These improved the stored implementation baseline, but did not beat std on that CI host. They remain follow-up work; the local win count is not cross-platform completion.
+Recent upstream native CI results identify cross-platform follow-ups despite local wins: `str_10m_1k` candidate/std 1.0261 ([run](https://github.com/hexapode/fastSort/actions/runs/46344078335)), `str_10m_1m` 1.0845 ([run](https://github.com/hexapode/fastSort/actions/runs/46344121966)), `str_100m_1m` 1.1103 ([run](https://github.com/hexapode/fastSort/actions/runs/46344153801)), `str_100m_100m` 1.1336 ([run](https://github.com/hexapode/fastSort/actions/runs/46344109377)), and `by_10m_1m` 1.0903 ([run](https://github.com/hexapode/fastSort/actions/runs/46344076526)). These improved the stored implementation baseline, but did not beat std on that CI host. They remain follow-up work; the local win count is not cross-platform completion.
 
 Each target is measured independently at its configured representative input size. Copied scores across scratch budgets, extrapolated timings and smaller-input tests do not establish a win. Larger tiers use the harness representative sizes, not an implicit claim of full nominal-size measurement. The largest targets require suitable high-memory validation.
 
@@ -72,7 +72,7 @@ Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; small
 | [`by_100m_10m`](fast_sort/src/algos/by_100m_10m.rs) | Measured win | [Merged PR #41](https://github.com/hexapode/fastSort/pull/41) |
 | [`by_100m_100m`](fast_sort/src/algos/by_100m_100m.rs) | Measured win | [Open PR #30](https://github.com/hexapode/fastSort/pull/30) |
 | [`by_1g_10m`](fast_sort/src/algos/by_1g_10m.rs) | Not yet validated | Pending |
-| [`by_1g_100m`](fast_sort/src/algos/by_1g_100m.rs) | Measured win | [Open PR #45](https://github.com/hexapode/fastSort/pull/45) |
+| [`by_1g_100m`](fast_sort/src/algos/by_1g_100m.rs) | Measured win | [Merged PR #45](https://github.com/hexapode/fastSort/pull/45) |
 | [`by_1g_1g`](fast_sort/src/algos/by_1g_1g.rs) | Not yet measured | Full-size correctness passed; timing deferred for smaller targets |
 | [`by_10g_1g`](fast_sort/src/algos/by_10g_1g.rs) | Not yet validated | Pending |
 | [`by_10g_10g`](fast_sort/src/algos/by_10g_10g.rs) | Not yet validated | Pending |
