@@ -15,6 +15,8 @@ pub fn sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8]) {
     }
     // Pending buckets use a fixed stack. Overflow falls back to heapsort rather
     // than dropping work or recursing with data-dependent stack consumption.
+    // Fixed workspace independent of input length, within the 256 KiB stack cap.
+    let mut local_scratch = [0u8; 96 * 1024];
     let mut stack = [(0usize, 0usize, 0usize); 512];
     let mut used = 1;
     stack[0] = (0, data.len(), 0);
@@ -22,6 +24,10 @@ pub fn sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8]) {
         used -= 1;
         let (lo, hi, mut depth) = stack[used];
         let slice = &mut data[lo..hi];
+        if slice.len() > 32 && slice.len() <= local_scratch.len() / 6 {
+            buffered_sort_str_100m_1k(slice, &mut local_scratch, depth);
+            continue;
+        }
         if slice.len() > 32 && slice.len() <= 65536 && scratch.len() / 6 >= slice.len() {
             buffered_sort_str_100m_1k(slice, scratch, depth);
             continue;
