@@ -2,7 +2,7 @@
 
 Scope: the original 64 frontier triples plus the 36 specialists added by commit `7b113d5`: **100 tracked triples**. The current README frontier lists 92; eight new 10 MiB targets with 10/100 KiB scratch are additionally tracked here. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**48 measured native wins: 16 merged and 32 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; three prepared large-target pipelines remain deferred while this round runs.
+**49 measured native wins: 16 merged and 33 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. New small-target optimizations are progressing independently; three prepared large-target pipelines remain deferred while this round runs.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -106,7 +106,7 @@ Upstream CI now routes 10 MiB through 10 GiB tiers to native scale checks; small
 | [`str_100k_100k`](fast_sort/src/algos/str_100k_100k.rs) | Validation pending | Active independent tuning and measurement |
 | [`str_100k_10k`](fast_sort/src/algos/str_100k_10k.rs) | Not yet validated | Pending |
 | [`str_100k_1k`](fast_sort/src/algos/str_100k_1k.rs) | Not yet validated | Pending |
-| [`str_10k_10k`](fast_sort/src/algos/str_10k_10k.rs) | Validation pending | Active independent tuning and measurement |
+| [`str_10k_10k`](fast_sort/src/algos/str_10k_10k.rs) | Measured win | [Open PR #55](https://github.com/hexapode/fastSort/pull/55) |
 | [`str_10k_1k`](fast_sort/src/algos/str_10k_1k.rs) | Measured win | [Open PR #53](https://github.com/hexapode/fastSort/pull/53) |
 | [`str_10m_100k`](fast_sort/src/algos/str_10m_100k.rs) | Not yet validated | Pending |
 | [`str_10m_10k`](fast_sort/src/algos/str_10m_10k.rs) | Not yet validated | Pending |
