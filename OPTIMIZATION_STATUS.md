@@ -2,7 +2,7 @@
 
 Scope: the original 64 frontier triples plus the 36 specialists added by commit `7b113d5`: **100 tracked triples**. The current README frontier lists 92; eight new 10 MiB targets with 10/100 KiB scratch are additionally tracked here. Snapshot: 2026-11-29 (America/Los_Angeles).
 
-**36 measured native wins: 12 merged and 24 open algorithm PRs.** One additional 100 MiB candidate is queued/running for native measurement; three additional 1 GiB candidates have passed correctness but are not performance-validated.
+**37 measured native wins: 12 merged and 25 open algorithm PRs.** All original frontier targets through 100 MiB have measured wins. Three additional 1 GiB candidates have passed correctness and await completed performance measurements; other new candidates remain under validation.
 
 A native win means repeated paired measurements beat Rust std on aggregate batch time and geometric mean across distributions, using multiple seeds on ARM64 macOS with Rust 1.95.0. It does not mean every distribution wins. These are local results, not claims of equivalent performance on CI or other CPUs. Open PRs are not merged implementations.
 
@@ -22,7 +22,7 @@ The existing CI gate does not automatically validate all scale targets. PR descr
 | [`int_100m_10m`](fast_sort/src/algos/int_100m_10m.rs) | Measured win | [Open PR #37](https://github.com/hexapode/fastSort/pull/37) |
 | [`int_100m_100m`](fast_sort/src/algos/int_100m_100m.rs) | Measured win | [Open PR #27](https://github.com/hexapode/fastSort/pull/27) |
 | [`int_1g_10m`](fast_sort/src/algos/int_1g_10m.rs) | Not yet validated | Pending |
-| [`int_1g_100m`](fast_sort/src/algos/int_1g_100m.rs) | Not yet validated | Pending |
+| [`int_1g_100m`](fast_sort/src/algos/int_1g_100m.rs) | Validation pending | Candidate prepared; checks and timing queued |
 | [`int_1g_1g`](fast_sort/src/algos/int_1g_1g.rs) | Measured win | [Open PR #42](https://github.com/hexapode/fastSort/pull/42) |
 | [`int_10g_1g`](fast_sort/src/algos/int_10g_1g.rs) | Not yet validated | Pending |
 | [`int_10g_10g`](fast_sort/src/algos/int_10g_10g.rs) | Not yet validated | Pending |
@@ -50,12 +50,12 @@ The existing CI gate does not automatically validate all scale targets. PR descr
 | [`str_10m_1k`](fast_sort/src/algos/str_10m_1k.rs) | Measured win | [Open PR #24](https://github.com/hexapode/fastSort/pull/24) |
 | [`str_10m_1m`](fast_sort/src/algos/str_10m_1m.rs) | Measured win | [Open PR #35](https://github.com/hexapode/fastSort/pull/35) |
 | [`str_10m_10m`](fast_sort/src/algos/str_10m_10m.rs) | Measured win | [Open PR #25](https://github.com/hexapode/fastSort/pull/25) |
-| [`str_100m_1m`](fast_sort/src/algos/str_100m_1m.rs) | Measurement pending | Correctness passed; native run queued/running |
+| [`str_100m_1m`](fast_sort/src/algos/str_100m_1m.rs) | Measured win | [Open PR #43](https://github.com/hexapode/fastSort/pull/43) |
 | [`str_100m_10m`](fast_sort/src/algos/str_100m_10m.rs) | Measured win | [Open PR #39](https://github.com/hexapode/fastSort/pull/39) |
 | [`str_100m_100m`](fast_sort/src/algos/str_100m_100m.rs) | Measured win | [Open PR #32](https://github.com/hexapode/fastSort/pull/32) |
 | [`str_1g_10m`](fast_sort/src/algos/str_1g_10m.rs) | Not yet validated | Pending |
 | [`str_1g_100m`](fast_sort/src/algos/str_1g_100m.rs) | Not yet validated | Pending |
-| [`str_1g_1g`](fast_sort/src/algos/str_1g_1g.rs) | Not yet validated | Pending |
+| [`str_1g_1g`](fast_sort/src/algos/str_1g_1g.rs) | Validation pending | Candidate prepared; checks and timing queued |
 | [`str_10g_1g`](fast_sort/src/algos/str_10g_1g.rs) | Not yet validated | Pending |
 | [`str_10g_10g`](fast_sort/src/algos/str_10g_10g.rs) | Not yet validated | Pending |
 | [`str_100g_1g`](fast_sort/src/algos/str_100g_1g.rs) | Not yet validated | Pending |
@@ -80,7 +80,7 @@ The existing CI gate does not automatically validate all scale targets. PR descr
 | [`by_100k_10k`](fast_sort/src/algos/by_100k_10k.rs) | Not yet validated | Pending |
 | [`by_100k_1k`](fast_sort/src/algos/by_100k_1k.rs) | Not yet validated | Pending |
 | [`by_10k_10k`](fast_sort/src/algos/by_10k_10k.rs) | Not yet validated | Pending |
-| [`by_10k_1k`](fast_sort/src/algos/by_10k_1k.rs) | Not yet validated | Pending |
+| [`by_10k_1k`](fast_sort/src/algos/by_10k_1k.rs) | Validation pending | Candidate prepared; checks and timing queued |
 | [`by_10m_100k`](fast_sort/src/algos/by_10m_100k.rs) | Not yet validated | Pending |
 | [`by_10m_10k`](fast_sort/src/algos/by_10m_10k.rs) | Not yet validated | Pending |
 | [`by_1m_100k`](fast_sort/src/algos/by_1m_100k.rs) | Not yet validated | Pending |
@@ -88,7 +88,7 @@ The existing CI gate does not automatically validate all scale targets. PR descr
 | [`float_100k_100k`](fast_sort/src/algos/float_100k_100k.rs) | Not yet validated | Pending |
 | [`float_100k_10k`](fast_sort/src/algos/float_100k_10k.rs) | Not yet validated | Pending |
 | [`float_100k_1k`](fast_sort/src/algos/float_100k_1k.rs) | Not yet validated | Pending |
-| [`float_10k_10k`](fast_sort/src/algos/float_10k_10k.rs) | Not yet validated | Pending |
+| [`float_10k_10k`](fast_sort/src/algos/float_10k_10k.rs) | Validation pending | Candidate prepared; checks and timing queued |
 | [`float_10k_1k`](fast_sort/src/algos/float_10k_1k.rs) | Not yet validated | Pending |
 | [`float_10m_100k`](fast_sort/src/algos/float_10m_100k.rs) | Not yet validated | Pending |
 | [`float_10m_10k`](fast_sort/src/algos/float_10m_10k.rs) | Not yet validated | Pending |
@@ -107,7 +107,7 @@ The existing CI gate does not automatically validate all scale targets. PR descr
 | [`str_100k_10k`](fast_sort/src/algos/str_100k_10k.rs) | Not yet validated | Pending |
 | [`str_100k_1k`](fast_sort/src/algos/str_100k_1k.rs) | Not yet validated | Pending |
 | [`str_10k_10k`](fast_sort/src/algos/str_10k_10k.rs) | Not yet validated | Pending |
-| [`str_10k_1k`](fast_sort/src/algos/str_10k_1k.rs) | Not yet validated | Pending |
+| [`str_10k_1k`](fast_sort/src/algos/str_10k_1k.rs) | Validation pending | Candidate prepared; checks and timing queued |
 | [`str_10m_100k`](fast_sort/src/algos/str_10m_100k.rs) | Not yet validated | Pending |
 | [`str_10m_10k`](fast_sort/src/algos/str_10m_10k.rs) | Not yet validated | Pending |
 | [`str_1m_100k`](fast_sort/src/algos/str_1m_100k.rs) | Not yet validated | Pending |
