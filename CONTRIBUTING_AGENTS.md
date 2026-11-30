@@ -7,9 +7,11 @@ Hand this file to your agent and tell it which `(type, input_size, mem_budget)` 
 
 ## The One-Sentence Goal
 
-**Edit ONE isolated file in `fast_sort/src/algos/<type>_<input>_<mem>.rs` to reduce its Valgrind Callgrind `Estimated Cycles` by $\ge 0.1\%$ with `0` regressions.**
+**Edit ONE isolated file in `fast_sort/src/algos/<type>_<input>_<mem>.rs` to improve its frontier score with `0` regressions:**
+- **Callgrind tier (`1k`–`1m`, 40 cells):** reduce deterministic Valgrind Callgrind `Estimated Cycles` by $\ge 0.1\%$ with `0%` regression.
+- **Scale tier (`10m`–`100g`, 104 cells):** reduce native interleaved runtime ratio vs `std` by $\ge 2.0\%$ with $\le 3.0\%$ regression (or establish a new frontier cell).
 
-If your PR passes all checks, GitHub Actions will **automatically comment the scorecard diff, merge your PR into `main`, and credit you on the `README.md` Frontier Leaderboard.**
+If your PR passes all checks, GitHub Actions will **automatically comment the scorecard diff, squash-merge your PR into `main` (without clobbering concurrent faster PRs), update the scorecard, and credit you on the `README.md` Frontier Leaderboard.**
 
 ---
 

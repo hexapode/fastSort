@@ -15,26 +15,42 @@ END_MARKER = "<!-- LEADERBOARD_END -->"
 
 TYPES = ["int", "float", "str", "by"]
 
-# 23 realistic (input_size, mem_budget) cells x 4 types = 92 frontier cells in one unified table.
+# 36 realistic (input_size, mem_budget) cells x 4 types = 144 frontier cells in one unified table.
 FRONTIER_PAIRS = [
     ("1k", "1k"),
     ("10k", "1k"), ("10k", "10k"),
     ("100k", "1k"), ("100k", "10k"), ("100k", "100k"),
     ("1m", "1k"), ("1m", "10k"), ("1m", "100k"), ("1m", "1m"),
-    ("10m", "1k"), ("10m", "1m"), ("10m", "10m"),
-    ("100m", "1m"), ("100m", "10m"), ("100m", "100m"),
-    ("1g", "10m"), ("1g", "100m"), ("1g", "1g"),
-    ("10g", "1g"), ("10g", "10g"),
-    ("100g", "1g"), ("100g", "10g"),
+    ("10m", "1k"), ("10m", "10k"), ("10m", "100k"), ("10m", "1m"), ("10m", "10m"),
+    ("100m", "1k"), ("100m", "1m"), ("100m", "10m"), ("100m", "100m"),
+    ("1g", "1k"), ("1g", "1m"), ("1g", "10m"), ("1g", "100m"), ("1g", "1g"),
+    ("10g", "1k"), ("10g", "1m"), ("10g", "10m"), ("10g", "100m"), ("10g", "1g"), ("10g", "10g"),
+    ("100g", "1k"), ("100g", "1m"), ("100g", "10m"), ("100g", "100m"), ("100g", "1g"), ("100g", "10g"),
 ]
 
 _SHA_LOGIN_CACHE: dict[str, str] = {}
+_AUTHOR_LOGIN_CACHE: dict[tuple[str, str], str] = {}
 _SHA_PR_CACHE: dict[str, str] = {}
 
 
 def resolve_github_login(sha: str, email: str, fallback_name: str) -> str:
     if sha in _SHA_LOGIN_CACHE:
         return _SHA_LOGIN_CACHE[sha]
+    author_key = (email.strip().lower(), fallback_name.strip().lower())
+    if author_key in _AUTHOR_LOGIN_CACHE:
+        login = _AUTHOR_LOGIN_CACHE[author_key]
+        _SHA_LOGIN_CACHE[sha] = login
+        return login
+    m = re.match(r"^(?:\d+\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com$", email.strip())
+    if m:
+        login = m.group(1)
+        _AUTHOR_LOGIN_CACHE[author_key] = login
+        _SHA_LOGIN_CACHE[sha] = login
+        return login
+    if "pierre" in fallback_name.lower() or "doulcet" in fallback_name.lower():
+        _AUTHOR_LOGIN_CACHE[author_key] = "hexapode"
+        _SHA_LOGIN_CACHE[sha] = "hexapode"
+        return "hexapode"
     try:
         login = subprocess.check_output(
             ["gh", "api", f"repos/{REPO}/commits/{sha}", "--jq", ".author.login"],
@@ -42,17 +58,12 @@ def resolve_github_login(sha: str, email: str, fallback_name: str) -> str:
             stderr=subprocess.DEVNULL,
         ).strip()
         if login and login != "null":
+            _AUTHOR_LOGIN_CACHE[author_key] = login
             _SHA_LOGIN_CACHE[sha] = login
             return login
     except Exception:
         pass
-    m = re.match(r"^(?:\d+\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com$", email.strip())
-    if m:
-        _SHA_LOGIN_CACHE[sha] = m.group(1)
-        return m.group(1)
-    if "pierre" in fallback_name.lower() or "doulcet" in fallback_name.lower():
-        _SHA_LOGIN_CACHE[sha] = "hexapode"
-        return "hexapode"
+    _AUTHOR_LOGIN_CACHE[author_key] = fallback_name
     _SHA_LOGIN_CACHE[sha] = fallback_name
     return fallback_name
 
@@ -60,7 +71,7 @@ def resolve_github_login(sha: str, email: str, fallback_name: str) -> str:
 def resolve_pr_md(full_sha: str, short_sha: str, subject: str) -> str:
     if full_sha in _SHA_PR_CACHE:
         return _SHA_PR_CACHE[full_sha]
-    m = re.search(r"\(#(\d+)\)\s*$", subject)
+    m = re.search(r"\(#(\d+)\)", subject)
     pr_num = m.group(1) if m else ""
     if not pr_num:
         try:

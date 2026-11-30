@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn print_usage() {
-    eprintln!("fastSort benchcoding harness — isolated 112-triplet (type, input_size, mem_budget) matrix");
+    eprintln!("fastSort benchcoding harness — isolated 144-triplet (type, input_size, mem_budget) matrix");
     eprintln!();
     eprintln!("Usage:");
     eprintln!("  harness lint");
@@ -32,8 +32,11 @@ fn main() -> ExitCode {
 
     match args[1].as_str() {
         "lint" => match lint::run_lint(&root) {
-            Ok(()) => {
-                println!("LINT OK: all 112 isolated algo files pass anti-cheat, portability, and isolation checks.");
+            Ok(n) => {
+                println!(
+                    "LINT OK: all {} isolated algo files pass anti-cheat, portability, and isolation checks.",
+                    n
+                );
                 ExitCode::SUCCESS
             }
             Err(errs) => {

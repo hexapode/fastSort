@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 /// 3. STRICT ISOLATION: Every file in `fast_sort/src/algos/*.rs` (except `mod.rs`)
 ///    must be 100% self-contained (forbids `crate::`, `super::`, and `mod `),
 ///    guaranteeing that modifying one function cannot affect any other function.
-pub fn run_lint(repo_root: &Path) -> Result<(), Vec<String>> {
+pub fn run_lint(repo_root: &Path) -> Result<usize, Vec<String>> {
     let mut errors = Vec::new();
+    let mut algo_count = 0usize;
 
     // 1. Check fast_sort/Cargo.toml has no external dependencies.
     let cargo_toml = repo_root.join("fast_sort/Cargo.toml");
@@ -91,6 +92,9 @@ pub fn run_lint(repo_root: &Path) -> Result<(), Vec<String>> {
             .and_then(|n| n.to_str())
             == Some("algos")
             && file.file_name().and_then(|n| n.to_str()) != Some("mod.rs");
+        if is_algo_file {
+            algo_count += 1;
+        }
 
         let stripped = strip_line_comments(&content);
         for (line_idx, line) in stripped.lines().enumerate() {
@@ -122,7 +126,7 @@ pub fn run_lint(repo_root: &Path) -> Result<(), Vec<String>> {
     }
 
     if errors.is_empty() {
-        Ok(())
+        Ok(algo_count)
     } else {
         Err(errors)
     }

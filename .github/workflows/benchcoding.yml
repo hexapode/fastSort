@@ -58,7 +58,7 @@ jobs:
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          if ! echo "$PR_TITLE" | grep -qE '^perf\([a-z0-9_, -]+\)\[[A-Za-z0-9_.,% -]+\]: .+'; then
+          if ! echo "$PR_TITLE" | grep -qE '^perf\([a-z0-9_, -]+\)\[[A-Za-z0-9_.,%+ -]+\]: .+'; then
             echo "BLOCKED: PR title must match: perf(<target>)[<metric>]: <description>"
             echo "  Examples: perf(float_1m_1m)[28081338884]: adaptive LSD radix sort"
             echo "            perf(int_1g_1g)[native]: full-scratch radix sort"
@@ -85,7 +85,7 @@ jobs:
               exit 1
             fi
             t="$(basename "$f" .rs)"
-            if echo "$t" | grep -qE '_(10m|100m|1g|10g)_'; then
+            if echo "$t" | grep -qE '_(10m|100m|1g|10g|100g)_'; then
               HAS_SCALE=1
               SCALE_TARGETS="${SCALE_TARGETS} ${t}"
             else
@@ -100,10 +100,26 @@ jobs:
           if [ "$HAS_SCALE" -eq 1 ] && [ "$HAS_CALLGRIND" -eq 0 ]; then
             echo "EVAL_TIER=scale" >> "$GITHUB_ENV"
             echo "SCALE_TARGETS=${SCALE_TARGETS# }" >> "$GITHUB_ENV"
-          else
+            echo "EVAL_TARGETS=${SCALE_TARGETS# }" >> "$GITHUB_ENV"
+          elif [ "$HAS_CALLGRIND" -eq 1 ] && [ "$HAS_SCALE" -eq 0 ]; then
             echo "EVAL_TIER=callgrind" >> "$GITHUB_ENV"
             echo "CALLGRIND_TARGETS=${CALLGRIND_TARGETS# }" >> "$GITHUB_ENV"
+            echo "EVAL_TARGETS=${CALLGRIND_TARGETS# }" >> "$GITHUB_ENV"
+          else
+            echo "BLOCKED: PR mixes callgrind (1k-1m) and scale (10m-100g) targets. Split into separate PRs."
+            exit 1
           fi
+
+      - name: Cache Cargo build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'harness/src/**', 'fast_sort/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
 
       - name: Build harness (release)
         run: cargo build --release --bin harness
@@ -132,7 +148,7 @@ jobs:
             echo "=== Verifying & benchmarking scale target: $T ==="
             ./target/release/harness verify --seed "$EVAL_SEED" --filter "$T"
             ./target/release/harness bench --seed "$EVAL_SEED" \
-              --include-100m --include-1g --include-10g \
+              --include-100m --include-1g --include-10g --include-100g \
               --filter "$T" --out "sc_${T}.json"
             python3 - "$T" "sc_${T}.json" scorecard.scale.candidate.json <<'PY'
           import json, sys
@@ -241,6 +257,53 @@ jobs:
             exit 1
           fi
 
+          # Re-check Pareto gate against the LATEST origin/main baseline so a slower concurrent
+          # PR for the same target can never overwrite a faster PR that landed while we ran.
+          git fetch origin main
+          git show "origin/main:${BASE_FILE}" > latest_base.json
+          python3 - latest_base.json "$CAND_FILE" "${EVAL_TARGETS:-}" <<'PY'
+          import json, sys
+          latest = json.load(open(sys.argv[1]))
+          cand = json.load(open(sys.argv[2]))
+          targets = set(sys.argv[3].split())
+          # Start from latest origin/main entries, overriding ONLY the target(s) evaluated by this PR.
+          merged = dict(latest["entries"])
+          for t in targets:
+              if t in cand["entries"]:
+                  merged[t] = cand["entries"][t]
+          cand["entries"] = merged
+          lines = ["{", f'  "mode": "{cand["mode"]}",', f'  "seed": {cand["seed"]},', '  "entries": {']
+          keys = sorted(cand["entries"].keys())
+          for idx, k in enumerate(keys):
+              e = cand["entries"][k]
+              parts = [f'"score": {e["score"]:.6f}', f'"hash": "{e["hash"]}"']
+              if "wall_secs" in e:
+                  parts.append(f'"wall_secs": {e["wall_secs"]:.2f}')
+              if "cand_ms" in e:
+                  parts.append(f'"cand_ms": {e["cand_ms"]:.3f}')
+              if "std_ms" in e:
+                  parts.append(f'"std_ms": {e["std_ms"]:.3f}')
+              comma = "," if idx + 1 < len(keys) else ""
+              lines.append(f'    "{k}": {{ {", ".join(parts)} }}{comma}')
+          lines.extend(["  }", "}", ""])
+          open("cand_rebased.json", "w").write("\n".join(lines))
+          PY
+
+          set +e
+          RECHECK_OUT="$(./target/release/harness compare latest_base.json cand_rebased.json --min-gain "$MIN_GAIN" --max-regress "$MAX_REGRESS" 2>&1)"
+          RECHECK_RC=$?
+          set -e
+          if [ "$RECHECK_RC" -ne 0 ]; then
+            echo "ABORTED: A faster PR for this target merged to main while this PR was evaluating."
+            {
+              echo "## Auto-Merge Skipped (Superseded by Newer Frontier on \`main\`)"
+              echo ""
+              echo "$RECHECK_OUT"
+            } > recheck_comment.md
+            gh pr comment "$PR_NUM" --body-file recheck_comment.md || true
+            exit "$RECHECK_RC"
+          fi
+
           # GitHub computes `mergeable` lazily whenever main advances; poll briefly while UNKNOWN.
           MERGEABLE="UNKNOWN"
           for wait_try in 1 2 3 4 5 6; do
@@ -255,35 +318,47 @@ jobs:
             exit 1
           fi
 
-          # Auto-merge pinned to the exact evaluated commit SHA (with retry for parallel merge races).
+          # Auto-merge pinned to the exact evaluated commit SHA (with jittered retries for parallel merge races).
+          # Include [skip ci] in the commit body so main does not re-run a redundant full Callgrind eval
+          # right after this job already verified the commit and updates the scorecard below.
           MERGED=0
-          for attempt in 1 2 3 4 5; do
-            if gh pr merge "$PR_NUM" --squash --delete-branch \
-              --match-head-commit "$EVAL_HEAD_SHA" \
-              --subject "${{ github.event.pull_request.title }} (#${PR_NUM})"; then
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            PR_STATE="$(gh pr view "$PR_NUM" --json state --jq .state)"
+            if [ "$PR_STATE" = "MERGED" ]; then
               MERGED=1
               break
             fi
-            sleep $((attempt * 3))
+            if gh pr merge "$PR_NUM" --squash --delete-branch \
+              --match-head-commit "$EVAL_HEAD_SHA" \
+              --subject "${{ github.event.pull_request.title }} (#${PR_NUM})" \
+              --body "[skip ci]"; then
+              MERGED=1
+              break
+            fi
+            sleep $(( attempt * 3 + (RANDOM % 4) ))
           done
           if [ "$MERGED" -ne 1 ]; then
-            echo "ERROR: failed to merge PR #${PR_NUM} after 5 attempts."
+            echo "ERROR: failed to merge PR #${PR_NUM} after 10 attempts."
             exit 1
           fi
 
-          # Sync scorecard & README leaderboard immediately on main (retry-safe for parallel merges).
+          # Sync ONLY the evaluated target(s) into scorecard & README leaderboard on main (retry-safe for parallel merges).
           git config user.name "fastSort-bot"
           git config user.email "fastsort-bot@users.noreply.github.com"
-          for attempt in 1 2 3 4 5; do
+          PUSHED=0
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
             git fetch origin main
             git checkout -B main origin/main
-            # Merge ONLY the evaluated target(s) from CAND_FILE into latest origin/main BASE_FILE
-            python3 - "$BASE_FILE" "$CAND_FILE" <<'PY'
+            python3 - "$BASE_FILE" "$CAND_FILE" "${EVAL_TARGETS:-}" <<'PY'
           import json, sys
-          base_p, cand_p = sys.argv[1], sys.argv[2]
+          base_p, cand_p, targets_s = sys.argv[1], sys.argv[2], sys.argv[3]
           base = json.load(open(base_p))
           cand = json.load(open(cand_p))
-          for k, v in cand["entries"].items():
+          targets = set(targets_s.split()) if targets_s.strip() else set(cand["entries"].keys())
+          for k in targets:
+              v = cand["entries"].get(k)
+              if v is None:
+                  continue
               if k not in base["entries"] or v["score"] < base["entries"][k]["score"]:
                   base["entries"][k] = v
           lines = ["{", f'  "mode": "{base["mode"]}",', f'  "seed": {base["seed"]},', '  "entries": {']
@@ -305,11 +380,17 @@ jobs:
             python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
             git add "$BASE_FILE" README.md
             if git diff --cached --quiet; then
+              PUSHED=1
               break
             fi
             git commit -m "chore(leaderboard): update frontier after PR #${PR_NUM} [skip ci]"
             if git push origin main; then
+              PUSHED=1
               break
             fi
-            sleep $((attempt * 2))
+            sleep $(( attempt * 2 + (RANDOM % 4) ))
           done
+          if [ "$PUSHED" -ne 1 ]; then
+            echo "ERROR: PR #${PR_NUM} merged, but failed to push scorecard update after 10 attempts."
+            exit 1
+          fi

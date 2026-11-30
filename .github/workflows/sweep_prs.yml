@@ -1,0 +1,96 @@
+name: Sweep Stuck Accepted PRs
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Rescue any PR that passed Benchcoding Gate (ACCEPTED) but hit a transient GitHub merge race.
+    - cron: "17 */6 * * *"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: fastsort-sweep-prs
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Rescue accepted PRs that failed only at auto-merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, re, subprocess, sys, time
+
+          raw = subprocess.check_output(
+              [
+                  "gh", "pr", "list", "--state", "open", "--limit", "50",
+                  "--json", "number,title,isDraft,mergeable,headRefOid,files,commits,comments",
+              ],
+              text=True,
+          )
+          prs = json.loads(raw)
+          merged_any = False
+
+          for pr in prs:
+              num = pr["number"]
+              title = pr["title"]
+              if pr.get("isDraft"):
+                  continue
+              if not re.match(r"^perf\([a-z0-9_, -]+\)\[[A-Za-z0-9_.,%+ -]+\]: .+", title):
+                  continue
+              if pr.get("mergeable") == "CONFLICTING":
+                  continue
+              files = [f["path"] for f in pr.get("files", [])]
+              if not files or not all(re.match(r"^fast_sort/src/algos/[a-z0-9_]+\.rs$", f) for f in files):
+                  continue
+
+              commits = pr.get("commits", [])
+              if not commits:
+                  continue
+              last_commit_at = commits[-1].get("committedDate", "")
+
+              # Find the latest Benchcoding Gate comment from github-actions.
+              gate_comments = [
+                  c for c in pr.get("comments", [])
+                  if c.get("author", {}).get("login") == "github-actions"
+                  and ("Benchcoding Gate" in c.get("body", "") or "Auto-Merge Skipped" in c.get("body", ""))
+              ]
+              if not gate_comments:
+                  continue
+              latest = gate_comments[-1]
+              body = latest.get("body", "")
+              if latest.get("createdAt", "") < last_commit_at:
+                  print(f"PR #{num}: newer commit after last gate comment, skipping.")
+                  continue
+              lines = [l.strip() for l in body.splitlines() if l.strip()]
+              if not lines or not lines[-1].startswith("ACCEPTED:"):
+                  print(f"PR #{num}: latest gate verdict is not ACCEPTED, skipping.")
+                  continue
+
+              sha = pr["headRefOid"]
+              print(f"PR #{num}: ACCEPTED and safe to merge (head={sha[:8]}). Merging...")
+              rc = subprocess.call([
+                  "gh", "pr", "merge", str(num), "--squash", "--delete-branch",
+                  "--match-head-commit", sha,
+                  "--subject", f"{title} (#{num})",
+              ])
+              if rc == 0:
+                  merged_any = True
+                  time.sleep(2)
+              else:
+                  print(f"PR #{num}: merge attempt failed with rc={rc}", file=sys.stderr)
+
+          if not merged_any:
+              print("No stuck accepted PRs to rescue.")
+          PY
