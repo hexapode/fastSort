@@ -49,6 +49,41 @@ where
             }
         }
         if runs > 1 && n <= u32::MAX as usize && scratch.len() / 8 >= n {
+            // Several runs benefit from a small buffer made from existing
+            // input values. Its multiset is restored after each merge; sort
+            // that prefix and merge it through scratch only at the end.
+            if runs >= 4 && ends[1] > 512 {
+                let buffer_len = 512;
+                ends[0] = buffer_len;
+                for end in &mut ends[..=runs] {
+                    *end -= buffer_len;
+                }
+                let (buffer, rest) = data.split_at_mut(buffer_len);
+                while runs > 1 {
+                    let mut out = 0;
+                    let mut r = 0;
+                    let mut lo = 0;
+                    while r + 1 < runs {
+                        let mid = ends[r + 1];
+                        let hi = ends[r + 2];
+                        merge_buffered(&mut rest[lo..hi], mid - lo, buffer, compare);
+                        out += 1;
+                        ends[out] = hi;
+                        lo = hi;
+                        r += 2;
+                    }
+                    if r < runs {
+                        out += 1;
+                        ends[out] = rest.len();
+                    }
+                    runs = out;
+                }
+                pdqsort_by(buffer, compare);
+                ends[0] = 0;
+                ends[1] = buffer_len;
+                ends[2] = n;
+                runs = 2;
+            }
             merge_indices(data, scratch, &mut ends, runs, compare);
             return;
         }
@@ -182,18 +217,24 @@ where
 }
 
 #[inline(always)]
-fn sort3<T, F>(v: &mut [T], a: usize, b: usize, c: usize, compare: &mut F)
-where
-    F: FnMut(&T, &T) -> Ordering,
-{
-    if is_less(&v[b], &v[a], compare) {
-        v.swap(a, b);
-    }
-    if is_less(&v[c], &v[b], compare) {
-        v.swap(b, c);
-        if is_less(&v[b], &v[a], compare) {
-            v.swap(a, b);
+fn median_index<T, F: FnMut(&T, &T) -> Ordering>(
+    v: &[T],
+    a: usize,
+    b: usize,
+    c: usize,
+    compare: &mut F,
+) -> usize {
+    let ab = compare(&v[a], &v[b]) == Ordering::Less;
+    let ac = compare(&v[a], &v[c]) == Ordering::Less;
+    let bc = compare(&v[b], &v[c]) == Ordering::Less;
+    if ab == ac {
+        if ab == bc {
+            b
+        } else {
+            c
         }
+    } else {
+        a
     }
 }
 
@@ -205,17 +246,16 @@ where
     let len = v.len();
     let mid = len / 2;
     let last = len - 1;
-    if len > 128 {
-        let s = len / 8;
-        sort3(v, 0, s, s * 2, compare);
-        sort3(v, mid - s, mid, mid + s, compare);
-        sort3(v, last - s * 2, last - s, last, compare);
-        sort3(v, s, mid, last - s, compare);
-        v.swap(0, mid);
+    let pivot = if len > 128 {
+        let step = len / 8;
+        let a = median_index(v, 0, step, step * 2, compare);
+        let b = median_index(v, mid - step, mid, mid + step, compare);
+        let c = median_index(v, last - step * 2, last - step, last, compare);
+        median_index(v, a, b, c, compare)
     } else {
-        sort3(v, 0, mid, last, compare);
-        v.swap(0, mid);
-    }
+        median_index(v, 0, mid, last, compare)
+    };
+    v.swap(0, pivot);
 }
 
 #[inline(always)]
@@ -257,6 +297,8 @@ where
         r -= 1;
     }
     let already = l == r;
+    // Each block contributes at most 64 offsets. Masked indexing exposes the
+    // fixed bound to the optimizer; live counters never exceed that bound.
     let mut left = [0u8; 64];
     let mut right = [0u8; 64];
     let (mut nl, mut nr, mut il, mut ir) = (0, 0, 0, 0);
@@ -719,4 +761,123 @@ fn merge_pass<T, F: FnMut(&T, &T) -> Ordering, const INITIAL: bool>(
         ends[out_runs] = n;
     }
     out_runs
+}
+
+#[inline(always)]
+fn merge_buffered<T, F: FnMut(&T, &T) -> Ordering>(
+    data: &mut [T],
+    mid: usize,
+    buffer: &mut [T],
+    compare: &mut F,
+) {
+    // Every subdivision halves the larger run, so a child loses at least
+    // roughly a quarter of its elements. Depth-first traversal keeps one
+    // pending sibling per level; 192 frames cover the resulting depth bound
+    // for valid slices on supported pointer widths up to 64 bits.
+    let mut stack = [(0usize, 0usize, 0usize); 192];
+    stack[0] = (0, mid, data.len());
+    let mut count = 1;
+    while count > 0 {
+        count -= 1;
+        let (lo, mid, hi) = stack[count];
+        if lo == mid || mid == hi || compare(&data[mid - 1], &data[mid]) != Ordering::Greater {
+            continue;
+        }
+        if mid - lo <= buffer.len() {
+            // Swapping the left run into the buffer creates a gap of reserved
+            // values in [out, b). Each emitted buffered value closes one gap
+            // slot and returns one reserved value to the buffer.
+            let count = mid - lo;
+            for i in 0..count {
+                core::mem::swap(&mut data[lo + i], &mut buffer[i]);
+            }
+            let mut a = 0;
+            let mut b = mid;
+            let mut out = lo;
+            while a < count && b < hi {
+                if compare(&buffer[a], &data[b]) != Ordering::Greater {
+                    core::mem::swap(&mut data[out], &mut buffer[a]);
+                    a += 1;
+                } else {
+                    data.swap(out, b);
+                    b += 1;
+                }
+                out += 1;
+            }
+            while a < count {
+                core::mem::swap(&mut data[out], &mut buffer[a]);
+                a += 1;
+                out += 1;
+            }
+            continue;
+        }
+        if hi - mid <= buffer.len() {
+            // Mirror the same invariant while merging backwards.
+            let count = hi - mid;
+            for i in 0..count {
+                core::mem::swap(&mut data[mid + i], &mut buffer[i]);
+            }
+            let mut a = mid;
+            let mut b = count;
+            let mut out = hi;
+            while a > lo && b > 0 {
+                out -= 1;
+                if compare(&data[a - 1], &buffer[b - 1]) == Ordering::Greater {
+                    a -= 1;
+                    data.swap(out, a);
+                } else {
+                    b -= 1;
+                    core::mem::swap(&mut data[out], &mut buffer[b]);
+                }
+            }
+            while b > 0 {
+                out -= 1;
+                b -= 1;
+                core::mem::swap(&mut data[out], &mut buffer[b]);
+            }
+            continue;
+        }
+        if hi - lo == 2 {
+            data.swap(lo, mid);
+            continue;
+        }
+        let (left_cut, right_cut);
+        if mid - lo > hi - mid {
+            left_cut = lo + (mid - lo) / 2;
+            let mut a = mid;
+            let mut b = hi;
+            while a < b {
+                let m = a + (b - a) / 2;
+                if compare(&data[m], &data[left_cut]) == Ordering::Less {
+                    a = m + 1;
+                } else {
+                    b = m;
+                }
+            }
+            right_cut = a;
+        } else {
+            right_cut = mid + (hi - mid) / 2;
+            let mut a = lo;
+            let mut b = mid;
+            while a < b {
+                let m = a + (b - a) / 2;
+                if compare(&data[right_cut], &data[m]) == Ordering::Less {
+                    b = m;
+                } else {
+                    a = m + 1;
+                }
+            }
+            left_cut = a;
+        }
+        data[left_cut..right_cut].rotate_left(mid - left_cut);
+        let new_mid = left_cut + right_cut - mid;
+        if left_cut > lo && new_mid > left_cut {
+            stack[count] = (lo, left_cut, new_mid);
+            count += 1;
+        }
+        if right_cut > new_mid && hi > right_cut {
+            stack[count] = (new_mid, right_cut, hi);
+            count += 1;
+        }
+    }
 }
