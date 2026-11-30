@@ -11,11 +11,11 @@ permissions:
   contents: write
   pull-requests: write
 
-# Serialize evaluations/merges so concurrent PRs targeting the same frontier cell
-# are always compared against the latest accepted winner (strictly keeping the best).
+# Per-PR concurrency: different isolated PRs run 100% in parallel (up to 20 free runners!),
+# while new pushes to the SAME PR cancel its stale run.
 concurrency:
-  group: fastsort-frontier-gate
-  cancel-in-progress: false
+  group: fastsort-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   eval:
@@ -221,15 +221,45 @@ jobs:
             --match-head-commit "$EVAL_HEAD_SHA" \
             --subject "${{ github.event.pull_request.title }} (#${PR_NUM})"
 
-          # Sync scorecard & README leaderboard immediately on main.
-          git fetch origin main
-          git checkout -B main origin/main
-          cp "$CAND_FILE" "$BASE_FILE"
-          python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
+          # Sync scorecard & README leaderboard immediately on main (retry-safe for parallel merges).
           git config user.name "fastSort-bot"
           git config user.email "fastsort-bot@users.noreply.github.com"
-          git add "$BASE_FILE" README.md
-          if ! git diff --cached --quiet; then
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git checkout -B main origin/main
+            # Merge ONLY the evaluated target(s) from CAND_FILE into latest origin/main BASE_FILE
+            python3 - "$BASE_FILE" "$CAND_FILE" <<'PY'
+          import json, sys
+          base_p, cand_p = sys.argv[1], sys.argv[2]
+          base = json.load(open(base_p))
+          cand = json.load(open(cand_p))
+          for k, v in cand["entries"].items():
+              if k not in base["entries"] or v["score"] < base["entries"][k]["score"]:
+                  base["entries"][k] = v
+          lines = ["{", f'  "mode": "{base["mode"]}",', f'  "seed": {base["seed"]},', '  "entries": {']
+          keys = sorted(base["entries"].keys())
+          for idx, k in enumerate(keys):
+              e = base["entries"][k]
+              parts = [f'"score": {e["score"]:.6f}', f'"hash": "{e["hash"]}"']
+              if "wall_secs" in e:
+                  parts.append(f'"wall_secs": {e["wall_secs"]:.2f}')
+              if "cand_ms" in e:
+                  parts.append(f'"cand_ms": {e["cand_ms"]:.3f}')
+              if "std_ms" in e:
+                  parts.append(f'"std_ms": {e["std_ms"]:.3f}')
+              comma = "," if idx + 1 < len(keys) else ""
+              lines.append(f'    "{k}": {{ {", ".join(parts)} }}{comma}')
+          lines.extend(["  }", "}", ""])
+          open(base_p, "w").write("\n".join(lines))
+          PY
+            python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
+            git add "$BASE_FILE" README.md
+            if git diff --cached --quiet; then
+              break
+            fi
             git commit -m "chore(leaderboard): update frontier after PR #${PR_NUM} [skip ci]"
-            git push origin main
-          fi
+            if git push origin main; then
+              break
+            fi
+            sleep $((attempt * 2))
+          done
