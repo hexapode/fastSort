@@ -216,7 +216,7 @@ pub fn buffered_sort_str_100m_1m(data: &mut [&str], scratch: &mut [u8], initial_
     while sp != 0 {
         sp -= 1;
         let (lo, hi, mut depth) = stack[sp];
-        if hi - lo <= 24 {
+        if hi - lo <= 8 {
             for i in lo + 1..hi {
                 let value = buffered_get_index(indices, i);
                 let mut j = i;
