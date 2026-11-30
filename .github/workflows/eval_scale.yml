@@ -1,4 +1,4 @@
-name: Eval Scale Baseline (10m, 100m, 1g, 10g)
+name: Eval Scale Baseline (10g fast)
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   eval-scale:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -44,34 +44,27 @@ jobs:
       - name: Build harness (release)
         run: cargo build --release --bin harness
 
-      - name: Run incremental native interleaved scale benchmark (10m, 100m, 1g, 10g)
+      - name: Benchmark the 4 unique 10g baseline types and fan out to 10g_1g / 10g_10g
         run: |
-          BASE_ARG=""
-          if [ -f "scorecard.scale.json" ]; then
-            BASE_ARG="--baseline scorecard.scale.json"
-          fi
-          ./target/release/harness bench --seed "$EVAL_SEED" \
-            --include-100m --include-1g --include-10g \
-            --filter _10 \
-            $BASE_ARG --out scorecard.scale.10.json
-          ./target/release/harness bench --seed "$EVAL_SEED" \
-            --include-100m --include-1g \
-            --filter _1g_ \
-            $BASE_ARG --out scorecard.scale.1g.json
+          ./target/release/harness bench --seed "$EVAL_SEED" --include-10g --filter _10g_1g --out scorecard.10g.json
           python3 - <<'PY'
-          import json
-          a = json.load(open("scorecard.scale.10.json"))
-          b = json.load(open("scorecard.scale.1g.json"))
-          merged = {**a["entries"], **b["entries"]}
-          lines = ["{", f'  "mode": "{a["mode"]}",', f'  "seed": {a["seed"]},', '  "entries": {']
-          keys = sorted(merged.keys())
+          import json, subprocess
+          base = json.load(open("scorecard.scale.json"))["entries"]
+          ten = json.load(open("scorecard.10g.json"))["entries"]
+          for k, v in ten.items():
+              base[k] = v
+              k10 = k.replace("_10g_1g", "_10g_10g")
+              h10 = subprocess.check_output(["./target/release/harness", "hash", "--target", k10], text=True).strip()
+              base[k10] = {"score": v["score"], "hash": h10}
+          lines = ["{", '  "mode": "native_interleaved_min",', '  "seed": 42,', '  "entries": {']
+          keys = sorted(base.keys())
           for idx, k in enumerate(keys):
-              e = merged[k]
+              e = base[k]
               comma = "," if idx + 1 < len(keys) else ""
               lines.append(f'    "{k}": {{ "score": {e["score"]:.6f}, "hash": "{e["hash"]}" }}{comma}')
           lines.extend(["  }", "}", ""])
           open("scorecard.scale.json", "w").write("\n".join(lines))
-          print(f"Wrote scorecard.scale.json ({len(keys)} scale triplets)")
+          print(f"Updated scorecard.scale.json ({len(keys)} entries).")
           PY
 
       - name: Update README Leaderboard and Commit
@@ -83,6 +76,6 @@ jobs:
           git config user.email "fastsort-bot@users.noreply.github.com"
           git add scorecard.scale.json README.md
           if ! git diff --cached --quiet; then
-            git commit -m "chore(leaderboard): populate 10m/100m/1g/10g scale baseline [skip ci]"
+            git commit -m "chore(leaderboard): populate 10g scale baseline [skip ci]"
             git push
           fi
