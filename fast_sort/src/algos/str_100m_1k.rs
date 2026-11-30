@@ -1,5 +1,5 @@
-//! In-place MSD string radix sort with common-prefix skipping.
-//! Fixed stack bookkeeping is independent of input length; no heap or input-proportional stack storage is used.
+//! MSD string radix sort with carried references and scratch-backed bucket indices.
+//! Fixed control stacks and caller scratch keep heap allocation at zero.
 
 #[inline(never)]
 pub fn sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8]) {
@@ -15,6 +15,8 @@ pub fn sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8]) {
     }
     // Pending buckets use a fixed stack. Overflow falls back to heapsort rather
     // than dropping work or recursing with data-dependent stack consumption.
+    // Fixed workspace independent of input length, within the 256 KiB stack cap.
+    let mut local_scratch = [0u8; 96 * 1024];
     let mut stack = [(0usize, 0usize, 0usize); 512];
     let mut used = 1;
     stack[0] = (0, data.len(), 0);
@@ -22,9 +24,12 @@ pub fn sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8]) {
         used -= 1;
         let (lo, hi, mut depth) = stack[used];
         let slice = &mut data[lo..hi];
-        // Reuse the caller budget for subtrees whose two byte index arrays fit.
-        if slice.len() > 32 && slice.len() <= 256 && slice.len() <= scratch.len() / 2 {
-            buffered_sort(slice, scratch, depth);
+        if slice.len() > 32 && slice.len() <= local_scratch.len() / 6 {
+            buffered_sort_str_100m_1k(slice, &mut local_scratch, depth);
+            continue;
+        }
+        if slice.len() > 32 && slice.len() <= 65536 && scratch.len() / 6 >= slice.len() {
+            buffered_sort_str_100m_1k(slice, scratch, depth);
             continue;
         }
         if slice.len() <= 32 {
@@ -71,27 +76,17 @@ pub fn sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8]) {
             ends[bucket] = sum;
         }
         for bucket in minimum..=maximum {
-            // Four independent cycles overlap the pointer reads in large buckets.
+            // Eight independent cycles overlap the pointer reads in large buckets.
             // Reserve their source slots first; every returning value belongs to
             // this bucket, while all other writes advance a destination cursor.
             if slice.len() >= 4096 {
-                while ends[bucket] - next[bucket] >= 4 {
+                while ends[bucket] - next[bucket] >= 8 {
                     let base = next[bucket];
-                    let mut values = [
-                        slice[base],
-                        slice[base + 1],
-                        slice[base + 2],
-                        slice[base + 3],
-                    ];
-                    let mut destinations = [
-                        digit(values[0], depth),
-                        digit(values[1], depth),
-                        digit(values[2], depth),
-                        digit(values[3], depth),
-                    ];
-                    next[bucket] += 4;
+                    let mut values: [&str; 8] = core::array::from_fn(|lane| slice[base + lane]);
+                    let mut destinations = values.map(|value| digit(value, depth));
+                    next[bucket] += 8;
                     while destinations.iter().any(|&d| d != bucket) {
-                        for lane in 0..4 {
+                        for lane in 0..8 {
                             let dest = destinations[lane];
                             if dest != bucket {
                                 values[lane] =
@@ -101,7 +96,7 @@ pub fn sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8]) {
                             }
                         }
                     }
-                    slice[base..base + 4].copy_from_slice(&values);
+                    slice[base..base + 8].copy_from_slice(&values);
                 }
             }
             while next[bucket] < ends[bucket] {
@@ -189,28 +184,30 @@ fn sift(data: &mut [&str], mut root: usize, end: usize) {
     }
 }
 
+
 use core::cmp::Ordering;
 
 #[inline(never)]
-fn buffered_sort(data: &mut [&str], scratch: &mut [u8], known_depth: usize) {
+pub fn buffered_sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8], initial_depth: usize) {
     let n = data.len();
     if n < 2 {
         return;
     }
-    if n > 256 || scratch.len() / 2 < n {
+    if n > 65536 || scratch.len() / 6 < n {
         buffered_introsort(data);
         return;
     }
-    // Two byte index buffers require two scratch bytes per reference.
+    // Two compact index buffers and cached digits require six scratch bytes per reference.
     // Keeping the references untouched until the final permutation makes a
     // whole-input fallback safe even after some index buckets are sorted.
-    let (indices, remaining) = scratch.split_at_mut(n);
-    let temporary = &mut remaining[..n];
+    let (indices, remaining) = scratch.split_at_mut(n * 2);
+    let (temporary, remaining) = remaining.split_at_mut(n * 2);
+    let digits = &mut remaining[..n * 2];
     for i in 0..n {
         buffered_set_index(indices, i, i);
     }
-    let mut stack = [(0usize, 0usize, 0usize); 128];
-    stack[0] = (0, n, known_depth);
+    let mut stack = [(0usize, 0usize, 0usize); 64];
+    stack[0] = (0, n, initial_depth);
     let mut sp = 1;
     while sp != 0 {
         sp -= 1;
@@ -255,6 +252,7 @@ fn buffered_sort(data: &mut [&str], scratch: &mut [u8], known_depth: usize) {
         let mut max_bucket = 0;
         for i in lo..hi {
             let bucket = buffered_digit(data[buffered_get_index(indices, i)], depth);
+            buffered_set_index(digits, i, bucket);
             counts[bucket] += 1;
             min_bucket = min_bucket.min(bucket);
             max_bucket = max_bucket.max(bucket);
@@ -270,11 +268,11 @@ fn buffered_sort(data: &mut [&str], scratch: &mut [u8], known_depth: usize) {
         }
         for i in lo..hi {
             let value = buffered_get_index(indices, i);
-            let bucket = buffered_digit(data[value], depth);
+            let bucket = buffered_get_index(digits, i);
             buffered_set_index(temporary, ends[bucket], value);
             ends[bucket] += 1;
         }
-        indices[lo..hi].copy_from_slice(&temporary[lo..hi]);
+        indices[lo * 2..hi * 2].copy_from_slice(&temporary[lo * 2..hi * 2]);
         for bucket in min_bucket.max(1)..=max_bucket {
             if counts[bucket] > 1 {
                 if sp == stack.len() {
@@ -317,12 +315,12 @@ fn buffered_digit(value: &str, depth: usize) -> usize {
 
 #[inline(always)]
 fn buffered_get_index(indices: &[u8], i: usize) -> usize {
-    indices[i] as usize
+    u16::from_ne_bytes(indices[i * 2..i * 2 + 2].try_into().unwrap()) as usize
 }
 
 #[inline(always)]
 fn buffered_set_index(indices: &mut [u8], i: usize, value: usize) {
-    indices[i] = value as u8;
+    indices[i * 2..i * 2 + 2].copy_from_slice(&(value as u16).to_ne_bytes());
 }
 
 #[inline(always)]
