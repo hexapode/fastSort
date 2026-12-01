@@ -35,7 +35,7 @@ jobs:
           raw = subprocess.check_output(
               [
                   "gh", "pr", "list", "--state", "open", "--limit", "50",
-                  "--json", "number,title,isDraft,mergeable,headRefOid,files,commits,comments",
+                  "--json", "number,title,isDraft,mergeable,headRefOid",
               ],
               text=True,
           )
@@ -51,18 +51,23 @@ jobs:
                   continue
               if pr.get("mergeable") == "CONFLICTING":
                   continue
-              files = [f["path"] for f in pr.get("files", [])]
+
+              details = json.loads(subprocess.check_output(
+                  ["gh", "pr", "view", str(num), "--json", "files,commits,comments"],
+                  text=True,
+              ))
+              files = [f["path"] for f in details.get("files", [])]
               if not files or not all(re.match(r"^fast_sort/src/algos/[a-z0-9_]+\.rs$", f) for f in files):
                   continue
 
-              commits = pr.get("commits", [])
+              commits = details.get("commits", [])
               if not commits:
                   continue
               last_commit_at = commits[-1].get("committedDate", "")
 
               # Find the latest Benchcoding Gate comment from github-actions.
               gate_comments = [
-                  c for c in pr.get("comments", [])
+                  c for c in details.get("comments", [])
                   if c.get("author", {}).get("login") == "github-actions"
                   and ("Benchcoding Gate" in c.get("body", "") or "Auto-Merge Skipped" in c.get("body", ""))
               ]
