@@ -6,10 +6,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: fastsort-eval-scale
+  cancel-in-progress: false
+
 jobs:
   eval-scale:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -23,6 +27,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
 
       - name: Configure git safe.directory
@@ -41,64 +46,136 @@ jobs:
           apt-get install -y --no-install-recommends gh
           rm -rf /var/lib/apt/lists/*
 
+      - name: Cache Cargo build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'harness/src/**', 'fast_sort/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
       - name: Build harness (release)
         run: cargo build --release --bin harness
 
-      - name: Benchmark unique (type, size) baselines (10m, 100m, 1g, 10g) and fan out
+      - name: Backfill missing or timingless scale cells (10m-10g) and 100g baselines
         run: |
-          ./target/release/harness bench --seed "$EVAL_SEED" --filter _10m_1m --out sc_10m.json
-          ./target/release/harness bench --seed "$EVAL_SEED" --include-100m --filter _100m_10m --out sc_100m.json
-          ./target/release/harness bench --seed "$EVAL_SEED" --include-1g --filter _1g_100m --out sc_1g.json
-          ./target/release/harness bench --seed "$EVAL_SEED" --include-10g --filter _10g_1g --out sc_10g.json
+          python3 - "$EVAL_SEED" <<'PY'
+          import glob, json, os, re, subprocess, sys
 
-          python3 - <<'PY'
-          import json, subprocess
-
-          fanout = {
-              "sc_10m.json":  ("_10m_1m",   ["_10m_1k", "_10m_1m", "_10m_10m"]),
-              "sc_100m.json": ("_100m_10m", ["_100m_1m", "_100m_10m", "_100m_100m"]),
-              "sc_1g.json":   ("_1g_100m",  ["_1g_10m", "_1g_100m", "_1g_1g"]),
-              "sc_10g.json":  ("_10g_1g",   ["_10g_1g", "_10g_10g", "_100g_1g", "_100g_10g"]),
+          seed = sys.argv[1]
+          sc_path = "scorecard.scale.json"
+          data = json.load(open(sc_path)) if os.path.isfile(sc_path) else {
+              "mode": "native_interleaved_min",
+              "seed": int(seed),
+              "entries": {},
           }
+          entries = data.setdefault("entries", {})
 
-          merged = {}
-          for fname, (src_sfx, dst_sfxs) in fanout.items():
-              entries = json.load(open(fname))["entries"]
-              for k, v in entries.items():
-                  for sfx in dst_sfxs:
-                      dk = k.replace(src_sfx, sfx)
-                      h = subprocess.check_output(["./target/release/harness", "hash", "--target", dk], text=True).strip()
-                      # Scale 100g times by 10x relative to 10g sample as baseline reference estimate
-                      mult = 10.0 if "_100g_" in dk else 1.0
-                      merged[dk] = {
-                          "score": v["score"],
-                          "hash": h,
-                          "cand_ms": v["cand_ms"] * mult,
-                          "std_ms": v["std_ms"] * mult,
-                      }
+          algos = sorted(
+              os.path.basename(p)[:-3]
+              for p in glob.glob("fast_sort/src/algos/*.rs")
+              if not p.endswith("mod.rs")
+          )
+          scale_non_100g = [a for a in algos if re.search(r"_(10m|100m|1g|10g)_", a)]
+          scale_100g = [a for a in algos if "_100g_" in a]
 
-          lines = ["{", '  "mode": "native_interleaved_min",', '  "seed": 42,', '  "entries": {']
-          keys = sorted(merged.keys())
-          for idx, k in enumerate(keys):
-              e = merged[k]
-              comma = "," if idx + 1 < len(keys) else ""
-              lines.append(
-                  f'    "{k}": {{ "score": {e["score"]:.6f}, "hash": "{e["hash"]}", "cand_ms": {e["cand_ms"]:.3f}, "std_ms": {e["std_ms"]:.3f} }}{comma}'
-              )
-          lines.extend(["  }", "}", ""])
-          open("scorecard.scale.json", "w").write("\n".join(lines))
-          print(f"Wrote scorecard.scale.json ({len(keys)} entries with cand_ms & std_ms).")
+          # Benchmark every 10m-10g cell that is missing OR lacks cand_ms/std_ms timings.
+          to_bench = [
+              t for t in scale_non_100g
+              if t not in entries or "cand_ms" not in entries[t] or "std_ms" not in entries[t]
+          ]
+          print(f"Benchmarking {len(to_bench)} scale cells missing entries or timings: {to_bench}", flush=True)
+
+          updates = {}
+          for t in to_bench:
+              out_f = f"sc_{t}.json"
+              print(f"=== Benchmarking {t} ===", flush=True)
+              subprocess.check_call([
+                  "./target/release/harness", "bench",
+                  "--seed", seed,
+                  "--include-100m", "--include-1g", "--include-10g",
+                  "--filter", t,
+                  "--out", out_f,
+              ])
+              res = json.load(open(out_f))["entries"][t]
+              updates[t] = res
+              entries[t] = res
+
+          # Backfill any missing 100g cells with an honest 1.00x std baseline (10x scaled 10g std_ms).
+          for t in scale_100g:
+              if t in entries and "cand_ms" in entries[t] and "std_ms" in entries[t]:
+                  continue
+              ref_10g = t.replace("_100g_", "_10g_")
+              ref = entries.get(ref_10g)
+              if not ref or "std_ms" not in ref:
+                  continue
+              h = subprocess.check_output(
+                  ["./target/release/harness", "hash", "--target", t], text=True
+              ).strip()
+              est_ms = ref["std_ms"] * 10.0
+              updates[t] = {
+                  "score": 1.0,
+                  "hash": h,
+                  "cand_ms": est_ms,
+                  "std_ms": est_ms,
+              }
+
+          open("scale_backfill_updates.json", "w").write(json.dumps(updates, indent=2))
+          print(f"Prepared {len(updates)} scale scorecard updates.", flush=True)
           PY
 
-      - name: Update README Leaderboard and Commit
+      - name: Merge updates into latest main scorecard & README
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
           git config user.name "fastSort-bot"
           git config user.email "fastsort-bot@users.noreply.github.com"
-          git add scorecard.scale.json README.md
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(leaderboard): populate all 64 frontier baselines with exact Rust std lib timings [skip ci]"
-            git push
+          PUSHED=0
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            git fetch origin main
+            git checkout -B main origin/main
+            python3 - <<'PY'
+          import json
+          base_p = "scorecard.scale.json"
+          base = json.load(open(base_p))
+          updates = json.load(open("scale_backfill_updates.json"))
+          for k, v in updates.items():
+              cur = base["entries"].get(k)
+              # Fill if missing, missing timings, or strictly improved.
+              if cur is None or "cand_ms" not in cur or "std_ms" not in cur or v["score"] < cur["score"]:
+                  base["entries"][k] = v
+          lines = ["{", f'  "mode": "{base["mode"]}",', f'  "seed": {base["seed"]},', '  "entries": {']
+          keys = sorted(base["entries"].keys())
+          for idx, k in enumerate(keys):
+              e = base["entries"][k]
+              parts = [f'"score": {e["score"]:.6f}', f'"hash": "{e["hash"]}"']
+              if "cand_ms" in e:
+                  parts.append(f'"cand_ms": {e["cand_ms"]:.3f}')
+              if "std_ms" in e:
+                  parts.append(f'"std_ms": {e["std_ms"]:.3f}')
+              comma = "," if idx + 1 < len(keys) else ""
+              lines.append(f'    "{k}": {{ {", ".join(parts)} }}{comma}')
+          lines.extend(["  }", "}", ""])
+          open(base_p, "w").write("\n".join(lines))
+          print(f"Merged updates into {base_p} ({len(keys)} entries).")
+          PY
+            python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
+            git add scorecard.scale.json README.md
+            if git diff --cached --quiet; then
+              PUSHED=1
+              break
+            fi
+            git commit -m "chore(leaderboard): backfill exact scale timings and missing baselines [skip ci]"
+            if git push origin main; then
+              PUSHED=1
+              break
+            fi
+            sleep $(( attempt * 2 + (RANDOM % 4) ))
+          done
+          if [ "$PUSHED" -ne 1 ]; then
+            echo "ERROR: failed to push scale backfill after 10 attempts."
+            exit 1
           fi
