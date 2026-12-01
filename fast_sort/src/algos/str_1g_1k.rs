@@ -91,17 +91,17 @@ pub fn sort_str_1g_1k(data: &mut [&str], scratch: &mut [u8]) {
             ends[bucket] = sum;
         }
         for bucket in minimum..=maximum {
-            // Eight independent cycles overlap the pointer reads in large buckets.
+            // Sixteen independent cycles overlap the pointer reads in large buckets.
             // Reserve their source slots first; every returning value belongs to
             // this bucket, while all other writes advance a destination cursor.
             if slice.len() >= 4096 {
-                while ends[bucket] - next[bucket] >= 8 {
+                while ends[bucket] - next[bucket] >= 16 {
                     let base = next[bucket];
-                    let mut values: [&str; 8] = core::array::from_fn(|lane| slice[base + lane]);
+                    let mut values: [&str; 16] = core::array::from_fn(|lane| slice[base + lane]);
                     let mut destinations = values.map(|value| digit(value, depth));
-                    next[bucket] += 8;
+                    next[bucket] += 16;
                     while destinations.iter().any(|&d| d != bucket) {
-                        for lane in 0..8 {
+                        for lane in 0..16 {
                             let dest = destinations[lane];
                             if dest != bucket {
                                 values[lane] =
@@ -111,7 +111,7 @@ pub fn sort_str_1g_1k(data: &mut [&str], scratch: &mut [u8]) {
                             }
                         }
                     }
-                    slice[base..base + 8].copy_from_slice(&values);
+                    slice[base..base + 16].copy_from_slice(&values);
                 }
             }
             while next[bucket] < ends[bucket] {
