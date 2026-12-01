@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Updates the unified 64-cell Frontier & Contributor Leaderboard in README.md (no collapse)."""
 import json
+import math
 import os
 import re
 import subprocess
@@ -10,6 +11,8 @@ from pathlib import Path
 
 README = Path("README.md")
 REPO = os.environ.get("GITHUB_REPOSITORY", "hexapode/fastSort")
+HEADLINE_START = "<!-- HEADLINE_METRIC_START -->"
+HEADLINE_END = "<!-- HEADLINE_METRIC_END -->"
 START_MARKER = "<!-- LEADERBOARD_START -->"
 END_MARKER = "<!-- LEADERBOARD_END -->"
 
@@ -125,6 +128,9 @@ def main():
 
     authors = Counter()
     rows = []
+    all_ratios: list[float] = []
+    scored_count = 0
+    beat_std_count = 0
 
     for dtype in TYPES:
         for in_s, mem_s in FRONTIER_PAIRS:
@@ -134,6 +140,7 @@ def main():
             std = std_entries.get(target)
             sc = scale_entries.get(target)
 
+            ratio: float | None = None
             if cg:
                 cycles = cg["score"]
                 cycles_md = f"`{cycles:,.0f} cyc`"
@@ -160,12 +167,34 @@ def main():
                 std_md = "—"
                 vs_std_md = "—"
 
+            if ratio is not None and ratio > 0:
+                scored_count += 1
+                if ratio > 1.0:
+                    beat_std_count += 1
+                all_ratios.append(ratio)
+            else:
+                # Assume 1.00x (baseline Rust std) for cells with no measurement yet.
+                all_ratios.append(1.0)
+
             login, pr_md, date_str = git_meta(algo_path)
             authors[login] += 1
 
             rows.append(
                 f"| [`{target}`]({algo_path}) | {cycles_md} | {std_md} | {vs_std_md} | {fmt_handle(login)} | {pr_md} | {date_str} |"
             )
+
+    total_cells = len(all_ratios)
+    unscored_count = total_cells - scored_count
+    overall_geomean = (
+        math.exp(sum(math.log(r) for r in all_ratios) / total_cells) if total_cells else 1.0
+    )
+
+    headline_block = "\n".join([
+        HEADLINE_START,
+        f"### ⚡ Overall Speedup vs Default Rust: **{overall_geomean:.2f}x**",
+        f"> Geometric mean across all **{total_cells}** `(type, input_size, mem_budget)` frontier cells (**{scored_count}** scored, **{unscored_count}** unscored counted as `1.00x`; **{beat_std_count}/{scored_count}** scored cells beat Rust `slice::sort_unstable`).",
+        HEADLINE_END,
+    ])
 
     lines = [
         START_MARKER,
@@ -191,11 +220,17 @@ def main():
 
     block = "\n".join(lines)
     content = README.read_text()
+    if HEADLINE_START in content and HEADLINE_END in content:
+        h_before = content.split(HEADLINE_START)[0]
+        h_after = content.split(HEADLINE_END)[1]
+        content = h_before + headline_block + h_after
     if START_MARKER in content and END_MARKER in content:
         before = content.split(START_MARKER)[0]
         after = content.split(END_MARKER)[1]
         README.write_text(before + block + after)
-        print(f"Updated unified leaderboard in {README} ({len(rows)} frontier cells).")
+        print(
+            f"Updated unified leaderboard in {README} ({len(rows)} frontier cells, overall {overall_geomean:.2f}x vs std)."
+        )
     else:
         print("Markers not found in README.md", file=sys.stderr)
         sys.exit(1)
