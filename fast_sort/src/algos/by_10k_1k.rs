@@ -577,21 +577,20 @@ where
         }
         _ => {}
     }
-    // At most sixteen source positions, each represented by four bits.
-    let mut permutation = 0u64;
+    let mut indices = [0usize; 16];
     let base = v.as_ptr() as usize;
     let size = core::mem::size_of::<T>();
     for i in 0..n {
-        let index = (refs[i] as *const T as usize - base) / size;
-        permutation |= (index as u64) << (i * 4);
+        indices[i] = (refs[i] as *const T as usize - base) / size;
     }
     for i in 0..n {
         let mut j = i;
         loop {
-            let shift = j * 4;
-            let next = ((permutation >> shift) & 15) as usize;
-            permutation ^= ((next ^ j) as u64) << shift;
-            if next == i { break; }
+            let next = indices[j];
+            indices[j] = j;
+            if next == i {
+                break;
+            }
             v.swap(j, next);
             j = next;
         }
@@ -672,8 +671,8 @@ fn median_index<T, F: FnMut(&T, &T) -> Ordering>(
 ) -> usize {
     let ab = compare(&v[a], &v[b]) == Ordering::Less;
     let ac = compare(&v[a], &v[c]) == Ordering::Less;
-    let bc = compare(&v[b], &v[c]) == Ordering::Less;
     if ab == ac {
+        let bc = compare(&v[b], &v[c]) == Ordering::Less;
         if ab == bc {
             b
         } else {
