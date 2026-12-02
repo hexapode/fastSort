@@ -1,9 +1,9 @@
 //! Stable MSD radix partitioning with a bounded buffer of string references.
 #[inline(never)]
 pub fn sort_str_100k_100k(data: &mut [&str], scratch: &mut [u8]) {
-    if data.len() > 4096 { fallback_sort(data, scratch); return; }
+    if data.len() > 2048 { fallback_sort(data, scratch); return; }
     if data.len() < 2 { return; }
-    let mut buffer = [""; 4096];
+    let mut buffer = [""; 2048];
     let mut pending = [(0usize, 0usize, 0usize); 512];
     pending[0] = (0, data.len(), 0);
     let mut used = 1;
@@ -25,18 +25,25 @@ pub fn sort_str_100k_100k(data: &mut [&str], scratch: &mut [u8]) {
         }
         depth = common;
         let mut counts = [0usize; 257];
-        for value in slice.iter() { counts[digit(value, depth)] += 1; }
+        let mut minimum = 256;
+        let mut maximum = 0;
+        for value in slice.iter() {
+            let b = digit(value, depth);
+            counts[b] += 1;
+            minimum = minimum.min(b);
+            maximum = maximum.max(b);
+        }
         if counts[0] == slice.len() { continue; }
         let mut ends = [0usize; 257];
         let mut sum = 0;
-        for b in 0..257 { ends[b] = sum; sum += counts[b]; }
+        for b in minimum..=maximum { ends[b] = sum; sum += counts[b]; }
         for &value in slice.iter() {
             let b = digit(value, depth);
             buffer[ends[b]] = value;
             ends[b] += 1;
         }
         slice.copy_from_slice(&buffer[..slice.len()]);
-        for b in 1..257 {
+        for b in minimum.max(1)..=maximum {
             if counts[b] > 1 {
                 if used == pending.len() { fallback_sort(data, scratch); return; }
                 pending[used] = (lo + ends[b] - counts[b], lo + ends[b], depth + 1);
