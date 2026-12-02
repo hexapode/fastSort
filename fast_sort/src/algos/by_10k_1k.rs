@@ -1,7 +1,7 @@
 //! Isolated specialist sort for `(by, input=10k, mem_budget=1k)`.
 //! Compact scratch-index run merging with adaptive comparison partitions.
 //! All values stay inside the input slice; stack storage holds only bounded
-//! run boundaries, partition masks, traversal frames, and bounded reference buffers.
+//! run boundaries, partition masks, traversal frames, and a fixed 16-reference leaf.
 
 use core::cmp::Ordering;
 
@@ -114,21 +114,7 @@ where
             return;
         }
     }
-    if n <= 512 && core::mem::size_of::<T>() > 8 {
-        let mut refs = [&data[0]; 512];
-        for i in 0..n { refs[i] = &data[i]; }
-        pdqsort_by(&mut refs[..n], &mut |a: &&T, b: &&T| compare(*a, *b));
-        let mut indices = [0u16; 512];
-        let base = data.as_ptr() as usize;
-        for i in 0..n { indices[i] = ((refs[i] as *const T as usize - base) / core::mem::size_of::<T>()) as u16; }
-        for i in 0..n {
-            let mut current = i; let mut next = indices[current] as usize;
-            while next != i { data.swap(current, next); indices[current] = current as u16; current = next; next = indices[current] as usize; }
-            indices[current] = current as u16;
-        }
-    } else {
-        pdqsort_by(data, compare);
-    }
+    pdqsort_by(data, compare);
 }
 
 #[inline(always)]
@@ -591,20 +577,21 @@ where
         }
         _ => {}
     }
-    let mut indices = [0usize; 16];
+    // At most sixteen source positions, each represented by four bits.
+    let mut permutation = 0u64;
     let base = v.as_ptr() as usize;
     let size = core::mem::size_of::<T>();
     for i in 0..n {
-        indices[i] = (refs[i] as *const T as usize - base) / size;
+        let index = (refs[i] as *const T as usize - base) / size;
+        permutation |= (index as u64) << (i * 4);
     }
     for i in 0..n {
         let mut j = i;
         loop {
-            let next = indices[j];
-            indices[j] = j;
-            if next == i {
-                break;
-            }
+            let shift = j * 4;
+            let next = ((permutation >> shift) & 15) as usize;
+            permutation ^= ((next ^ j) as u64) << shift;
+            if next == i { break; }
             v.swap(j, next);
             j = next;
         }
