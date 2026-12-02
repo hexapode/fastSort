@@ -837,6 +837,7 @@ where
     for k in 0..16 {
         let i = k * (len - 1) / 17;
         disorder += (compare(&v[i], &v[i + 1]) == Ordering::Greater) as usize;
+        if disorder > 4 { break; }
     }
     let structured = disorder <= 4;
     let limit = (usize::BITS - len.leading_zeros()) as usize;
