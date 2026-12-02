@@ -23,7 +23,11 @@ pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8]) {
     // Unsigned subtraction represents even the full signed span without overflow.
     let range = (max as u64).wrapping_sub(min as u64);
     if range < 16384 && data.len() <= u32::MAX as usize {
-        if range < 2048 {
+        if data.len() <= u16::MAX as usize {
+            if range < 64 { count_compact::<64>(data, min, range as usize + 1); }
+            else if range < 2048 { count_compact::<2048>(data, min, range as usize + 1); }
+            else { count_compact::<16384>(data, min, range as usize + 1); }
+        } else if range < 2048 {
             count_range::<2048>(data, min, range as usize + 1);
         } else {
             count_range::<16384>(data, min, range as usize + 1);
@@ -186,5 +190,20 @@ fn buffered_radix(data: &mut [i64]) {
             if count <= 32 { insertion(&mut slice[end-count..end]); }
             else { pending[used] = (lo+end-count,lo+end); used += 1; }
         }
+    }
+}
+
+#[inline(always)]
+fn count_compact<const N: usize>(data: &mut [i64], min: i64, range: usize) {
+    // Size the histogram to the observed range; the caller guards counter overflow.
+    let mut counts = [0u16; N];
+    for &x in data.iter() {
+        counts[(x as u64).wrapping_sub(min as u64) as usize] += 1;
+    }
+    let mut out = 0;
+    for (key, &count) in counts[..range].iter().enumerate() {
+        let end = out + count as usize;
+        data[out..end].fill(min.wrapping_add(key as i64));
+        out = end;
     }
 }
