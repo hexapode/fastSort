@@ -1,8 +1,60 @@
-//! MSD string radix sort with bounded stable buckets and common-prefix skipping.
-//! Stable partition indices use caller scratch; bounded control state uses the stack.
-
+//! Stable MSD radix partitioning with a bounded buffer of string references.
 #[inline(never)]
 pub fn sort_str_100k_10k(data: &mut [&str], scratch: &mut [u8]) {
+    if data.len() > 2048 { fallback_sort(data, scratch); return; }
+    if data.len() < 2 { return; }
+    let mut buffer = [""; 2048];
+    let mut pending = [(0usize, 0usize, 0usize); 512];
+    pending[0] = (0, data.len(), 0);
+    let mut used = 1;
+    while used != 0 {
+        used -= 1;
+        let (lo, hi, mut depth) = pending[used];
+        let slice = &mut data[lo..hi];
+        if slice.len() <= 24 { insertion(slice, depth); continue; }
+        let first = slice[0].as_bytes();
+        let mut common = first.len();
+        for value in &slice[1..] {
+            let bytes = value.as_bytes();
+            common = common.min(bytes.len());
+            let mut at = depth;
+            while at + 8 <= common && first[at..at+8] == bytes[at..at+8] { at += 8; }
+            while at < common && first[at] == bytes[at] { at += 1; }
+            common = at;
+            if common == depth { break; }
+        }
+        depth = common;
+        let mut counts = [0usize; 257];
+        let mut minimum = 256;
+        let mut maximum = 0;
+        for value in slice.iter() {
+            let b = digit(value, depth);
+            counts[b] += 1;
+            minimum = minimum.min(b);
+            maximum = maximum.max(b);
+        }
+        if counts[0] == slice.len() { continue; }
+        let mut ends = [0usize; 257];
+        let mut sum = 0;
+        for b in minimum..=maximum { ends[b] = sum; sum += counts[b]; }
+        for &value in slice.iter() {
+            let b = digit(value, depth);
+            buffer[ends[b]] = value;
+            ends[b] += 1;
+        }
+        slice.copy_from_slice(&buffer[..slice.len()]);
+        for b in minimum.max(1)..=maximum {
+            if counts[b] > 1 {
+                if used == pending.len() { fallback_sort(data, scratch); return; }
+                pending[used] = (lo + ends[b] - counts[b], lo + ends[b], depth + 1);
+                used += 1;
+            }
+        }
+    }
+}
+
+#[inline(never)]
+fn fallback_sort(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() < 2 {
         return;
     }
