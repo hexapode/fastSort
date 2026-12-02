@@ -1,7 +1,7 @@
 //! Isolated specialist sort for `(by, input=10k, mem_budget=1k)`.
 //! Compact scratch-index run merging with adaptive comparison partitions.
 //! All values stay inside the input slice; stack storage holds only bounded
-//! run boundaries, partition masks, traversal frames, and a fixed 16-reference leaf.
+//! run boundaries, partition masks, traversal frames, and bounded reference buffers.
 
 use core::cmp::Ordering;
 
@@ -1250,6 +1250,10 @@ fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
     compare: &mut F,
 ) {
     let n = data.len();
+    if n <= 512 {
+        merge_reference_runs(data, ends, runs, compare);
+        return;
+    }
     if runs == 2 || scratch.len() / 3 < n {
         merge_compact_pairs(data, scratch, ends, runs, compare);
         return;
@@ -1330,5 +1334,60 @@ fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
             next = read16(indices, current);
         }
         write16(indices, current, current);
+    }
+}
+
+// Merge references before moving records; bounded independently of input size.
+fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &mut [usize; 17], mut runs: usize, compare: &mut F) {
+    let n = data.len();
+    let base = data.as_ptr() as usize;
+    let mut refs = [&data[0]; 512];
+    let mut spare = [&data[0]; 256];
+    for i in 0..n { refs[i] = &data[i]; }
+    while runs > 1 {
+        let (mut out, mut r, mut lo) = (0, 0, 0);
+        while r + 1 < runs {
+            let mid = ends[r + 1];
+            let hi = ends[r + 2];
+            if mid - lo <= hi - mid {
+                let len = mid - lo;
+                spare[..len].copy_from_slice(&refs[lo..mid]);
+                let (mut a, mut b, mut dest) = (0, mid, lo);
+                while a < len && b < hi {
+                    if compare(spare[a], refs[b]) != Ordering::Greater {
+                        refs[dest] = spare[a]; a += 1;
+                    } else { refs[dest] = refs[b]; b += 1; }
+                    dest += 1;
+                }
+                refs[dest..dest + len - a].copy_from_slice(&spare[a..len]);
+            } else {
+                let len = hi - mid;
+                spare[..len].copy_from_slice(&refs[mid..hi]);
+                let (mut a, mut b, mut dest) = (mid, len, hi);
+                while a > lo && b > 0 {
+                    dest -= 1;
+                    if compare(refs[a-1], spare[b-1]) == Ordering::Greater {
+                        a -= 1; refs[dest] = refs[a];
+                    } else { b -= 1; refs[dest] = spare[b]; }
+                }
+                refs[lo..lo+b].copy_from_slice(&spare[..b]);
+            }
+            out += 1; ends[out] = hi; lo = hi; r += 2;
+        }
+        if r < runs { out += 1; ends[out] = n; }
+        runs = out;
+    }
+    let mut indices = [0u16; 512];
+    for i in 0..n { indices[i] = ((refs[i] as *const T as usize - base) / core::mem::size_of::<T>()) as u16; }
+    for i in 0..n {
+        let mut current = i;
+        let mut next = indices[current] as usize;
+        while next != i {
+            data.swap(current, next);
+            indices[current] = current as u16;
+            current = next;
+            next = indices[current] as usize;
+        }
+        indices[current] = current as u16;
     }
 }
