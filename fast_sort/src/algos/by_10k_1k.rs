@@ -1,7 +1,7 @@
 //! Isolated specialist sort for `(by, input=10k, mem_budget=1k)`.
 //! Compact scratch-index run merging with adaptive comparison partitions.
 //! All values stay inside the input slice; stack storage holds only bounded
-//! run boundaries, partition masks, traversal frames, and a fixed 16-reference leaf.
+//! run boundaries, partition masks, and traversal frames; leaves exchange values directly.
 
 use core::cmp::Ordering;
 
@@ -133,470 +133,71 @@ where
     if v.len() < 2 {
         return;
     }
-    let mut refs = [&v[0]; 16];
     let n = v.len();
-    for i in 0..n {
-        refs[i] = &v[i];
-    }
-    if n > 1 {
-        let x = refs[0];
-        let y = refs[1];
-        let less = compare(y, x) == Ordering::Less;
-        refs[0] = if less { y } else { x };
-        refs[1] = if less { x } else { y };
-    }
-    if n > 3 {
-        let x = refs[2];
-        let y = refs[3];
-        let less = compare(y, x) == Ordering::Less;
-        refs[2] = if less { y } else { x };
-        refs[3] = if less { x } else { y };
-    }
-    if n > 2 {
-        let x = refs[0];
-        let y = refs[2];
-        let less = compare(y, x) == Ordering::Less;
-        refs[0] = if less { y } else { x };
-        refs[2] = if less { x } else { y };
-    }
-    if n > 3 {
-        let x = refs[1];
-        let y = refs[3];
-        let less = compare(y, x) == Ordering::Less;
-        refs[1] = if less { y } else { x };
-        refs[3] = if less { x } else { y };
-    }
-    if n > 2 {
-        let x = refs[1];
-        let y = refs[2];
-        let less = compare(y, x) == Ordering::Less;
-        refs[1] = if less { y } else { x };
-        refs[2] = if less { x } else { y };
-    }
-    if n > 5 {
-        let x = refs[4];
-        let y = refs[5];
-        let less = compare(y, x) == Ordering::Less;
-        refs[4] = if less { y } else { x };
-        refs[5] = if less { x } else { y };
-    }
-    if n > 7 {
-        let x = refs[6];
-        let y = refs[7];
-        let less = compare(y, x) == Ordering::Less;
-        refs[6] = if less { y } else { x };
-        refs[7] = if less { x } else { y };
-    }
-    if n > 6 {
-        let x = refs[4];
-        let y = refs[6];
-        let less = compare(y, x) == Ordering::Less;
-        refs[4] = if less { y } else { x };
-        refs[6] = if less { x } else { y };
-    }
-    if n > 7 {
-        let x = refs[5];
-        let y = refs[7];
-        let less = compare(y, x) == Ordering::Less;
-        refs[5] = if less { y } else { x };
-        refs[7] = if less { x } else { y };
-    }
-    if n > 6 {
-        let x = refs[5];
-        let y = refs[6];
-        let less = compare(y, x) == Ordering::Less;
-        refs[5] = if less { y } else { x };
-        refs[6] = if less { x } else { y };
-    }
-    if n > 4 {
-        let x = refs[0];
-        let y = refs[4];
-        let less = compare(y, x) == Ordering::Less;
-        refs[0] = if less { y } else { x };
-        refs[4] = if less { x } else { y };
-    }
-    if n > 6 {
-        let x = refs[2];
-        let y = refs[6];
-        let less = compare(y, x) == Ordering::Less;
-        refs[2] = if less { y } else { x };
-        refs[6] = if less { x } else { y };
-    }
-    if n > 4 {
-        let x = refs[2];
-        let y = refs[4];
-        let less = compare(y, x) == Ordering::Less;
-        refs[2] = if less { y } else { x };
-        refs[4] = if less { x } else { y };
-    }
-    if n > 5 {
-        let x = refs[1];
-        let y = refs[5];
-        let less = compare(y, x) == Ordering::Less;
-        refs[1] = if less { y } else { x };
-        refs[5] = if less { x } else { y };
-    }
-    if n > 7 {
-        let x = refs[3];
-        let y = refs[7];
-        let less = compare(y, x) == Ordering::Less;
-        refs[3] = if less { y } else { x };
-        refs[7] = if less { x } else { y };
-    }
-    if n > 5 {
-        let x = refs[3];
-        let y = refs[5];
-        let less = compare(y, x) == Ordering::Less;
-        refs[3] = if less { y } else { x };
-        refs[5] = if less { x } else { y };
-    }
-    if n > 2 {
-        let x = refs[1];
-        let y = refs[2];
-        let less = compare(y, x) == Ordering::Less;
-        refs[1] = if less { y } else { x };
-        refs[2] = if less { x } else { y };
-    }
-    if n > 4 {
-        let x = refs[3];
-        let y = refs[4];
-        let less = compare(y, x) == Ordering::Less;
-        refs[3] = if less { y } else { x };
-        refs[4] = if less { x } else { y };
-    }
-    if n > 6 {
-        let x = refs[5];
-        let y = refs[6];
-        let less = compare(y, x) == Ordering::Less;
-        refs[5] = if less { y } else { x };
-        refs[6] = if less { x } else { y };
-    }
-    if n > 9 {
-        let x = refs[8];
-        let y = refs[9];
-        let less = compare(y, x) == Ordering::Less;
-        refs[8] = if less { y } else { x };
-        refs[9] = if less { x } else { y };
-    }
-    if n > 11 {
-        let x = refs[10];
-        let y = refs[11];
-        let less = compare(y, x) == Ordering::Less;
-        refs[10] = if less { y } else { x };
-        refs[11] = if less { x } else { y };
-    }
-    if n > 10 {
-        let x = refs[8];
-        let y = refs[10];
-        let less = compare(y, x) == Ordering::Less;
-        refs[8] = if less { y } else { x };
-        refs[10] = if less { x } else { y };
-    }
-    if n > 11 {
-        let x = refs[9];
-        let y = refs[11];
-        let less = compare(y, x) == Ordering::Less;
-        refs[9] = if less { y } else { x };
-        refs[11] = if less { x } else { y };
-    }
-    if n > 10 {
-        let x = refs[9];
-        let y = refs[10];
-        let less = compare(y, x) == Ordering::Less;
-        refs[9] = if less { y } else { x };
-        refs[10] = if less { x } else { y };
-    }
-    if n > 13 {
-        let x = refs[12];
-        let y = refs[13];
-        let less = compare(y, x) == Ordering::Less;
-        refs[12] = if less { y } else { x };
-        refs[13] = if less { x } else { y };
-    }
-    if n > 15 {
-        let x = refs[14];
-        let y = refs[15];
-        let less = compare(y, x) == Ordering::Less;
-        refs[14] = if less { y } else { x };
-        refs[15] = if less { x } else { y };
-    }
-    if n > 14 {
-        let x = refs[12];
-        let y = refs[14];
-        let less = compare(y, x) == Ordering::Less;
-        refs[12] = if less { y } else { x };
-        refs[14] = if less { x } else { y };
-    }
-    if n > 15 {
-        let x = refs[13];
-        let y = refs[15];
-        let less = compare(y, x) == Ordering::Less;
-        refs[13] = if less { y } else { x };
-        refs[15] = if less { x } else { y };
-    }
-    if n > 14 {
-        let x = refs[13];
-        let y = refs[14];
-        let less = compare(y, x) == Ordering::Less;
-        refs[13] = if less { y } else { x };
-        refs[14] = if less { x } else { y };
-    }
-    if n > 12 {
-        let x = refs[8];
-        let y = refs[12];
-        let less = compare(y, x) == Ordering::Less;
-        refs[8] = if less { y } else { x };
-        refs[12] = if less { x } else { y };
-    }
-    if n > 14 {
-        let x = refs[10];
-        let y = refs[14];
-        let less = compare(y, x) == Ordering::Less;
-        refs[10] = if less { y } else { x };
-        refs[14] = if less { x } else { y };
-    }
-    if n > 12 {
-        let x = refs[10];
-        let y = refs[12];
-        let less = compare(y, x) == Ordering::Less;
-        refs[10] = if less { y } else { x };
-        refs[12] = if less { x } else { y };
-    }
-    if n > 13 {
-        let x = refs[9];
-        let y = refs[13];
-        let less = compare(y, x) == Ordering::Less;
-        refs[9] = if less { y } else { x };
-        refs[13] = if less { x } else { y };
-    }
-    if n > 15 {
-        let x = refs[11];
-        let y = refs[15];
-        let less = compare(y, x) == Ordering::Less;
-        refs[11] = if less { y } else { x };
-        refs[15] = if less { x } else { y };
-    }
-    if n > 13 {
-        let x = refs[11];
-        let y = refs[13];
-        let less = compare(y, x) == Ordering::Less;
-        refs[11] = if less { y } else { x };
-        refs[13] = if less { x } else { y };
-    }
-    if n > 10 {
-        let x = refs[9];
-        let y = refs[10];
-        let less = compare(y, x) == Ordering::Less;
-        refs[9] = if less { y } else { x };
-        refs[10] = if less { x } else { y };
-    }
-    if n > 12 {
-        let x = refs[11];
-        let y = refs[12];
-        let less = compare(y, x) == Ordering::Less;
-        refs[11] = if less { y } else { x };
-        refs[12] = if less { x } else { y };
-    }
-    if n > 14 {
-        let x = refs[13];
-        let y = refs[14];
-        let less = compare(y, x) == Ordering::Less;
-        refs[13] = if less { y } else { x };
-        refs[14] = if less { x } else { y };
-    }
-    if n > 8 {
-        let x = refs[0];
-        let y = refs[8];
-        let less = compare(y, x) == Ordering::Less;
-        refs[0] = if less { y } else { x };
-        refs[8] = if less { x } else { y };
-    }
-    if n > 12 {
-        let x = refs[4];
-        let y = refs[12];
-        let less = compare(y, x) == Ordering::Less;
-        refs[4] = if less { y } else { x };
-        refs[12] = if less { x } else { y };
-    }
-    if n > 8 {
-        let x = refs[4];
-        let y = refs[8];
-        let less = compare(y, x) == Ordering::Less;
-        refs[4] = if less { y } else { x };
-        refs[8] = if less { x } else { y };
-    }
-    if n > 10 {
-        let x = refs[2];
-        let y = refs[10];
-        let less = compare(y, x) == Ordering::Less;
-        refs[2] = if less { y } else { x };
-        refs[10] = if less { x } else { y };
-    }
-    if n > 14 {
-        let x = refs[6];
-        let y = refs[14];
-        let less = compare(y, x) == Ordering::Less;
-        refs[6] = if less { y } else { x };
-        refs[14] = if less { x } else { y };
-    }
-    if n > 10 {
-        let x = refs[6];
-        let y = refs[10];
-        let less = compare(y, x) == Ordering::Less;
-        refs[6] = if less { y } else { x };
-        refs[10] = if less { x } else { y };
-    }
-    if n > 4 {
-        let x = refs[2];
-        let y = refs[4];
-        let less = compare(y, x) == Ordering::Less;
-        refs[2] = if less { y } else { x };
-        refs[4] = if less { x } else { y };
-    }
-    if n > 8 {
-        let x = refs[6];
-        let y = refs[8];
-        let less = compare(y, x) == Ordering::Less;
-        refs[6] = if less { y } else { x };
-        refs[8] = if less { x } else { y };
-    }
-    if n > 12 {
-        let x = refs[10];
-        let y = refs[12];
-        let less = compare(y, x) == Ordering::Less;
-        refs[10] = if less { y } else { x };
-        refs[12] = if less { x } else { y };
-    }
-    if n > 9 {
-        let x = refs[1];
-        let y = refs[9];
-        let less = compare(y, x) == Ordering::Less;
-        refs[1] = if less { y } else { x };
-        refs[9] = if less { x } else { y };
-    }
-    if n > 13 {
-        let x = refs[5];
-        let y = refs[13];
-        let less = compare(y, x) == Ordering::Less;
-        refs[5] = if less { y } else { x };
-        refs[13] = if less { x } else { y };
-    }
-    if n > 9 {
-        let x = refs[5];
-        let y = refs[9];
-        let less = compare(y, x) == Ordering::Less;
-        refs[5] = if less { y } else { x };
-        refs[9] = if less { x } else { y };
-    }
-    if n > 11 {
-        let x = refs[3];
-        let y = refs[11];
-        let less = compare(y, x) == Ordering::Less;
-        refs[3] = if less { y } else { x };
-        refs[11] = if less { x } else { y };
-    }
-    if n > 15 {
-        let x = refs[7];
-        let y = refs[15];
-        let less = compare(y, x) == Ordering::Less;
-        refs[7] = if less { y } else { x };
-        refs[15] = if less { x } else { y };
-    }
-    if n > 11 {
-        let x = refs[7];
-        let y = refs[11];
-        let less = compare(y, x) == Ordering::Less;
-        refs[7] = if less { y } else { x };
-        refs[11] = if less { x } else { y };
-    }
-    if n > 5 {
-        let x = refs[3];
-        let y = refs[5];
-        let less = compare(y, x) == Ordering::Less;
-        refs[3] = if less { y } else { x };
-        refs[5] = if less { x } else { y };
-    }
-    if n > 9 {
-        let x = refs[7];
-        let y = refs[9];
-        let less = compare(y, x) == Ordering::Less;
-        refs[7] = if less { y } else { x };
-        refs[9] = if less { x } else { y };
-    }
-    if n > 13 {
-        let x = refs[11];
-        let y = refs[13];
-        let less = compare(y, x) == Ordering::Less;
-        refs[11] = if less { y } else { x };
-        refs[13] = if less { x } else { y };
-    }
-    if n > 2 {
-        let x = refs[1];
-        let y = refs[2];
-        let less = compare(y, x) == Ordering::Less;
-        refs[1] = if less { y } else { x };
-        refs[2] = if less { x } else { y };
-    }
-    if n > 4 {
-        let x = refs[3];
-        let y = refs[4];
-        let less = compare(y, x) == Ordering::Less;
-        refs[3] = if less { y } else { x };
-        refs[4] = if less { x } else { y };
-    }
-    if n > 6 {
-        let x = refs[5];
-        let y = refs[6];
-        let less = compare(y, x) == Ordering::Less;
-        refs[5] = if less { y } else { x };
-        refs[6] = if less { x } else { y };
-    }
-    if n > 8 {
-        let x = refs[7];
-        let y = refs[8];
-        let less = compare(y, x) == Ordering::Less;
-        refs[7] = if less { y } else { x };
-        refs[8] = if less { x } else { y };
-    }
-    if n > 10 {
-        let x = refs[9];
-        let y = refs[10];
-        let less = compare(y, x) == Ordering::Less;
-        refs[9] = if less { y } else { x };
-        refs[10] = if less { x } else { y };
-    }
-    if n > 12 {
-        let x = refs[11];
-        let y = refs[12];
-        let less = compare(y, x) == Ordering::Less;
-        refs[11] = if less { y } else { x };
-        refs[12] = if less { x } else { y };
-    }
-    if n > 14 {
-        let x = refs[13];
-        let y = refs[14];
-        let less = compare(y, x) == Ordering::Less;
-        refs[13] = if less { y } else { x };
-        refs[14] = if less { x } else { y };
-    }
-    let mut indices = [0usize; 16];
-    let base = v.as_ptr() as usize;
-    let size = core::mem::size_of::<T>();
-    for i in 0..n {
-        indices[i] = (refs[i] as *const T as usize - base) / size;
-    }
-    for i in 0..n {
-        let mut j = i;
-        loop {
-            let next = indices[j];
-            indices[j] = j;
-            if next == i {
-                break;
-            }
-            v.swap(j, next);
-            j = next;
-        }
-    }
+    if n > 1 { let less = compare(&v[1], &v[0]) == Ordering::Less; v.swap(0, if less { 1 } else { 0 }); }
+    if n > 3 { let less = compare(&v[3], &v[2]) == Ordering::Less; v.swap(2, if less { 3 } else { 2 }); }
+    if n > 2 { let less = compare(&v[2], &v[0]) == Ordering::Less; v.swap(0, if less { 2 } else { 0 }); }
+    if n > 3 { let less = compare(&v[3], &v[1]) == Ordering::Less; v.swap(1, if less { 3 } else { 1 }); }
+    if n > 2 { let less = compare(&v[2], &v[1]) == Ordering::Less; v.swap(1, if less { 2 } else { 1 }); }
+    if n > 5 { let less = compare(&v[5], &v[4]) == Ordering::Less; v.swap(4, if less { 5 } else { 4 }); }
+    if n > 7 { let less = compare(&v[7], &v[6]) == Ordering::Less; v.swap(6, if less { 7 } else { 6 }); }
+    if n > 6 { let less = compare(&v[6], &v[4]) == Ordering::Less; v.swap(4, if less { 6 } else { 4 }); }
+    if n > 7 { let less = compare(&v[7], &v[5]) == Ordering::Less; v.swap(5, if less { 7 } else { 5 }); }
+    if n > 6 { let less = compare(&v[6], &v[5]) == Ordering::Less; v.swap(5, if less { 6 } else { 5 }); }
+    if n > 4 { let less = compare(&v[4], &v[0]) == Ordering::Less; v.swap(0, if less { 4 } else { 0 }); }
+    if n > 6 { let less = compare(&v[6], &v[2]) == Ordering::Less; v.swap(2, if less { 6 } else { 2 }); }
+    if n > 4 { let less = compare(&v[4], &v[2]) == Ordering::Less; v.swap(2, if less { 4 } else { 2 }); }
+    if n > 5 { let less = compare(&v[5], &v[1]) == Ordering::Less; v.swap(1, if less { 5 } else { 1 }); }
+    if n > 7 { let less = compare(&v[7], &v[3]) == Ordering::Less; v.swap(3, if less { 7 } else { 3 }); }
+    if n > 5 { let less = compare(&v[5], &v[3]) == Ordering::Less; v.swap(3, if less { 5 } else { 3 }); }
+    if n > 2 { let less = compare(&v[2], &v[1]) == Ordering::Less; v.swap(1, if less { 2 } else { 1 }); }
+    if n > 4 { let less = compare(&v[4], &v[3]) == Ordering::Less; v.swap(3, if less { 4 } else { 3 }); }
+    if n > 6 { let less = compare(&v[6], &v[5]) == Ordering::Less; v.swap(5, if less { 6 } else { 5 }); }
+    if n > 9 { let less = compare(&v[9], &v[8]) == Ordering::Less; v.swap(8, if less { 9 } else { 8 }); }
+    if n > 11 { let less = compare(&v[11], &v[10]) == Ordering::Less; v.swap(10, if less { 11 } else { 10 }); }
+    if n > 10 { let less = compare(&v[10], &v[8]) == Ordering::Less; v.swap(8, if less { 10 } else { 8 }); }
+    if n > 11 { let less = compare(&v[11], &v[9]) == Ordering::Less; v.swap(9, if less { 11 } else { 9 }); }
+    if n > 10 { let less = compare(&v[10], &v[9]) == Ordering::Less; v.swap(9, if less { 10 } else { 9 }); }
+    if n > 13 { let less = compare(&v[13], &v[12]) == Ordering::Less; v.swap(12, if less { 13 } else { 12 }); }
+    if n > 15 { let less = compare(&v[15], &v[14]) == Ordering::Less; v.swap(14, if less { 15 } else { 14 }); }
+    if n > 14 { let less = compare(&v[14], &v[12]) == Ordering::Less; v.swap(12, if less { 14 } else { 12 }); }
+    if n > 15 { let less = compare(&v[15], &v[13]) == Ordering::Less; v.swap(13, if less { 15 } else { 13 }); }
+    if n > 14 { let less = compare(&v[14], &v[13]) == Ordering::Less; v.swap(13, if less { 14 } else { 13 }); }
+    if n > 12 { let less = compare(&v[12], &v[8]) == Ordering::Less; v.swap(8, if less { 12 } else { 8 }); }
+    if n > 14 { let less = compare(&v[14], &v[10]) == Ordering::Less; v.swap(10, if less { 14 } else { 10 }); }
+    if n > 12 { let less = compare(&v[12], &v[10]) == Ordering::Less; v.swap(10, if less { 12 } else { 10 }); }
+    if n > 13 { let less = compare(&v[13], &v[9]) == Ordering::Less; v.swap(9, if less { 13 } else { 9 }); }
+    if n > 15 { let less = compare(&v[15], &v[11]) == Ordering::Less; v.swap(11, if less { 15 } else { 11 }); }
+    if n > 13 { let less = compare(&v[13], &v[11]) == Ordering::Less; v.swap(11, if less { 13 } else { 11 }); }
+    if n > 10 { let less = compare(&v[10], &v[9]) == Ordering::Less; v.swap(9, if less { 10 } else { 9 }); }
+    if n > 12 { let less = compare(&v[12], &v[11]) == Ordering::Less; v.swap(11, if less { 12 } else { 11 }); }
+    if n > 14 { let less = compare(&v[14], &v[13]) == Ordering::Less; v.swap(13, if less { 14 } else { 13 }); }
+    if n > 8 { let less = compare(&v[8], &v[0]) == Ordering::Less; v.swap(0, if less { 8 } else { 0 }); }
+    if n > 12 { let less = compare(&v[12], &v[4]) == Ordering::Less; v.swap(4, if less { 12 } else { 4 }); }
+    if n > 8 { let less = compare(&v[8], &v[4]) == Ordering::Less; v.swap(4, if less { 8 } else { 4 }); }
+    if n > 10 { let less = compare(&v[10], &v[2]) == Ordering::Less; v.swap(2, if less { 10 } else { 2 }); }
+    if n > 14 { let less = compare(&v[14], &v[6]) == Ordering::Less; v.swap(6, if less { 14 } else { 6 }); }
+    if n > 10 { let less = compare(&v[10], &v[6]) == Ordering::Less; v.swap(6, if less { 10 } else { 6 }); }
+    if n > 4 { let less = compare(&v[4], &v[2]) == Ordering::Less; v.swap(2, if less { 4 } else { 2 }); }
+    if n > 8 { let less = compare(&v[8], &v[6]) == Ordering::Less; v.swap(6, if less { 8 } else { 6 }); }
+    if n > 12 { let less = compare(&v[12], &v[10]) == Ordering::Less; v.swap(10, if less { 12 } else { 10 }); }
+    if n > 9 { let less = compare(&v[9], &v[1]) == Ordering::Less; v.swap(1, if less { 9 } else { 1 }); }
+    if n > 13 { let less = compare(&v[13], &v[5]) == Ordering::Less; v.swap(5, if less { 13 } else { 5 }); }
+    if n > 9 { let less = compare(&v[9], &v[5]) == Ordering::Less; v.swap(5, if less { 9 } else { 5 }); }
+    if n > 11 { let less = compare(&v[11], &v[3]) == Ordering::Less; v.swap(3, if less { 11 } else { 3 }); }
+    if n > 15 { let less = compare(&v[15], &v[7]) == Ordering::Less; v.swap(7, if less { 15 } else { 7 }); }
+    if n > 11 { let less = compare(&v[11], &v[7]) == Ordering::Less; v.swap(7, if less { 11 } else { 7 }); }
+    if n > 5 { let less = compare(&v[5], &v[3]) == Ordering::Less; v.swap(3, if less { 5 } else { 3 }); }
+    if n > 9 { let less = compare(&v[9], &v[7]) == Ordering::Less; v.swap(7, if less { 9 } else { 7 }); }
+    if n > 13 { let less = compare(&v[13], &v[11]) == Ordering::Less; v.swap(11, if less { 13 } else { 11 }); }
+    if n > 2 { let less = compare(&v[2], &v[1]) == Ordering::Less; v.swap(1, if less { 2 } else { 1 }); }
+    if n > 4 { let less = compare(&v[4], &v[3]) == Ordering::Less; v.swap(3, if less { 4 } else { 3 }); }
+    if n > 6 { let less = compare(&v[6], &v[5]) == Ordering::Less; v.swap(5, if less { 6 } else { 5 }); }
+    if n > 8 { let less = compare(&v[8], &v[7]) == Ordering::Less; v.swap(7, if less { 8 } else { 7 }); }
+    if n > 10 { let less = compare(&v[10], &v[9]) == Ordering::Less; v.swap(9, if less { 10 } else { 9 }); }
+    if n > 12 { let less = compare(&v[12], &v[11]) == Ordering::Less; v.swap(11, if less { 12 } else { 11 }); }
+    if n > 14 { let less = compare(&v[14], &v[13]) == Ordering::Less; v.swap(13, if less { 14 } else { 13 }); }
+
 }
 
 #[inline(always)]
@@ -829,15 +430,6 @@ fn pdqsort_by<T, F>(v: &mut [T], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
-    if v.len() <= 512 { pdqsort_bounded::<T, F, 10>(v, compare); }
-    else { pdqsort_bounded::<T, F, { usize::BITS as usize }>(v, compare); }
-}
-
-#[inline(always)]
-fn pdqsort_bounded<T, F, const N: usize>(v: &mut [T], compare: &mut F)
-where
-    F: FnMut(&T, &T) -> Ordering,
-{
     let len = v.len();
     if len <= 16 {
         insertion_sort_by(v, compare);
@@ -853,7 +445,7 @@ where
     let limit = (usize::BITS - len.leading_zeros()) as usize;
     // Process the smaller partition immediately; each pending frame
     // therefore halves the active length. One frame per pointer bit suffices.
-    let mut stack = [(0usize, 0usize, 0usize, false); N];
+    let mut stack = [(0usize, 0usize, 0usize, false); usize::BITS as usize];
     let mut sp = 0usize;
     stack[sp] = (0, len, limit, false);
     sp += 1;
