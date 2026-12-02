@@ -4,7 +4,7 @@ pub fn sort_str_100k_1k(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() > 2048 { fallback_sort(data, scratch); return; }
     if data.len() < 2 { return; }
     let mut buffer = [""; 2048];
-    let mut pending = [(0usize, 0usize, 0usize); 512];
+    let mut pending = [(0usize, 0usize, 0usize); 128];
     pending[0] = (0, data.len(), 0);
     let mut used = 1;
     while used != 0 {
