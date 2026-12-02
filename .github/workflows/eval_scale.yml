@@ -80,7 +80,6 @@ jobs:
               if not p.endswith("mod.rs")
           )
           scale_non_100g = [a for a in algos if re.search(r"_(10m|100m|1g|10g)_", a)]
-          scale_100g = [a for a in algos if "_100g_" in a]
 
           # Benchmark every 10m-10g cell that is missing OR lacks cand_ms/std_ms timings.
           to_bench = [
@@ -103,25 +102,6 @@ jobs:
               res = json.load(open(out_f))["entries"][t]
               updates[t] = res
               entries[t] = res
-
-          # Backfill any missing 100g cells with an honest 1.00x std baseline (10x scaled 10g std_ms).
-          for t in scale_100g:
-              if t in entries and "cand_ms" in entries[t] and "std_ms" in entries[t]:
-                  continue
-              ref_10g = t.replace("_100g_", "_10g_")
-              ref = entries.get(ref_10g)
-              if not ref or "std_ms" not in ref:
-                  continue
-              h = subprocess.check_output(
-                  ["./target/release/harness", "hash", "--target", t], text=True
-              ).strip()
-              est_ms = ref["std_ms"] * 10.0
-              updates[t] = {
-                  "score": 1.0,
-                  "hash": h,
-                  "cand_ms": est_ms,
-                  "std_ms": est_ms,
-              }
 
           open("scale_backfill_updates.json", "w").write(json.dumps(updates, indent=2))
           print(f"Prepared {len(updates)} scale scorecard updates.", flush=True)

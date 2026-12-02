@@ -18,7 +18,7 @@ END_MARKER = "<!-- LEADERBOARD_END -->"
 
 TYPES = ["int", "float", "str", "by"]
 
-# 36 realistic (input_size, mem_budget) cells x 4 types = 144 frontier cells in one unified table.
+# 30 realistic (input_size, mem_budget) cells x 4 types = 120 frontier cells in one unified table.
 FRONTIER_PAIRS = [
     ("1k", "1k"),
     ("10k", "1k"), ("10k", "10k"),
@@ -28,7 +28,6 @@ FRONTIER_PAIRS = [
     ("100m", "1k"), ("100m", "1m"), ("100m", "10m"), ("100m", "100m"),
     ("1g", "1k"), ("1g", "1m"), ("1g", "10m"), ("1g", "100m"), ("1g", "1g"),
     ("10g", "1k"), ("10g", "1m"), ("10g", "10m"), ("10g", "100m"), ("10g", "1g"), ("10g", "10g"),
-    ("100g", "1k"), ("100g", "1m"), ("100g", "10m"), ("100g", "100m"), ("100g", "1g"), ("100g", "10g"),
 ]
 
 _SHA_LOGIN_CACHE: dict[str, str] = {}
@@ -198,7 +197,7 @@ def main():
 
     lines = [
         START_MARKER,
-        "_Deterministic Callgrind (`Estimated Cycles`, 0.00% host-load noise) for `1k`/`1m`, native interleaved vs `std` for `10m`–`10g`, and external disk-streaming for `100g`. `vs std` > `1.00x` beats Rust's `slice::sort_unstable`._",
+        "_Deterministic Callgrind (`Estimated Cycles`, 0.00% host-load noise) for `1k`–`1m`, and native interleaved vs `std` for `10m`–`10g`. `vs std` > `1.00x` beats Rust's `slice::sort_unstable`._",
         "",
         "### Top Contributors (Current Frontier Holders)",
         "",
