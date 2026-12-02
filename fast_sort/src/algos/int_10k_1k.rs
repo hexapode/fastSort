@@ -33,7 +33,7 @@ pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8]) {
             count_range::<16384>(data, min, range as usize + 1);
         }
     } else if data.len() <= 2048 {
-        buffered_radix(data);
+        buffered_radix(data, min as u64 ^ max as u64);
     } else {
         radix(data);
     }
@@ -156,7 +156,7 @@ fn count_low16(data: &mut [i64], prefix: u64) -> bool {
 }
 
 #[inline(always)]
-fn buffered_radix(data: &mut [i64]) {
+fn buffered_radix(data: &mut [i64], mut known_difference: u64) {
     let mut buffer = [0i64; 2048];
     // Only disjoint buckets larger than 32 are queued: at most 2048 / 33.
     let mut pending = [(0usize, 0usize); 64];
@@ -166,9 +166,13 @@ fn buffered_radix(data: &mut [i64]) {
         used -= 1;
         let (lo, hi) = pending[used];
         let slice = &mut data[lo..hi];
-        let first = slice[0] as u64;
-        let mut different = 0;
-        for &value in slice.iter() { different |= value as u64 ^ first; }
+        // The root's differing high bit is already known from its extrema.
+        let mut different = known_difference;
+        known_difference = 0;
+        if different == 0 {
+            let first = slice[0] as u64;
+            for &value in slice.iter() { different |= value as u64 ^ first; }
+        }
         if different == 0 { continue; }
         let shift = (64u32 - different.leading_zeros()).saturating_sub(11);
         let mut counts = [0u16; 2048];
