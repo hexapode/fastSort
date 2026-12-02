@@ -1,7 +1,7 @@
 //! Isolated specialist sort for `(by, input=10k, mem_budget=1k)`.
 //! Compact scratch-index run merging with adaptive comparison partitions.
 //! All values stay inside the input slice; stack storage holds only bounded
-//! run boundaries, partition masks, traversal frames, and a fixed 16-reference leaf.
+//! run boundaries, partition masks, traversal frames, and bounded reference buffers.
 
 use core::cmp::Ordering;
 
@@ -114,7 +114,21 @@ where
             return;
         }
     }
-    pdqsort_by(data, compare);
+    if n <= 512 && core::mem::size_of::<T>() > 8 {
+        let mut refs = [&data[0]; 512];
+        for i in 0..n { refs[i] = &data[i]; }
+        pdqsort_by(&mut refs[..n], &mut |a: &&T, b: &&T| compare(*a, *b));
+        let mut indices = [0u16; 512];
+        let base = data.as_ptr() as usize;
+        for i in 0..n { indices[i] = ((refs[i] as *const T as usize - base) / core::mem::size_of::<T>()) as u16; }
+        for i in 0..n {
+            let mut current = i; let mut next = indices[current] as usize;
+            while next != i { data.swap(current, next); indices[current] = current as u16; current = next; next = indices[current] as usize; }
+            indices[current] = current as u16;
+        }
+    } else {
+        pdqsort_by(data, compare);
+    }
 }
 
 #[inline(always)]
@@ -837,7 +851,6 @@ where
     for k in 0..16 {
         let i = k * (len - 1) / 17;
         disorder += (compare(&v[i], &v[i + 1]) == Ordering::Greater) as usize;
-        if disorder > 4 { break; }
     }
     let structured = disorder <= 4;
     let limit = (usize::BITS - len.leading_zeros()) as usize;
