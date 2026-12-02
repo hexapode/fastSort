@@ -11,7 +11,7 @@ pub fn sort_str_100k_10k(data: &mut [&str], scratch: &mut [u8]) {
         used -= 1;
         let (lo, hi, mut depth) = pending[used];
         let slice = &mut data[lo..hi];
-        if slice.len() <= 12 { insertion(slice, depth); continue; }
+        if slice.len() <= 32 { insertion(slice, depth); continue; }
         let first = slice[0].as_bytes();
         let mut common = first.len();
         for value in &slice[1..] {
