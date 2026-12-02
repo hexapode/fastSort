@@ -4,7 +4,7 @@ pub fn sort_str_100k_100k(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() > 2048 { fallback_sort(data, scratch); return; }
     if data.len() < 2 { return; }
     let mut buffer = [""; 2048];
-    let mut pending = [(0usize, 0usize, 0usize); 64];
+    let mut pending = [(0usize, 0usize, 0usize); 128];
     pending[0] = (0, data.len(), 0);
     let mut used = 1;
     while used != 0 {
@@ -24,7 +24,7 @@ pub fn sort_str_100k_100k(data: &mut [&str], scratch: &mut [u8]) {
             if common == depth { break; }
         }
         depth = common;
-        let mut counts = [0usize; 257];
+        let mut counts = [0u16; 257];
         let mut minimum = 256;
         let mut maximum = 0;
         for value in slice.iter() {
@@ -33,24 +33,20 @@ pub fn sort_str_100k_100k(data: &mut [&str], scratch: &mut [u8]) {
             minimum = minimum.min(b);
             maximum = maximum.max(b);
         }
-        if counts[0] == slice.len() { continue; }
-        let mut ends = [0usize; 257];
+        if counts[0] as usize == slice.len() { continue; }
+        let mut ends = [0u16; 257];
         let mut sum = 0;
         for b in minimum..=maximum { ends[b] = sum; sum += counts[b]; }
         for &value in slice.iter() {
             let b = digit(value, depth);
-            buffer[ends[b]] = value;
+            buffer[ends[b] as usize] = value;
             ends[b] += 1;
         }
         slice.copy_from_slice(&buffer[..slice.len()]);
         for b in minimum.max(1)..=maximum {
             if counts[b] > 1 {
-                if counts[b] <= 32 {
-                    insertion(&mut slice[ends[b] - counts[b]..ends[b]], depth + 1);
-                    continue;
-                }
                 if used == pending.len() { fallback_sort(data, scratch); return; }
-                pending[used] = (lo + ends[b] - counts[b], lo + ends[b], depth + 1);
+                pending[used] = (lo + (ends[b] - counts[b]) as usize, lo + ends[b] as usize, depth + 1);
                 used += 1;
             }
         }
