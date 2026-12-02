@@ -829,6 +829,15 @@ fn pdqsort_by<T, F>(v: &mut [T], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
+    if v.len() <= 512 { pdqsort_bounded::<T, F, 10>(v, compare); }
+    else { pdqsort_bounded::<T, F, { usize::BITS as usize }>(v, compare); }
+}
+
+#[inline(always)]
+fn pdqsort_bounded<T, F, const N: usize>(v: &mut [T], compare: &mut F)
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
     let len = v.len();
     if len <= 16 {
         insertion_sort_by(v, compare);
@@ -844,7 +853,7 @@ where
     let limit = (usize::BITS - len.leading_zeros()) as usize;
     // Process the smaller partition immediately; each pending frame
     // therefore halves the active length. One frame per pointer bit suffices.
-    let mut stack = [(0usize, 0usize, 0usize, false); usize::BITS as usize];
+    let mut stack = [(0usize, 0usize, 0usize, false); N];
     let mut sp = 0usize;
     stack[sp] = (0, len, limit, false);
     sp += 1;
