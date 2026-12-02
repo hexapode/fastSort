@@ -1,4 +1,4 @@
-//! Isolated integer specialist: adaptive counting and in-place MSD radix sorting.
+//! Isolated integer specialist: adaptive counting and bounded buffered MSD radix sorting.
 //! No allocation, no scratch requirement, and bounded stack independent of input length.
 
 #[inline(never)]
@@ -23,16 +23,22 @@ pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8]) {
     // Unsigned subtraction represents even the full signed span without overflow.
     let range = (max as u64).wrapping_sub(min as u64);
     if range < 16384 && data.len() <= u32::MAX as usize {
-        count_range(data, min, range as usize + 1);
+        if range < 2048 {
+            count_range::<2048>(data, min, range as usize + 1);
+        } else {
+            count_range::<16384>(data, min, range as usize + 1);
+        }
+    } else if data.len() <= 2048 {
+        buffered_radix(data);
     } else {
         radix(data);
     }
 }
 
 #[inline(always)]
-fn count_range(data: &mut [i64], min: i64, range: usize) {
-    // 64 KiB bounds the counting fast path; the caller guards counter overflow.
-    let mut counts = [0u32; 16384];
+fn count_range<const N: usize>(data: &mut [i64], min: i64, range: usize) {
+    // Size the histogram to the observed range; the caller guards counter overflow.
+    let mut counts = [0u32; N];
     for &x in data.iter() {
         counts[(x as u64).wrapping_sub(min as u64) as usize] += 1;
     }
@@ -143,4 +149,42 @@ fn count_low16(data: &mut [i64], prefix: u64) -> bool {
         output = end;
     }
     true
+}
+
+#[inline(always)]
+fn buffered_radix(data: &mut [i64]) {
+    let mut buffer = [0i64; 2048];
+    // Only disjoint buckets larger than 32 are queued: at most 2048 / 33.
+    let mut pending = [(0usize, 0usize); 64];
+    pending[0] = (0, data.len());
+    let mut used = 1;
+    while used > 0 {
+        used -= 1;
+        let (lo, hi) = pending[used];
+        let slice = &mut data[lo..hi];
+        let first = slice[0] as u64;
+        let mut different = 0;
+        for &value in slice.iter() { different |= value as u64 ^ first; }
+        if different == 0 { continue; }
+        let shift = (64u32 - different.leading_zeros()).saturating_sub(11);
+        let mut counts = [0u16; 2048];
+        for &value in slice.iter() { counts[(((value as u64 ^ (1 << 63)) >> shift) & 2047) as usize] += 1; }
+        let mut ends = [0u16; 2048];
+        let mut sum = 0;
+        for i in 0..2048 { ends[i] = sum; sum += counts[i]; }
+        for &value in slice.iter() {
+            let digit = (((value as u64 ^ (1 << 63)) >> shift) & 2047) as usize;
+            buffer[ends[digit] as usize] = value;
+            ends[digit] += 1;
+        }
+        slice.copy_from_slice(&buffer[..slice.len()]);
+        if shift == 0 { continue; }
+        for i in 0..2048 {
+            let count = counts[i] as usize;
+            if count <= 1 { continue; }
+            let end = ends[i] as usize;
+            if count <= 32 { insertion(&mut slice[end-count..end]); }
+            else { pending[used] = (lo+end-count,lo+end); used += 1; }
+        }
+    }
 }
