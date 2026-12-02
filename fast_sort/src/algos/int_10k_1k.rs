@@ -174,20 +174,20 @@ fn buffered_radix(data: &mut [i64], mut known_difference: u64) {
             for &value in slice.iter() { different |= value as u64 ^ first; }
         }
         if different == 0 { continue; }
-        let shift = (64u32 - different.leading_zeros()).saturating_sub(11);
-        let mut counts = [0u16; 2048];
-        for &value in slice.iter() { counts[(((value as u64 ^ (1 << 63)) >> shift) & 2047) as usize] += 1; }
-        let mut ends = [0u16; 2048];
+        let shift = (64u32 - different.leading_zeros()).saturating_sub(10);
+        let mut counts = [0u16; 1024];
+        for &value in slice.iter() { counts[(((value as u64 ^ (1 << 63)) >> shift) & 1023) as usize] += 1; }
+        let mut ends = [0u16; 1024];
         let mut sum = 0;
-        for i in 0..2048 { ends[i] = sum; sum += counts[i]; }
+        for i in 0..1024 { ends[i] = sum; sum += counts[i]; }
         for &value in slice.iter() {
-            let digit = (((value as u64 ^ (1 << 63)) >> shift) & 2047) as usize;
+            let digit = (((value as u64 ^ (1 << 63)) >> shift) & 1023) as usize;
             buffer[ends[digit] as usize] = value;
             ends[digit] += 1;
         }
         slice.copy_from_slice(&buffer[..slice.len()]);
         if shift == 0 { continue; }
-        for i in 0..2048 {
+        for i in 0..1024 {
             let count = counts[i] as usize;
             if count <= 1 { continue; }
             let end = ends[i] as usize;
