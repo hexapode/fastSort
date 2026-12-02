@@ -187,7 +187,15 @@ fn buffered_radix(data: &mut [i64]) {
             let count = counts[i] as usize;
             if count <= 1 { continue; }
             let end = ends[i] as usize;
-            if count <= 32 { insertion(&mut slice[end-count..end]); }
+            if count == 2 {
+                let a = slice[end-2]; let b = slice[end-1];
+                slice[end-2] = a.min(b); slice[end-1] = a.max(b);
+            } else if count == 3 {
+                let a = slice[end-3]; let b = slice[end-2]; let c = slice[end-1];
+                let lo = a.min(b); let hi = a.max(b);
+                let mid = hi.min(c);
+                slice[end-3] = lo.min(mid); slice[end-2] = lo.max(mid); slice[end-1] = hi.max(c);
+            } else if count <= 32 { insertion(&mut slice[end-count..end]); }
             else { pending[used] = (lo+end-count,lo+end); used += 1; }
         }
     }
@@ -202,8 +210,13 @@ fn count_compact<const N: usize>(data: &mut [i64], min: i64, range: usize) {
     }
     let mut out = 0;
     for (key, &count) in counts[..range].iter().enumerate() {
-        let end = out + count as usize;
-        data[out..end].fill(min.wrapping_add(key as i64));
-        out = end;
+        if count == 0 { continue; }
+        let value = min.wrapping_add(key as i64);
+        if count == 1 { data[out] = value; out += 1; }
+        else {
+            let end = out + count as usize;
+            data[out..end].fill(value);
+            out = end;
+        }
     }
 }
