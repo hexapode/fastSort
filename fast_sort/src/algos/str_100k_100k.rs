@@ -4,7 +4,7 @@ pub fn sort_str_100k_100k(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() > 2048 { fallback_sort(data, scratch); return; }
     if data.len() < 2 { return; }
     let mut buffer = [""; 2048];
-    let mut pending = [(0usize, 0usize, 0usize); 128];
+    let mut pending = [(0usize, 0usize, 0usize); 64];
     pending[0] = (0, data.len(), 0);
     let mut used = 1;
     while used != 0 {
@@ -45,6 +45,10 @@ pub fn sort_str_100k_100k(data: &mut [&str], scratch: &mut [u8]) {
         slice.copy_from_slice(&buffer[..slice.len()]);
         for b in minimum.max(1)..=maximum {
             if counts[b] > 1 {
+                if counts[b] <= 32 {
+                    insertion(&mut slice[ends[b] - counts[b]..ends[b]], depth + 1);
+                    continue;
+                }
                 if used == pending.len() { fallback_sort(data, scratch); return; }
                 pending[used] = (lo + ends[b] - counts[b], lo + ends[b], depth + 1);
                 used += 1;
