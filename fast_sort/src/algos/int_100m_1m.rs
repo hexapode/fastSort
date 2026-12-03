@@ -102,13 +102,29 @@ fn radix(data: &mut [i64], scratch: &mut [u8]) {
         }
         for bucket in 0..256 {
             while next[bucket] < ends[bucket] {
-                let pos = next[bucket];
-                let dest = ((((slice[pos] as u64) ^ (1 << 63)) >> shift) & 255) as usize;
-                if dest == bucket {
-                    next[bucket] += 1;
-                } else {
-                    slice.swap(pos, next[dest]);
-                    next[dest] += 1;
+                // Reserve holes in one bucket so independent cycles can close
+                // without competing for another cycle's reserved position.
+                let start = next[bucket];
+                let lanes = 16.min(ends[bucket] - start);
+                let mut values = [0i64; 16];
+                values[..lanes].copy_from_slice(&slice[start..start + lanes]);
+                next[bucket] += lanes;
+                let mut active = (1u32 << lanes) - 1;
+                while active != 0 {
+                    for lane in 0..16 {
+                        if active & (1 << lane) == 0 { continue; }
+                        let value = values[lane];
+                        let dest = ((((value as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+                        if dest == bucket {
+                            slice[start + lane] = value;
+                            active &= !(1 << lane);
+                        } else {
+                            let slot = next[dest];
+                            values[lane] = slice[slot];
+                            slice[slot] = value;
+                            next[dest] += 1;
+                        }
+                    }
                 }
             }
         }
