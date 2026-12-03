@@ -1159,6 +1159,7 @@ fn natural_compact<T, F: FnMut(&T, &T) -> Ordering>(
     if lo != n {
         return false;
     }
+    // Reverse reference runs, then move records only in the final permutation.
     if n <= 512 {
         merge_reference_runs(data, &mut ends, runs, descending, compare);
         return true;
