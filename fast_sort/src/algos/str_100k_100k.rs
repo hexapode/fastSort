@@ -230,10 +230,13 @@ fn insertion(data: &mut [&str], depth: usize) {
     let mut keys = [0u64; 32];
     for (i, value) in data.iter().enumerate() {
         let bytes = &value.as_bytes()[depth..];
-        let len = bytes.len().min(8);
-        let mut prefix = [0u8; 8];
-        prefix[..len].copy_from_slice(&bytes[..len]);
-        keys[i] = u64::from_be_bytes(prefix);
+        keys[i] = if bytes.len() >= 8 {
+            u64::from_be_bytes(bytes[..8].try_into().unwrap())
+        } else {
+            let mut prefix = [0u8; 8];
+            prefix[..bytes.len()].copy_from_slice(bytes);
+            u64::from_be_bytes(prefix)
+        };
     }
     for i in 1..data.len() {
         let value = data[i];
