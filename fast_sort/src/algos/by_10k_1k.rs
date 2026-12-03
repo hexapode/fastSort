@@ -28,7 +28,7 @@ where
     if end >= 8
         && n <= u16::MAX as usize
         && scratch.len() / 2 >= n
-        && natural_compact(data, scratch, compare)
+        && natural_compact(data, scratch, compare, end, down)
     {
         return;
     }
@@ -1131,12 +1131,15 @@ fn natural_compact<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
     compare: &mut F,
+    first_end: usize,
+    first_down: bool,
 ) -> bool {
     let n = data.len();
     let mut ends = [0usize; 17];
-    let mut descending = 0u16;
-    let mut runs = 0;
-    let mut lo = 0;
+    ends[1] = first_end;
+    let mut descending = first_down as u16;
+    let mut runs = 1;
+    let mut lo = first_end;
     while lo < n && runs < 16 {
         let mut hi = lo + 1;
         if hi < n {
