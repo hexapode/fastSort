@@ -3,16 +3,6 @@
 pub fn sort_str_100k_1k(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() > 2048 { fallback_sort(data, scratch); return; }
     if data.len() < 2 { return; }
-    // Avoid radix passes when the input already forms a single ordered run.
-    let descending = data[0] > data[1];
-    let mut end = 2;
-    while end < data.len() && (data[end - 1] > data[end]) == descending {
-        end += 1;
-    }
-    if end == data.len() {
-        if descending { data.reverse(); }
-        return;
-    }
     let mut buffer = [""; 2048];
     let mut pending = [(0usize, 0usize, 0usize); 128];
     pending[0] = (0, data.len(), 0);
@@ -237,14 +227,27 @@ fn digit(value: &str, depth: usize) -> usize {
 
 #[inline(always)]
 fn insertion(data: &mut [&str], depth: usize) {
+    let mut keys = [0u64; 32];
+    for (i, value) in data.iter().enumerate() {
+        let bytes = &value.as_bytes()[depth..];
+        let len = bytes.len().min(8);
+        let mut prefix = [0u8; 8];
+        prefix[..len].copy_from_slice(&bytes[..len]);
+        keys[i] = u64::from_be_bytes(prefix);
+    }
     for i in 1..data.len() {
         let value = data[i];
+        let key = keys[i];
         let mut j = i;
-        while j > 0 && value.as_bytes()[depth..] < data[j - 1].as_bytes()[depth..] {
+        while j > 0 && (key < keys[j - 1]
+            || (key == keys[j - 1] && value.as_bytes()[depth..] < data[j - 1].as_bytes()[depth..]))
+        {
             data[j] = data[j - 1];
+            keys[j] = keys[j - 1];
             j -= 1;
         }
         data[j] = value;
+        keys[j] = key;
     }
 }
 
