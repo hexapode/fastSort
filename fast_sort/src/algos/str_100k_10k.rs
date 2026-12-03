@@ -227,14 +227,27 @@ fn digit(value: &str, depth: usize) -> usize {
 
 #[inline(always)]
 fn insertion(data: &mut [&str], depth: usize) {
+    let mut keys = [0u64; 32];
+    for (i, value) in data.iter().enumerate() {
+        let bytes = &value.as_bytes()[depth..];
+        let len = bytes.len().min(8);
+        let mut prefix = [0u8; 8];
+        prefix[..len].copy_from_slice(&bytes[..len]);
+        keys[i] = u64::from_be_bytes(prefix);
+    }
     for i in 1..data.len() {
         let value = data[i];
+        let key = keys[i];
         let mut j = i;
-        while j > 0 && value.as_bytes()[depth..] < data[j - 1].as_bytes()[depth..] {
+        while j > 0 && (key < keys[j - 1]
+            || (key == keys[j - 1] && value.as_bytes()[depth..] < data[j - 1].as_bytes()[depth..]))
+        {
             data[j] = data[j - 1];
+            keys[j] = keys[j - 1];
             j -= 1;
         }
         data[j] = value;
+        keys[j] = key;
     }
 }
 
