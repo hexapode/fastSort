@@ -1159,6 +1159,11 @@ fn natural_compact<T, F: FnMut(&T, &T) -> Ordering>(
     if lo != n {
         return false;
     }
+    // Reverse reference runs, then move records only in the final permutation.
+    if n <= 512 {
+        merge_reference_runs(data, &mut ends, runs, descending, compare);
+        return true;
+    }
     for r in 0..runs {
         if descending & (1 << r) != 0 {
             data[ends[r]..ends[r + 1]].reverse();
@@ -1254,7 +1259,7 @@ fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
 ) {
     let n = data.len();
     if n <= 512 {
-        merge_reference_runs(data, ends, runs, compare);
+        merge_reference_runs(data, ends, runs, 0, compare);
         return;
     }
     if runs == 2 || scratch.len() / 3 < n {
@@ -1341,19 +1346,22 @@ fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
 }
 
 // Merge references before moving records; bounded independently of input size.
-fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &mut [usize; 17], runs: usize, compare: &mut F) {
+fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &mut [usize; 17], runs: usize, descending: u16, compare: &mut F) {
     if data.len() <= 320 {
-        merge_reference_bounded::<T, F, 320, 160>(data, ends, runs, compare);
+        merge_reference_bounded::<T, F, 320, 160>(data, ends, runs, descending, compare);
     } else {
-        merge_reference_bounded::<T, F, 512, 256>(data, ends, runs, compare);
+        merge_reference_bounded::<T, F, 512, 256>(data, ends, runs, descending, compare);
     }
 }
-fn merge_reference_bounded<T, F: FnMut(&T, &T) -> Ordering, const N: usize, const M: usize>(data: &mut [T], ends: &mut [usize; 17], mut runs: usize, compare: &mut F) {
+fn merge_reference_bounded<T, F: FnMut(&T, &T) -> Ordering, const N: usize, const M: usize>(data: &mut [T], ends: &mut [usize; 17], mut runs: usize, descending: u16, compare: &mut F) {
     let n = data.len();
     let base = data.as_ptr() as usize;
     let mut refs = [&data[0]; N];
     let mut spare = [&data[0]; M];
     for i in 0..n { refs[i] = &data[i]; }
+    for r in 0..runs {
+        if descending & (1 << r) != 0 { refs[ends[r]..ends[r+1]].reverse(); }
+    }
     while runs > 1 {
         let (mut out, mut r, mut lo) = (0, 0, 0);
         while r + 1 < runs {
