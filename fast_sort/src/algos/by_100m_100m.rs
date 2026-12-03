@@ -87,8 +87,8 @@ where
                 ends[2] = n;
                 runs = 2;
             }
-            if large && runs == 2 && ends[1] == 512 {
-                merge_runs(data, 512, compare);
+            if large && runs == 2 && ends[1] <= 32768 {
+                merge_runs(data, ends[1], compare);
             } else {
                 merge_indices(data, scratch, &mut ends, runs, compare);
             }
