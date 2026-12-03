@@ -441,7 +441,7 @@ fn reference_sort<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut
     permute::<T, 28>(data, &mut indices);
     permute::<T, 29>(data, &mut indices);
     permute::<T, 30>(data, &mut indices);
-    permute::<T, 31>(data, &mut indices);
+    // The last position is fixed after the preceding permutation cycles.
 }
 
 #[inline(always)]
@@ -461,6 +461,7 @@ fn insert_ref<'a, T, F: FnMut(&T, &T) -> Ordering, const I: usize>(
 fn permute<T, const I: usize>(data: &mut [T], indices: &mut [usize; 32]) {
     let mut current = I;
     let mut next = indices[current];
+    if next == I { return; }
     while next != I {
         data.swap(current, next);
         indices[current] = current;
