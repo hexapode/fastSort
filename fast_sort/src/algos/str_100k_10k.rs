@@ -12,27 +12,17 @@ pub fn sort_str_100k_10k(data: &mut [&str], scratch: &mut [u8]) {
         let (lo, hi, mut depth) = pending[used];
         let slice = &mut data[lo..hi];
         if slice.len() <= 32 { insertion(slice, depth); continue; }
-        let first = slice[0].as_bytes();
-        let mut common = first.len();
-        for value in &slice[1..] {
-            let bytes = value.as_bytes();
-            common = common.min(bytes.len());
-            let mut at = depth;
-            while at + 8 <= common && first[at..at+8] == bytes[at..at+8] { at += 8; }
-            while at < common && first[at] == bytes[at] { at += 1; }
-            common = at;
-            if common == depth { break; }
-        }
-        depth = common;
+        let initial_depth = depth;
+        depth = common_prefix(&slice[..slice.len().min(16)], initial_depth);
         let mut counts = [0u16; 257];
-        let mut minimum = 256;
-        let mut maximum = 0;
-        for value in slice.iter() {
-            let b = digit(value, depth);
-            counts[b] += 1;
-            minimum = minimum.min(b);
-            maximum = maximum.max(b);
-        }
+        let (minimum, maximum) = match prefix_histogram(slice, initial_depth, depth, true, &mut counts) {
+            Some(bounds) => bounds,
+            None => {
+                depth = common_prefix(slice, initial_depth);
+                counts.fill(0);
+                prefix_histogram(slice, initial_depth, depth, false, &mut counts).unwrap()
+            }
+        };
         if counts[0] as usize == slice.len() { continue; }
         let mut ends = [0u16; 257];
         let mut sum = 0;
@@ -278,4 +268,36 @@ fn sift(data: &mut [&str], mut root: usize, end: usize) {
         data.swap(root, child);
         root = child;
     }
+}
+#[inline(always)]
+fn common_prefix(data: &[&str], depth: usize) -> usize {
+    let first = data[0].as_bytes();
+    let mut common = first.len();
+    for value in &data[1..] {
+        let bytes = value.as_bytes();
+        common = common.min(bytes.len());
+        let mut at = depth;
+        while at + 8 <= common && first[at..at + 8] == bytes[at..at + 8] { at += 8; }
+        while at < common && first[at] == bytes[at] { at += 1; }
+        common = at;
+        if common == depth { break; }
+    }
+    common
+}
+
+#[inline(always)]
+fn prefix_histogram(data: &[&str], initial_depth: usize, depth: usize, verify: bool,
+    counts: &mut [u16; 257]) -> Option<(usize, usize)> {
+    let prefix = &data[0].as_bytes()[initial_depth..depth];
+    let (mut minimum, mut maximum) = (256, 0);
+    for value in data {
+        if verify && depth > initial_depth && value.as_bytes().get(initial_depth..depth) != Some(prefix) {
+            return None;
+        }
+        let b = digit(value, depth);
+        counts[b] += 1;
+        minimum = minimum.min(b);
+        maximum = maximum.max(b);
+    }
+    Some((minimum, maximum))
 }
