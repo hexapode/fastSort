@@ -3,6 +3,16 @@
 pub fn sort_str_100k_1k(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() > 2048 { fallback_sort(data, scratch); return; }
     if data.len() < 2 { return; }
+    // Avoid radix passes when the input already forms a single ordered run.
+    let descending = data[0] > data[1];
+    let mut end = 2;
+    while end < data.len() && (data[end - 1] > data[end]) == descending {
+        end += 1;
+    }
+    if end == data.len() {
+        if descending { data.reverse(); }
+        return;
+    }
     let mut buffer = [""; 2048];
     let mut pending = [(0usize, 0usize, 0usize); 128];
     pending[0] = (0, data.len(), 0);
