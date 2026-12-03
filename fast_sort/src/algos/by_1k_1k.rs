@@ -463,16 +463,18 @@ fn insert_ref<'a, T, F: FnMut(&T, &T) -> Ordering, const I: usize>(
 }
 #[inline(always)]
 fn permute<T, const I: usize>(data: &mut [T], indices: &mut [usize; 32]) {
-    let mut current = I;
-    let mut next = indices[current];
-    if next == I { return; }
-    while next != I {
-        data.swap(current, next);
+    let mut current = indices[I];
+    if current == I { return; }
+    // Calls process starting positions in increasing order; I is never revisited.
+    // Mark only the other positions in this cycle as fixed.
+    data.swap(I, current);
+    loop {
+        let next = indices[current];
         indices[current] = current;
+        if next == I { break; }
+        data.swap(current, next);
         current = next;
-        next = indices[current];
     }
-    indices[current] = current;
 }
 
 #[inline(always)]
