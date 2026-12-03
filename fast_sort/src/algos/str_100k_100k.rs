@@ -4,6 +4,7 @@ pub fn sort_str_100k_100k(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() > 2048 { fallback_sort(data, scratch); return; }
     if data.len() < 2 { return; }
     let mut buffer = [""; 2048];
+    let mut digits = [0u8; 2048];
     let mut pending = [(0usize, 0usize, 0usize); 128];
     pending[0] = (0, data.len(), 0);
     let mut used = 1;
@@ -15,20 +16,20 @@ pub fn sort_str_100k_100k(data: &mut [&str], scratch: &mut [u8]) {
         let initial_depth = depth;
         depth = common_prefix(&slice[..slice.len().min(16)], initial_depth);
         let mut counts = [0u16; 257];
-        let (minimum, maximum) = match prefix_histogram(slice, initial_depth, depth, true, &mut counts) {
+        let (minimum, maximum) = match prefix_histogram(slice, initial_depth, depth, true, &mut counts, &mut digits) {
             Some(bounds) => bounds,
             None => {
                 depth = common_prefix(slice, initial_depth);
                 counts.fill(0);
-                prefix_histogram(slice, initial_depth, depth, false, &mut counts).unwrap()
+                prefix_histogram(slice, initial_depth, depth, false, &mut counts, &mut digits).unwrap()
             }
         };
         if counts[0] as usize == slice.len() { continue; }
         let mut ends = [0u16; 257];
         let mut sum = 0;
         for b in minimum..=maximum { ends[b] = sum; sum += counts[b]; }
-        for &value in slice.iter() {
-            let b = digit(value, depth);
+        for (&value, &cached) in slice.iter().zip(digits.iter()) {
+            let b = cached as usize;
             buffer[ends[b] as usize] = value;
             ends[b] += 1;
         }
@@ -287,14 +288,15 @@ fn common_prefix(data: &[&str], depth: usize) -> usize {
 
 #[inline(always)]
 fn prefix_histogram(data: &[&str], initial_depth: usize, depth: usize, verify: bool,
-    counts: &mut [u16; 257]) -> Option<(usize, usize)> {
+    counts: &mut [u16; 257], digits: &mut [u8; 2048]) -> Option<(usize, usize)> {
     let prefix = &data[0].as_bytes()[initial_depth..depth];
     let (mut minimum, mut maximum) = (256, 0);
-    for value in data {
+    for (value, cached) in data.iter().zip(digits.iter_mut()) {
         if verify && depth > initial_depth && value.as_bytes().get(initial_depth..depth) != Some(prefix) {
             return None;
         }
         let b = digit(value, depth);
+        *cached = b as u8;
         counts[b] += 1;
         minimum = minimum.min(b);
         maximum = maximum.max(b);
