@@ -15,6 +15,10 @@ where
     if n < 2 || core::mem::size_of::<T>() == 0 {
         return;
     }
+    if n <= 512 {
+        small_input(data, scratch, compare);
+        return;
+    }
     // Large permutations can exceed cache capacity and turn linear merging
     // into scattered accesses over the entire input. Prefer buffered moves.
     let large = n > (32 << 20) / core::mem::size_of::<T>().max(1);
@@ -1642,4 +1646,97 @@ fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &
         }
         indices[current] = current as u16;
     }
+}
+
+#[inline(always)]
+fn small_input<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    let n = data.len();
+    if n < 2 || core::mem::size_of::<T>() == 0 {
+        return;
+    }
+    let down = compare(&data[0], &data[1]) == Ordering::Greater;
+    let mut end = 2;
+    while end < n && (compare(&data[end - 1], &data[end]) == Ordering::Greater) == down {
+        end += 1;
+    }
+    if end == n {
+        if down {
+            data.reverse();
+        }
+        return;
+    }
+    if end >= 8
+        && n <= u16::MAX as usize
+        && scratch.len() / 2 >= n
+        && natural_compact(data, scratch, compare)
+    {
+        return;
+    }
+    // A long initial run (including a descending run) needs only its tail
+    // sorted, followed by one merge.
+    if end >= n / 2 && n > 128 {
+        if down {
+            data[..end].reverse();
+        }
+        let tail = &mut data[end..];
+        if !tail
+            .windows(2)
+            .all(|p| compare(&p[0], &p[1]) != Ordering::Greater)
+        {
+            if tail
+                .windows(2)
+                .all(|p| compare(&p[0], &p[1]) != Ordering::Less)
+            {
+                tail.reverse();
+            } else {
+                pdqsort_by(tail, compare);
+            }
+        }
+        merge_runs(data, end, compare);
+        return;
+    }
+    pdqsort_by(data, compare);
+}
+
+fn natural_compact<T, F: FnMut(&T, &T) -> Ordering>(
+    data: &mut [T],
+    scratch: &mut [u8],
+    compare: &mut F,
+) -> bool {
+    let n = data.len();
+    let mut ends = [0usize; 17];
+    let mut descending = 0u16;
+    let mut runs = 0;
+    let mut lo = 0;
+    while lo < n && runs < 16 {
+        let mut hi = lo + 1;
+        if hi < n {
+            let down = compare(&data[hi], &data[hi - 1]) == Ordering::Less;
+            hi += 1;
+            while hi < n && (compare(&data[hi], &data[hi - 1]) == Ordering::Less) == down {
+                hi += 1;
+            }
+            if down {
+                descending |= 1 << runs;
+            }
+        }
+        runs += 1;
+        ends[runs] = hi;
+        lo = hi;
+    }
+    if lo != n {
+        return false;
+    }
+    for r in 0..runs {
+        if descending & (1 << r) != 0 {
+            data[ends[r]..ends[r + 1]].reverse();
+        }
+    }
+    if runs > 1 {
+        merge_compact(data, scratch, &mut ends, runs, compare);
+    }
+    true
 }
