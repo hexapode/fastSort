@@ -342,7 +342,9 @@ fn reference_sort<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut
         }
     } else {
         // The initial run scan already established the first pair's order.
-        if prefix == 1 { refs.swap(0, 1); }
+        let (x, y) = (refs[0], refs[1]);
+        refs[0] = if prefix == 1 { y } else { x };
+        refs[1] = if prefix == 1 { x } else { y };
         network_pairs!(refs, compare;
             (2, 3), (0, 2), (1, 3), (1, 2), (4, 5), (6, 7), (4, 6),
             (5, 7), (5, 6), (0, 4), (2, 6), (2, 4), (1, 5), (3, 7), (3, 5),
