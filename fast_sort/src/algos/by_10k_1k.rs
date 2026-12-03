@@ -1382,9 +1382,10 @@ fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &
     }
     let mut indices = [0u16; 512];
     for i in 0..n { indices[i] = ((refs[i] as *const T as usize - base) / core::mem::size_of::<T>()) as u16; }
-    for i in 0..n {
+    for i in 0..n - 1 {
         let mut current = i;
         let mut next = indices[current] as usize;
+        if next == i { continue; }
         while next != i {
             data.swap(current, next);
             indices[current] = current as u16;
