@@ -1341,11 +1341,18 @@ fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
 }
 
 // Merge references before moving records; bounded independently of input size.
-fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &mut [usize; 17], mut runs: usize, compare: &mut F) {
+fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &mut [usize; 17], runs: usize, compare: &mut F) {
+    if data.len() <= 320 {
+        merge_reference_bounded::<T, F, 320, 160>(data, ends, runs, compare);
+    } else {
+        merge_reference_bounded::<T, F, 512, 256>(data, ends, runs, compare);
+    }
+}
+fn merge_reference_bounded<T, F: FnMut(&T, &T) -> Ordering, const N: usize, const M: usize>(data: &mut [T], ends: &mut [usize; 17], mut runs: usize, compare: &mut F) {
     let n = data.len();
     let base = data.as_ptr() as usize;
-    let mut refs = [&data[0]; 512];
-    let mut spare = [&data[0]; 256];
+    let mut refs = [&data[0]; N];
+    let mut spare = [&data[0]; M];
     for i in 0..n { refs[i] = &data[i]; }
     while runs > 1 {
         let (mut out, mut r, mut lo) = (0, 0, 0);
@@ -1380,12 +1387,11 @@ fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &
         if r < runs { out += 1; ends[out] = n; }
         runs = out;
     }
-    let mut indices = [0u16; 512];
+    let mut indices = [0u16; N];
     for i in 0..n { indices[i] = ((refs[i] as *const T as usize - base) / core::mem::size_of::<T>()) as u16; }
-    for i in 0..n - 1 {
+    for i in 0..n {
         let mut current = i;
         let mut next = indices[current] as usize;
-        if next == i { continue; }
         while next != i {
             data.swap(current, next);
             indices[current] = current as u16;
