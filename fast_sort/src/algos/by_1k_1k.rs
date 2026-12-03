@@ -341,8 +341,10 @@ fn reference_sort<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut
             insert_ref::<T, F, 31>(&mut refs, compare);
         }
     } else {
+        // The initial run scan already established the first pair's order.
+        if prefix == 1 { refs.swap(0, 1); }
         network_pairs!(refs, compare;
-            (0, 1), (2, 3), (0, 2), (1, 3), (1, 2), (4, 5), (6, 7), (4, 6),
+            (2, 3), (0, 2), (1, 3), (1, 2), (4, 5), (6, 7), (4, 6),
             (5, 7), (5, 6), (0, 4), (2, 6), (2, 4), (1, 5), (3, 7), (3, 5),
             (1, 2), (3, 4), (5, 6), (8, 9), (10, 11), (8, 10), (9, 11), (9, 10),
             (12, 13), (14, 15), (12, 14), (13, 15), (13, 14), (8, 12), (10, 14), (10, 12),
