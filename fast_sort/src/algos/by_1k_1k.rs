@@ -45,7 +45,7 @@ where
         return;
     }
     if prefix == 1
-        && data
+        && data[1..]
             .windows(2)
             .all(|p| compare(&p[0], &p[1]) != Ordering::Less)
     {
