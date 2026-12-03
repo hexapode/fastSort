@@ -52,7 +52,7 @@ where
     // A buffered merge permutes those placeholders but restores their multiset
     // to the prefix. Sort and merge that prefix only after the remaining runs.
     if n > 1024 {
-        let buffer_len = 512;
+        let buffer_len = 32768.min(n / 2);
         let mut ends = [buffer_len; 17];
         let mut descending = 0u16;
         let mut runs = 0;
