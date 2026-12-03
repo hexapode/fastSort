@@ -127,12 +127,14 @@ with open(sys.argv[1]) as f:
             break
 m = dict(zip(events, summary))
 ir = m.get("Ir", 0)
+if ir <= 0:
+    raise SystemExit("ERROR: Callgrind collected no instructions; check the entry selector")
 l1 = m.get("D1mr", 0) + m.get("D1mw", 0) + m.get("I1mr", 0)
 ll = m.get("DLmr", 0) + m.get("DLmw", 0) + m.get("ILmr", 0)
 br = m.get("Bcm", 0) + m.get("Bim", 0)
 print(f"{ir + 10 * l1 + 100 * ll + 20 * br:.6f}")
 PY
-)"
+)" || return 1
   printf "  %-16s -> %s est. cycles (%ss, limit=%ss) [EVALUATED]\n" "$T" "$EST_CYCLES" "$WALL_SECS" "$TIMEOUT_SECS"
   printf '%s %s %s EVALUATED\n' "$EST_CYCLES" "$CUR_HASH" "$WALL_SECS" > "$TMP_DIR/${T}.res"
 }
