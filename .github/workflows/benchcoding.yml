@@ -196,7 +196,7 @@ jobs:
           open(base_p, "w").write("\n".join(lines))
           PY
             python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
-            git add scorecard.callgrind.json README.md
+            git add scorecard.callgrind.json README.md docs/progress.svg
             if git diff --cached --quiet; then
               break
             fi
@@ -378,7 +378,7 @@ jobs:
           open(base_p, "w").write("\n".join(lines))
           PY
             python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
-            git add "$BASE_FILE" README.md
+            git add "$BASE_FILE" README.md docs/progress.svg
             if git diff --cached --quiet; then
               PUSHED=1
               break

@@ -143,7 +143,7 @@ jobs:
           print(f"Merged updates into {base_p} ({len(keys)} entries).")
           PY
             python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
-            git add scorecard.scale.json README.md
+            git add scorecard.scale.json README.md docs/progress.svg
             if git diff --cached --quiet; then
               PUSHED=1
               break
