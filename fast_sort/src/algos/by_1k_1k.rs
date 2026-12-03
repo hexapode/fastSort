@@ -345,17 +345,24 @@ fn reference_sort<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut
         network_pairs!(refs, compare; (0, 13), (1, 12), (2, 15), (3, 14), (4, 8), (5, 6), (7, 11), (9, 10), (0, 5), (1, 7), (2, 9), (3, 4), (6, 13), (8, 14), (10, 15), (11, 12), (0, 1), (2, 3), (4, 5), (6, 8), (7, 9), (10, 11), (12, 13), (14, 15), (0, 2), (1, 3), (4, 10), (5, 11), (6, 7), (8, 9), (12, 14), (13, 15), (1, 2), (3, 12), (4, 6), (5, 7), (8, 10), (9, 11), (13, 14), (1, 4), (2, 6), (5, 8), (7, 10), (9, 13), (11, 14), (2, 4), (3, 6), (9, 12), (11, 13), (3, 5), (6, 8), (7, 9), (10, 12), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12), (6, 7), (8, 9), (16, 29), (17, 28), (18, 31), (19, 30), (20, 24), (21, 22), (23, 27), (25, 26), (16, 21), (17, 23), (18, 25), (19, 20), (22, 29), (24, 30), (26, 31), (27, 28), (16, 17), (18, 19), (20, 21), (22, 24), (23, 25), (26, 27), (28, 29), (30, 31), (16, 18), (17, 19), (20, 26), (21, 27), (22, 23), (24, 25), (28, 30), (29, 31), (17, 18), (19, 28), (20, 22), (21, 23), (24, 26), (25, 27), (29, 30), (17, 20), (18, 22), (21, 24), (23, 26), (25, 29), (27, 30), (18, 20), (19, 22), (25, 28), (27, 29), (19, 21), (22, 24), (23, 25), (26, 28), (19, 20), (21, 22), (23, 24), (25, 26), (27, 28), (22, 23), (24, 25));
         let temp = refs;
         let (mut a, mut b, mut out) = (0, 16, 0);
-        while a < 16 && b < 32 {
-            if compare(temp[b], temp[a]) == Ordering::Less {
-                refs[out] = temp[b]; b += 1;
-            } else {
-                refs[out] = temp[a]; a += 1;
+        // The run containing the maximum cannot empty before the other run.
+        if compare(temp[15], temp[31]) != Ordering::Greater {
+            while a < 16 {
+                if compare(temp[b], temp[a]) == Ordering::Less {
+                    refs[out] = temp[b]; b += 1;
+                } else { refs[out] = temp[a]; a += 1; }
+                out += 1;
             }
-            out += 1;
+            refs[out..].copy_from_slice(&temp[b..]);
+        } else {
+            while b < 32 {
+                if compare(temp[b], temp[a]) == Ordering::Less {
+                    refs[out] = temp[b]; b += 1;
+                } else { refs[out] = temp[a]; a += 1; }
+                out += 1;
+            }
+            refs[out..].copy_from_slice(&temp[a..16]);
         }
-        refs[out..out + 16 - a].copy_from_slice(&temp[a..16]);
-        out += 16 - a;
-        refs[out..].copy_from_slice(&temp[b..]);
     }
     // References never leave this slice, and each reference sort preserves their
     // permutation. Recover source positions before mutating the underlying T's.
