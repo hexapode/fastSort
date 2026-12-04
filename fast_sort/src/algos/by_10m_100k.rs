@@ -45,6 +45,7 @@ where
                 pdqsort_by(tail, compare);
             }
         }
+        // Existing prefix values serve as placeholders; restore their order last.
         if end > 8192 {
             let buffer_len = 4096;
             let (buffer, rest) = data.split_at_mut(buffer_len);
