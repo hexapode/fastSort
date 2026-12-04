@@ -116,6 +116,38 @@ where
             return;
         }
     }
+    // A bounded insertion pass repairs sparse local disorder in linear work.
+    // Probe first so random inputs do not pay for a failed full repair pass.
+    if n >= 4096 {
+        let stride = (n - 1) / 256;
+        let mut inversions = 0;
+        for i in 1..=256 {
+            let pos = i * stride;
+            inversions += (compare(&data[pos], &data[pos - 1]) == Ordering::Less) as usize;
+            if inversions > 16 {
+                break;
+            }
+        }
+        if inversions <= 16 {
+            let mut remaining = n / 2;
+            let mut repaired = true;
+            'repair: for i in 1..n {
+                let mut j = i;
+                while j > 0 && compare(&data[j], &data[j - 1]) == Ordering::Less {
+                    if remaining == 0 || i - j >= 64 {
+                        repaired = false;
+                        break 'repair;
+                    }
+                    data.swap(j, j - 1);
+                    j -= 1;
+                    remaining -= 1;
+                }
+            }
+            if repaired {
+                return;
+            }
+        }
+    }
     pdqsort_by(data, compare);
 }
 
