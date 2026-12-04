@@ -75,16 +75,22 @@ pub fn sort_str_1g_1k(data: &mut [&str], scratch: &mut [u8]) {
                 while ends[bucket] - next[bucket] >= 16 {
                     let base = next[bucket];
                     let mut values: [&str; 16] = core::array::from_fn(|lane| slice[base + lane]);
-                    let mut destinations = values.map(|value| digit(value, depth));
                     next[bucket] += 16;
-                    while destinations.iter().any(|&d| d != bucket) {
-                        for lane in 0..16 {
-                            let dest = destinations[lane];
-                            if dest != bucket {
-                                values[lane] =
-                                    core::mem::replace(&mut slice[next[dest]], values[lane]);
+                    // Retire completed cycles so shorter chains no longer consume
+                    // a lane check on every pass through the remaining chains.
+                    let mut active = u16::MAX;
+                    while active != 0 {
+                        let mut remaining = active;
+                        while remaining != 0 {
+                            let lane = remaining.trailing_zeros() as usize;
+                            remaining &= remaining - 1;
+                            let dest = digit(values[lane], depth);
+                            if dest == bucket {
+                                active &= !(1 << lane);
+                            } else {
+                                values[lane] = core::mem::replace(
+                                    &mut slice[next[dest]], values[lane]);
                                 next[dest] += 1;
-                                destinations[lane] = digit(values[lane], depth);
                             }
                         }
                     }
