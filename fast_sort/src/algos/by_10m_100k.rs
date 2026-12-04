@@ -45,7 +45,16 @@ where
                 pdqsort_by(tail, compare);
             }
         }
-        merge_runs(data, end, compare);
+        // Existing prefix values serve as placeholders; restore their order last.
+        if end > 8192 {
+            let buffer_len = 4096;
+            let (buffer, rest) = data.split_at_mut(buffer_len);
+            merge_buffered(rest, end - buffer_len, buffer, compare);
+            pdqsort_by(buffer, compare);
+            merge_runs(data, buffer_len, compare);
+        } else {
+            merge_runs(data, end, compare);
+        }
         return;
     }
     // For a few natural runs, reserve existing input elements as placeholders.
