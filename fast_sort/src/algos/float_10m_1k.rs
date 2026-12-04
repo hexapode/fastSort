@@ -26,7 +26,10 @@ pub fn sort_float_10m_1k(data: &mut [f64], scratch: &mut [u8]) {
         && data[..32]
             .windows(2)
             .all(|p| !p[0].total_cmp(&p[1]).is_gt());
-    if !rough_tail && !descending_tail && prefix_sorted && partial_insertion(data, data.len() / 2) {
+    if ((!rough_tail && !descending_tail && prefix_sorted)
+        || (data.len() >= 4096 && sampled_nearly_sorted(data)))
+        && partial_insertion(data, data.len() / 2)
+    {
         return;
     }
     let mut different = 0u64;
@@ -76,7 +79,7 @@ fn encode(bits: u64) -> u64 {
     bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
 }
 
-#[inline(always)]
+#[inline(never)]
 fn radix(data: &mut [f64], different: u64) {
     // Overflow falls back to bounded-space heapsort for that bucket.
     let mut pending = [(0usize, 0usize, 0u64); 4096];
@@ -114,11 +117,54 @@ fn radix(data: &mut [f64], different: u64) {
         let mut start = 0;
         for b in 0..bins {
             let end = start + counts[b];
+            let digit = |value: f64| ((value.to_bits() >> shift) & mask) as usize;
+            while next[b] < end && digit(data[next[b]]) == b {
+                next[b] += 1;
+            }
+            if end - next[b] >= 16 {
+                // Reserve source holes and advance independent cycles together.
+                // A completed lane immediately claims a fresh source position.
+                let first = next[b];
+                let mut values = [0.0f64; 16];
+                values.copy_from_slice(&data[first..first + 16]);
+                let mut holes: [usize; 16] = core::array::from_fn(|lane| first + lane);
+                let mut destinations = values.map(digit);
+                next[b] += 16;
+                let mut active = 16;
+                while active != 0 {
+                    for lane in 0..16 {
+                        if holes[lane] == usize::MAX {
+                            continue;
+                        }
+                        let dest = destinations[lane];
+                        if dest == b {
+                            data[holes[lane]] = values[lane];
+                            while next[b] < end && digit(data[next[b]]) == b {
+                                next[b] += 1;
+                            }
+                            if next[b] < end {
+                                holes[lane] = next[b];
+                                values[lane] = data[next[b]];
+                                next[b] += 1;
+                                destinations[lane] = digit(values[lane]);
+                            } else {
+                                holes[lane] = usize::MAX;
+                                active -= 1;
+                            }
+                        } else {
+                            let slot = next[dest];
+                            values[lane] = core::mem::replace(&mut data[slot], values[lane]);
+                            destinations[lane] = digit(values[lane]);
+                            next[dest] += 1;
+                        }
+                    }
+                }
+            }
             while next[b] < end {
                 let pos = next[b];
                 let mut value = data[pos];
                 loop {
-                    let dest = ((value.to_bits() >> shift) & mask) as usize;
+                    let dest = digit(value);
                     let index = next[dest];
                     next[dest] += 1;
                     let displaced = data[index];
@@ -169,16 +215,16 @@ fn unsortable(key: u64) -> u64 {
 
 #[inline(always)]
 fn hash(key: u64) -> usize {
-    ((key ^ (key >> 32)).wrapping_mul(0x9e3779b97f4a7c15) >> 53) as usize
+    ((key ^ (key >> 32)).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize
 }
 
-#[inline(always)]
+#[inline(never)]
 fn count_small_alphabet(data: &mut [f64]) -> bool {
     // The caller bounds n by u32::MAX. Exceeding either dictionary capacity or
     // the probe limit aborts before any input is changed.
-    let mut keys = [0u64; 2048];
-    let mut counts = [0u32; 2048];
-    let mut ordered = [0u64; 512];
+    let mut keys = [0u64; 8192];
+    let mut counts = [0u32; 8192];
+    let mut ordered = [0u64; 4096];
     let mut distinct = 0;
     for value in data.iter() {
         let key = sortable(value.to_bits());
@@ -186,10 +232,10 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
         let mut probes = 0;
         while counts[slot] != 0 && keys[slot] != key {
             probes += 1;
-            if probes > 16 {
+            if probes > 64 {
                 return false;
             }
-            slot = (slot + 1) & 2047;
+            slot = (slot + 1) & 8191;
         }
         if counts[slot] == 0 {
             if distinct == ordered.len() {
@@ -214,7 +260,7 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
     for &key in &ordered[..distinct] {
         let mut slot = hash(key);
         while keys[slot] != key {
-            slot = (slot + 1) & 2047;
+            slot = (slot + 1) & 8191;
         }
         let end = offset + counts[slot] as usize;
         data[offset..end].fill(f64::from_bits(unsortable(key)));
@@ -615,4 +661,26 @@ fn rough_tail(data: &[f64]) -> bool {
         direction = next;
     }
     turns > 32
+}
+
+#[inline(always)]
+fn sampled_nearly_sorted(data: &[f64]) -> bool {
+    // Sampling only selects the bounded repair pass. Spaced decreases or ties
+    // reject repeated runs; partial_insertion still checks every input value.
+    let stride = (data.len() - 1) / 256;
+    let mut inversions = 0;
+    for sample in 0..256 {
+        let i = 1 + sample * stride;
+        let key = encode(data[i].to_bits());
+        if sample != 0 && encode(data[i - stride].to_bits()) >= key {
+            return false;
+        }
+        if encode(data[i - 1].to_bits()) > key {
+            inversions += 1;
+            if inversions > 8 {
+                return false;
+            }
+        }
+    }
+    true
 }
