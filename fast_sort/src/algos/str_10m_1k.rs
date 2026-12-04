@@ -1,5 +1,5 @@
-//! In-place MSD string radix sort with common-prefix skipping.
-//! Fixed stack bookkeeping is independent of input length; no heap or input-proportional stack storage is used.
+//! MSD string radix sort with carried references and scratch-backed bucket indices.
+//! Fixed control stacks and caller scratch keep heap allocation at zero.
 
 #[inline(never)]
 pub fn sort_str_10m_1k(data: &mut [&str], scratch: &mut [u8]) {
@@ -15,6 +15,8 @@ pub fn sort_str_10m_1k(data: &mut [&str], scratch: &mut [u8]) {
     }
     // Pending buckets use a fixed stack. Overflow falls back to heapsort rather
     // than dropping work or recursing with data-dependent stack consumption.
+    // Fixed workspace independent of input length, within the 256 KiB stack cap.
+    let mut local_scratch = [0u8; 192 * 1024];
     let mut stack = [(0usize, 0usize, 0usize); 512];
     let mut used = 1;
     stack[0] = (0, data.len(), 0);
@@ -22,9 +24,12 @@ pub fn sort_str_10m_1k(data: &mut [&str], scratch: &mut [u8]) {
         used -= 1;
         let (lo, hi, mut depth) = stack[used];
         let slice = &mut data[lo..hi];
-        // Reuse the caller budget for subtrees whose two byte index arrays fit.
-        if slice.len() > 32 && slice.len() <= 256 && slice.len() <= scratch.len() / 2 {
-            buffered_sort(slice, scratch, depth);
+        if slice.len() > 32 && slice.len() <= local_scratch.len() / 5 {
+            buffered_sort_str_10m_1k(slice, &mut local_scratch, depth);
+            continue;
+        }
+        if slice.len() > 32 && slice.len() <= 65536 && scratch.len() / 5 >= slice.len() {
+            buffered_sort_str_10m_1k(slice, scratch, depth);
             continue;
         }
         if slice.len() <= 32 {
@@ -180,75 +185,91 @@ fn sift(data: &mut [&str], mut root: usize, end: usize) {
     }
 }
 
+
 use core::cmp::Ordering;
 
 #[inline(never)]
-fn buffered_sort(data: &mut [&str], scratch: &mut [u8], known_depth: usize) {
+pub fn buffered_sort_str_10m_1k(data: &mut [&str], scratch: &mut [u8], initial_depth: usize) {
     let n = data.len();
     if n < 2 {
         return;
     }
-    if n > 256 || scratch.len() / 2 < n {
+    if n > 65536 || scratch.len() / 5 < n {
         buffered_introsort(data);
         return;
     }
-    // Two byte index buffers require two scratch bytes per reference.
+    // Two compact index buffers and cached digits require five scratch bytes per reference.
     // Keeping the references untouched until the final permutation makes a
     // whole-input fallback safe even after some index buckets are sorted.
-    let (indices, remaining) = scratch.split_at_mut(n);
-    let temporary = &mut remaining[..n];
+    let (indices, remaining) = scratch.split_at_mut(n * 2);
+    let (temporary, remaining) = remaining.split_at_mut(n * 2);
+    // Valid UTF-8 bytes are at most 244; byte+1 and the zero end marker fit u8.
+    let digits = &mut remaining[..n];
     for i in 0..n {
         buffered_set_index(indices, i, i);
     }
-    let mut stack = [(0usize, 0usize, 0usize); 128];
-    stack[0] = (0, n, known_depth);
+    let mut stack = [(0usize, 0usize, 0usize); 64];
+    stack[0] = (0, n, initial_depth);
     let mut sp = 1;
     while sp != 0 {
         sp -= 1;
         let (lo, hi, mut depth) = stack[sp];
         if hi - lo <= 24 {
+            let mut keys = [0u64; 24];
+            for i in lo..hi {
+                let bytes = &data[buffered_get_index(indices, i)].as_bytes()[depth..];
+                let mut prefix = [0u8; 8];
+                let len = bytes.len().min(8);
+                prefix[..len].copy_from_slice(&bytes[..len]);
+                keys[i - lo] = u64::from_be_bytes(prefix);
+            }
             for i in lo + 1..hi {
                 let value = buffered_get_index(indices, i);
+                let key = keys[i - lo];
                 let mut j = i;
-                while j > lo
-                    && data[value].as_bytes()[depth..]
-                        < data[buffered_get_index(indices, j - 1)].as_bytes()[depth..]
-                {
+                while j > lo && (key < keys[j - lo - 1] ||
+                    (key == keys[j - lo - 1] && data[value].as_bytes()[depth..]
+                    < data[buffered_get_index(indices, j - 1)].as_bytes()[depth..])) {
                     buffered_set_index(indices, j, buffered_get_index(indices, j - 1));
+                    keys[j - lo] = keys[j - lo - 1];
                     j -= 1;
                 }
                 buffered_set_index(indices, j, value);
+                keys[j - lo] = key;
             }
             continue;
         }
-        // Shrink the first string's common prefix against the entire bucket.
-        // Every string reaches `depth`, because end-of-string buckets stop.
-        let first = data[buffered_get_index(indices, lo)].as_bytes();
-        let mut common = first.len();
-        for i in lo + 1..hi {
-            let bytes = data[buffered_get_index(indices, i)].as_bytes();
-            common = common.min(bytes.len());
-            let mut p = depth;
-            while p + 8 <= common && first[p..p + 8] == bytes[p..p + 8] {
-                p += 8;
-            }
-            while p < common && first[p] == bytes[p] {
-                p += 1;
-            }
-            common = p;
-            if common == depth {
-                break;
-            }
-        }
-        depth = common;
+        let initial_depth = depth;
+        depth = indexed_prefix(data, indices, lo, (lo + 16).min(hi), depth);
         let mut counts = [0usize; 257];
         let mut min_bucket = 256;
         let mut max_bucket = 0;
+        let prefix = &data[buffered_get_index(indices, lo)].as_bytes()[initial_depth..depth];
+        let mut valid = true;
         for i in lo..hi {
-            let bucket = buffered_digit(data[buffered_get_index(indices, i)], depth);
+            let value = data[buffered_get_index(indices, i)];
+            if depth > initial_depth && value.as_bytes().get(initial_depth..depth) != Some(prefix) {
+                valid = false;
+                break;
+            }
+            let bucket = buffered_digit(value, depth);
+            digits[i] = bucket as u8;
             counts[bucket] += 1;
             min_bucket = min_bucket.min(bucket);
             max_bucket = max_bucket.max(bucket);
+        }
+        if !valid {
+            depth = indexed_prefix(data, indices, lo, hi, initial_depth);
+            counts.fill(0);
+            min_bucket = 256;
+            max_bucket = 0;
+            for i in lo..hi {
+                let bucket = buffered_digit(data[buffered_get_index(indices, i)], depth);
+                digits[i] = bucket as u8;
+                counts[bucket] += 1;
+                min_bucket = min_bucket.min(bucket);
+                max_bucket = max_bucket.max(bucket);
+            }
         }
         if max_bucket == 0 {
             continue;
@@ -261,11 +282,11 @@ fn buffered_sort(data: &mut [&str], scratch: &mut [u8], known_depth: usize) {
         }
         for i in lo..hi {
             let value = buffered_get_index(indices, i);
-            let bucket = buffered_digit(data[value], depth);
+            let bucket = digits[i] as usize;
             buffered_set_index(temporary, ends[bucket], value);
             ends[bucket] += 1;
         }
-        indices[lo..hi].copy_from_slice(&temporary[lo..hi]);
+        indices[lo * 2..hi * 2].copy_from_slice(&temporary[lo * 2..hi * 2]);
         for bucket in min_bucket.max(1)..=max_bucket {
             if counts[bucket] > 1 {
                 if sp == stack.len() {
@@ -308,12 +329,12 @@ fn buffered_digit(value: &str, depth: usize) -> usize {
 
 #[inline(always)]
 fn buffered_get_index(indices: &[u8], i: usize) -> usize {
-    indices[i] as usize
+    u16::from_ne_bytes(indices[i * 2..i * 2 + 2].try_into().unwrap()) as usize
 }
 
 #[inline(always)]
 fn buffered_set_index(indices: &mut [u8], i: usize, value: usize) {
-    indices[i] = value as u8;
+    indices[i * 2..i * 2 + 2].copy_from_slice(&(value as u16).to_ne_bytes());
 }
 
 #[inline(always)]
@@ -448,7 +469,6 @@ fn buffered_partition_3way<'a>(slice: &mut [&'a str]) -> (usize, usize) {
     }
     (lt, gt)
 }
-
 #[inline(always)]
 fn common_prefix(data: &[&str], depth: usize) -> usize {
     let first = data[0].as_bytes();
@@ -488,4 +508,20 @@ fn prefix_histogram(data: &[&str], initial_depth: usize, depth: usize, verify: b
         counts[digit(value, depth)] += 1;
     }
     true
+}
+
+#[inline(always)]
+fn indexed_prefix(data: &[&str], indices: &[u8], lo: usize, hi: usize, depth: usize) -> usize {
+    let first = data[buffered_get_index(indices, lo)].as_bytes();
+    let mut common = first.len();
+    for i in lo + 1..hi {
+        let bytes = data[buffered_get_index(indices, i)].as_bytes();
+        common = common.min(bytes.len());
+        let mut at = depth;
+        while at + 8 <= common && first[at..at + 8] == bytes[at..at + 8] { at += 8; }
+        while at < common && first[at] == bytes[at] { at += 1; }
+        common = at;
+        if common == depth { break; }
+    }
+    common
 }
