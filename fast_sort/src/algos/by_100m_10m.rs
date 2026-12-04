@@ -56,9 +56,10 @@ where
         {
             // Several runs benefit from a small buffer made from existing
             // input values. Its multiset is restored after each merge; sort
-            // that prefix and merge it through scratch only at the end.
+            // that prefix and merge it back only at the end. A larger buffer
+            // reduces recursive rotations without allocating additional storage.
             if (runs >= 4 || large) && ends[1] > 512 {
-                let buffer_len = 512;
+                let buffer_len = 32768.min(ends[1] / 2);
                 ends[0] = buffer_len;
                 for end in &mut ends[..=runs] {
                     *end -= buffer_len;
@@ -89,8 +90,8 @@ where
                 ends[2] = n;
                 runs = 2;
             }
-            if large && runs == 2 && ends[1] == 512 {
-                merge_runs(data, 512, compare);
+            if large && runs == 2 && ends[1] <= 32768 {
+                merge_runs(data, ends[1], compare);
             } else {
                 merge_indices(data, scratch, &mut ends, runs, compare);
             }
@@ -121,10 +122,11 @@ where
         let mid = ends[1];
         pdqsort_by(&mut data[mid..], compare);
         if large && mid > 512 {
-            let (buffer, rest) = data.split_at_mut(512);
-            merge_buffered(rest, mid - 512, buffer, compare);
+            let buffer_len = 32768.min(mid / 2);
+            let (buffer, rest) = data.split_at_mut(buffer_len);
+            merge_buffered(rest, mid - buffer_len, buffer, compare);
             pdqsort_by(buffer, compare);
-            merge_runs(data, 512, compare);
+            merge_runs(data, buffer_len, compare);
         } else if n <= u32::MAX as usize && scratch.len() / 8 >= n {
             ends[0] = 0;
             ends[1] = mid;
