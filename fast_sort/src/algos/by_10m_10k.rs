@@ -803,8 +803,21 @@ where
     let start = l;
     let len = r - l;
     let mut mask = 0u64;
-    for i in 0..len {
-        mask |= ((compare(&tail[start + i], pivot) == Ordering::Less) as u64) << i;
+    let mut chunks = tail[start..r].chunks_exact(8);
+    for (block, chunk) in chunks.by_ref().enumerate() {
+        let chunk: &[T; 8] = chunk.try_into().unwrap();
+        let bits = ((compare(&chunk[0], pivot) == Ordering::Less) as u64)
+            | (((compare(&chunk[1], pivot) == Ordering::Less) as u64) << 1)
+            | (((compare(&chunk[2], pivot) == Ordering::Less) as u64) << 2)
+            | (((compare(&chunk[3], pivot) == Ordering::Less) as u64) << 3)
+            | (((compare(&chunk[4], pivot) == Ordering::Less) as u64) << 4)
+            | (((compare(&chunk[5], pivot) == Ordering::Less) as u64) << 5)
+            | (((compare(&chunk[6], pivot) == Ordering::Less) as u64) << 6)
+            | (((compare(&chunk[7], pivot) == Ordering::Less) as u64) << 7);
+        mask |= bits << (block * 8);
+    }
+    for (i, value) in chunks.remainder().iter().enumerate() {
+        mask |= ((compare(value, pivot) == Ordering::Less) as u64) << (len / 8 * 8 + i);
     }
     let count = mask.count_ones() as usize;
     let low = (1u64 << count) - 1;
