@@ -54,8 +54,8 @@ where
             // Several runs benefit from a small buffer made from existing
             // input values. Its multiset is restored after each merge; sort
             // that prefix and merge it through scratch only at the end.
-            if (runs >= 4 || wide) && ends[1] > 512 {
-                let buffer_len = 512;
+            if (runs >= 4 || wide) && ends[1] > 4096 {
+                let buffer_len = 4096;
                 ends[0] = buffer_len;
                 for end in &mut ends[..=runs] {
                     *end -= buffer_len;
@@ -86,8 +86,8 @@ where
                 ends[2] = n;
                 runs = 2;
             }
-            if wide && runs == 2 && ends[1] == 512 {
-                merge_runs(data, 512, compare);
+            if wide && runs == 2 && ends[1] == 4096 {
+                merge_runs(data, 4096, compare);
             } else {
                 merge_indices(data, scratch, &mut ends, runs, compare);
             }
@@ -117,11 +117,11 @@ where
     if descending & 1 == 0 && ends[1] > n / 2 {
         let mid = ends[1];
         pdqsort_by(&mut data[mid..], compare);
-        if wide && mid > 512 {
-            let (buffer, rest) = data.split_at_mut(512);
-            merge_buffered(rest, mid - 512, buffer, compare);
+        if wide && mid > 4096 {
+            let (buffer, rest) = data.split_at_mut(4096);
+            merge_buffered(rest, mid - 4096, buffer, compare);
             pdqsort_by(buffer, compare);
-            merge_runs(data, 512, compare);
+            merge_runs(data, 4096, compare);
         } else if n < (1 << 24) && scratch.len() / 3 >= n {
             ends[0] = 0;
             ends[1] = mid;
@@ -131,6 +131,36 @@ where
             merge_runs(data, mid, compare);
         }
         return;
+    }
+    if n >= 4096 {
+        let stride = (n - 1) / 256;
+        let mut inversions = 0;
+        for i in 1..=256 {
+            let pos = i * stride;
+            inversions += (compare(&data[pos], &data[pos - 1]) == Ordering::Less) as usize;
+            if inversions > 16 {
+                break;
+            }
+        }
+        if inversions <= 16 {
+            let mut remaining = n / 2;
+            let mut repaired = true;
+            'repair: for i in 1..n {
+                let mut j = i;
+                while j > 0 && compare(&data[j], &data[j - 1]) == Ordering::Less {
+                    if remaining == 0 || i - j >= 64 {
+                        repaired = false;
+                        break 'repair;
+                    }
+                    data.swap(j, j - 1);
+                    j -= 1;
+                    remaining -= 1;
+                }
+            }
+            if repaired {
+                return;
+            }
+        }
     }
     // Preserve partial-insertion quicksort's advantage on nearly ordered data.
     // Short initial runs are only a hint: sample_sort performs a second probe.
