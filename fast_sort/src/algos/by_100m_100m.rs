@@ -119,10 +119,11 @@ where
         let mid = ends[1];
         pdqsort_by(&mut data[mid..], compare);
         if large && mid > 512 {
-            let (buffer, rest) = data.split_at_mut(512);
-            merge_buffered(rest, mid - 512, buffer, compare);
+            let buffer_len = 32768.min(mid / 2);
+            let (buffer, rest) = data.split_at_mut(buffer_len);
+            merge_buffered(rest, mid - buffer_len, buffer, compare);
             pdqsort_by(buffer, compare);
-            merge_runs(data, 512, compare);
+            merge_runs(data, buffer_len, compare);
         } else if n <= u32::MAX as usize && scratch.len() / 8 >= n {
             ends[0] = 0;
             ends[1] = mid;
