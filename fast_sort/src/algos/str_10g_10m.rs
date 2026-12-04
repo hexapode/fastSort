@@ -68,27 +68,36 @@ pub fn sort_str_10g_10m(data: &mut [&str], scratch: &mut [u8]) {
             ends[bucket] = sum;
         }
         for bucket in minimum..=maximum {
-            // Sixteen independent cycles overlap the pointer reads in large buckets.
-            // Reserve their source slots first; every returning value belongs to
-            // this bucket, while all other writes advance a destination cursor.
-            if slice.len() >= 4096 {
-                while ends[bucket] - next[bucket] >= 16 {
-                    let base = next[bucket];
-                    let mut values: [&str; 16] = core::array::from_fn(|lane| slice[base + lane]);
-                    let mut destinations = values.map(|value| digit(value, depth));
-                    next[bucket] += 16;
-                    while destinations.iter().any(|&d| d != bucket) {
-                        for lane in 0..16 {
-                            let dest = destinations[lane];
-                            if dest != bucket {
-                                values[lane] =
-                                    core::mem::replace(&mut slice[next[dest]], values[lane]);
-                                next[dest] += 1;
+            // Refill finished lanes immediately, keeping independent chains in
+            // flight instead of waiting for the slowest chain in each batch.
+            if slice.len() >= 4096 && ends[bucket] - next[bucket] >= 16 {
+                let base = next[bucket];
+                let mut holes: [usize; 16] = core::array::from_fn(|lane| base + lane);
+                let mut values: [&str; 16] = core::array::from_fn(|lane| slice[base + lane]);
+                let mut destinations = values.map(|value| digit(value, depth));
+                next[bucket] += 16;
+                let mut active = 16;
+                while active != 0 {
+                    for lane in 0..16 {
+                        if holes[lane] == usize::MAX { continue; }
+                        let dest = destinations[lane];
+                        if dest == bucket {
+                            slice[holes[lane]] = values[lane];
+                            if next[bucket] < ends[bucket] {
+                                holes[lane] = next[bucket];
+                                values[lane] = slice[next[bucket]];
+                                next[bucket] += 1;
                                 destinations[lane] = digit(values[lane], depth);
+                            } else {
+                                holes[lane] = usize::MAX;
+                                active -= 1;
                             }
+                        } else {
+                            values[lane] = core::mem::replace(&mut slice[next[dest]], values[lane]);
+                            next[dest] += 1;
+                            destinations[lane] = digit(values[lane], depth);
                         }
                     }
-                    slice[base..base + 16].copy_from_slice(&values);
                 }
             }
             while next[bucket] < ends[bucket] {
