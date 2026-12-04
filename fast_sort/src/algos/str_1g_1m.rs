@@ -37,7 +37,8 @@ pub fn sort_str_1g_1m(data: &mut [&str], scratch: &mut [u8]) {
             continue;
         }
 
-        let cache = if scratch.len() / 2 >= slice.len() { &mut scratch[..slice.len()*2] } else { &mut scratch[..0] };
+        // Valid UTF-8 bytes are at most 244; byte + 1 and the end marker fit u8.
+        let cache = if scratch.len() >= slice.len() { &mut scratch[..slice.len()] } else { &mut scratch[..0] };
         let initial_depth = depth;
         depth = common_prefix(&slice[..slice.len().min(16)], initial_depth);
         let mut ends = [0usize; 257];
@@ -84,6 +85,12 @@ pub fn sort_str_1g_1m(data: &mut [&str], scratch: &mut [u8]) {
                         let dest = destinations[lane];
                         if dest == bucket {
                             slice[holes[lane]] = values[lane];
+                            // Already placed references need no carried cycle.
+                            while next[bucket] < ends[bucket]
+                                && cached_digit(cache, next[bucket], slice[next[bucket]], depth) == bucket
+                            {
+                                next[bucket] += 1;
+                            }
                             if next[bucket] < ends[bucket] {
                                 holes[lane] = next[bucket];
                                 values[lane] = slice[next[bucket]];
@@ -498,7 +505,7 @@ fn prefix_histogram(data: &[&str], initial_depth: usize, depth: usize, verify: b
         }) { return false; }
         let buckets = [digit(values[0], depth), digit(values[1], depth),
                        digit(values[2], depth), digit(values[3], depth)];
-        if !cache.is_empty() { for lane in 0..4 { cache[(offset+lane)*2..(offset+lane)*2+2].copy_from_slice(&(buckets[lane] as u16).to_ne_bytes()); } }
+        if !cache.is_empty() { for lane in 0..4 { cache[offset+lane] = buckets[lane] as u8; } }
         offset += 4;
         counts[buckets[0]] += 1;
         extra[0][buckets[1]] += 1;
@@ -510,7 +517,7 @@ fn prefix_histogram(data: &[&str], initial_depth: usize, depth: usize, verify: b
             return false;
         }
         let bucket = digit(value, depth);
-        if !cache.is_empty() { cache[offset*2..offset*2+2].copy_from_slice(&(bucket as u16).to_ne_bytes()); }
+        if !cache.is_empty() { cache[offset] = bucket as u8; }
         offset += 1;
         counts[bucket] += 1;
     }
@@ -535,5 +542,5 @@ fn indexed_prefix(data: &[&str], indices: &[u8], lo: usize, hi: usize, depth: us
 
 #[inline(always)]
 fn cached_digit(cache: &[u8], index: usize, value: &str, depth: usize) -> usize {
- if cache.is_empty() { digit(value, depth) } else { u16::from_ne_bytes(cache[index*2..index*2+2].try_into().unwrap()) as usize }
+ if cache.is_empty() { digit(value, depth) } else { cache[index] as usize }
 }
