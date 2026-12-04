@@ -119,10 +119,11 @@ where
         let mid = ends[1];
         pdqsort_by(&mut data[mid..], compare);
         if large && mid > 512 {
-            let (buffer, rest) = data.split_at_mut(512);
-            merge_buffered(rest, mid - 512, buffer, compare);
+            let buffer_len = 32768.min(mid / 2);
+            let (buffer, rest) = data.split_at_mut(buffer_len);
+            merge_buffered(rest, mid - buffer_len, buffer, compare);
             pdqsort_by(buffer, compare);
-            merge_runs(data, 512, compare);
+            merge_runs(data, buffer_len, compare);
         } else if n <= u32::MAX as usize && scratch.len() / 8 >= n {
             ends[0] = 0;
             ends[1] = mid;
@@ -132,6 +133,38 @@ where
             merge_runs(data, mid, compare);
         }
         return;
+    }
+    // A bounded insertion pass repairs sparse local disorder in linear work.
+    // Probe first so random inputs do not pay for a failed full repair pass.
+    if n >= 4096 {
+        let stride = (n - 1) / 256;
+        let mut inversions = 0;
+        for i in 1..=256 {
+            let pos = i * stride;
+            inversions += (compare(&data[pos], &data[pos - 1]) == Ordering::Less) as usize;
+            if inversions > 8 {
+                break;
+            }
+        }
+        if inversions <= 8 {
+            let mut remaining = n / 2;
+            let mut repaired = true;
+            'repair: for i in 1..n {
+                let mut j = i;
+                while j > 0 && compare(&data[j], &data[j - 1]) == Ordering::Less {
+                    if remaining == 0 || i - j >= 64 {
+                        repaired = false;
+                        break 'repair;
+                    }
+                    data.swap(j, j - 1);
+                    j -= 1;
+                    remaining -= 1;
+                }
+            }
+            if repaired {
+                return;
+            }
+        }
     }
     // Preserve partial-insertion quicksort's advantage on nearly ordered data.
     // Short initial runs are only a hint: sample_sort performs a second probe.
