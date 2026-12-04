@@ -603,7 +603,9 @@ fn partial_insertion_sort_by<T, F>(v: &mut [T], compare: &mut F) -> bool
 where
     F: FnMut(&T, &T) -> Ordering,
 {
-    const MAX_STEPS: usize = 8;
+    // Spend bounded repair work on already-partitioned ranges before
+    // paying for another level of partitioning and leaf permutations.
+    const MAX_STEPS: usize = 2048;
     let mut steps = 0usize;
     for i in 1..v.len() {
         if is_less(&v[i], &v[i - 1], compare) {
