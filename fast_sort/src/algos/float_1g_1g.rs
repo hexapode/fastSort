@@ -1,6 +1,6 @@
 //! Isolated specialist sort for `(float, input=1g, mem_budget=1g)`.
 //! Adaptive total-order float sorting: bounded counting and insertion probes,
-//! natural-run merging, then six 11-bit radix passes using caller scratch.
+//! natural-run merging, then five 13-bit radix passes using caller scratch.
 //! Every path preserves the original float bit patterns and allocates no heap.
 
 use core::cmp::Ordering;
@@ -28,12 +28,24 @@ pub fn sort_float_1g_1g(data: &mut [f64], scratch: &mut [u8]) {
         introsort(data);
         return;
     }
-    if n >= 4096 && count_small_alphabet(data) {
-        return;
+    if n >= 4096 {
+        let counted = if scratch.len() >= 32768 * 12 + 24576 * 2 {
+            if sampled_small_alphabet(data) && count_small_alphabet(data) {
+                true
+            } else {
+                count_scratch_alphabet(data, scratch)
+            }
+        } else {
+            count_small_alphabet(data)
+        };
+        if counted {
+            return;
+        }
     }
-    if data[..32]
+    if (data[..32]
         .windows(2)
         .all(|p| p[0].total_cmp(&p[1]) != Ordering::Greater)
+        || sampled_nearly_sorted(data))
         && partial_insertion(data, n / 2)
     {
         return;
@@ -41,32 +53,35 @@ pub fn sort_float_1g_1g(data: &mut [f64], scratch: &mut [u8]) {
     if natural_merge(data, &mut scratch[..n * 8]) {
         return;
     }
+    radix_sort(data, scratch);
+}
+
+#[inline(never)]
+fn radix_sort(data: &mut [f64], scratch: &mut [u8]) {
+    let n = data.len();
     // Convert once to an unsigned total-order key; all radix passes move only
     // those bits. No floating-point operation touches the encoded values.
     let scratch = &mut scratch[..n * 8];
     let first = sortable(data[0].to_bits());
     let mut different = 0u64;
+    let mut histograms = [[0u32; 8192]; 5];
     for value in data.iter_mut() {
         let key = sortable(value.to_bits());
         different |= key ^ first;
+        histograms[0][((key >> 0) & 8191) as usize] += 1;
+        histograms[1][((key >> 13) & 8191) as usize] += 1;
+        histograms[2][((key >> 26) & 8191) as usize] += 1;
+        histograms[3][((key >> 39) & 8191) as usize] += 1;
+        histograms[4][((key >> 52) & 8191) as usize] += 1;
         *value = f64::from_bits(key);
     }
     let mut in_scratch = false;
-    for shift in (0..64).step_by(11) {
-        if (different >> shift) & 2047 == 0 {
+    for pass in 0..5 {
+        let shift = pass * 13;
+        if (different >> shift) & 8191 == 0 {
             continue;
         }
-        let mut counts = [0u32; 2048];
-        if in_scratch {
-            for bytes in scratch.chunks_exact(8) {
-                let key = u64::from_ne_bytes(bytes.try_into().unwrap());
-                counts[((key >> shift) & 2047) as usize] += 1;
-            }
-        } else {
-            for value in data.iter() {
-                counts[((value.to_bits() >> shift) & 2047) as usize] += 1;
-            }
-        }
+        let counts = &mut histograms[pass];
         let mut sum = 0;
         for count in counts.iter_mut() {
             let next = sum + *count;
@@ -76,14 +91,14 @@ pub fn sort_float_1g_1g(data: &mut [f64], scratch: &mut [u8]) {
         if in_scratch {
             for bytes in scratch.chunks_exact(8) {
                 let key = u64::from_ne_bytes(bytes.try_into().unwrap());
-                let bucket = ((key >> shift) & 2047) as usize;
+                let bucket = ((key >> shift) & 8191) as usize;
                 data[counts[bucket] as usize] = f64::from_bits(key);
                 counts[bucket] += 1;
             }
         } else {
             for value in data.iter() {
                 let key = value.to_bits();
-                let bucket = ((key >> shift) & 2047) as usize;
+                let bucket = ((key >> shift) & 8191) as usize;
                 let offset = counts[bucket] as usize * 8;
                 scratch[offset..offset + 8].copy_from_slice(&key.to_ne_bytes());
                 counts[bucket] += 1;
@@ -424,4 +439,174 @@ fn merge_pass<R: Fn(usize) -> u64, W: FnMut(usize, u64)>(
         ends[next_runs] = end;
     }
     next_runs
+}
+
+#[inline(always)]
+fn sampled_nearly_sorted(data: &[f64]) -> bool {
+    // Sampling only selects a bounded repair attempt; every element is checked
+    // by partial_insertion and the normal radix fallback remains available.
+    let stride = (data.len() - 1) / 256;
+    let mut inversions = 0;
+    for sample in 0..256 {
+        let i = 1 + sample * stride;
+        if data[i - 1].total_cmp(&data[i]) == Ordering::Greater {
+            inversions += 1;
+            if inversions > 16 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+// Larger alphabets use caller scratch instead of expanding the fixed stack.
+// A failed probe leaves the input unchanged for the normal sorting paths.
+#[inline(never)]
+fn count_scratch_alphabet(data: &mut [f64], scratch: &mut [u8]) -> bool {
+    let (keys, rest) = scratch.split_at_mut(32768 * 8);
+    let (counts, rest) = rest.split_at_mut(32768 * 4);
+    let ordered = &mut rest[..24576 * 2];
+    counts.fill(0);
+    let mut distinct = 0;
+    let mut chunks = data.chunks_exact(4);
+    for values in &mut chunks {
+        let batch: [u64; 4] = core::array::from_fn(|i| sortable(values[i].to_bits()));
+        let slots = batch.map(dictionary_hash);
+        // Probe independent buckets before consuming any result. Existing key
+        // matches stay valid because dictionary entries are never replaced.
+        let matched: [bool; 4] = core::array::from_fn(|i| {
+            dictionary_count(counts, slots[i]) != 0 && dictionary_key(keys, slots[i]) == batch[i]
+        });
+        for i in 0..4 {
+            if matched[i] {
+                // Reload after earlier lanes: repeated keys must count once
+                // for every occurrence, including duplicates within a batch.
+                let count = dictionary_count(counts, slots[i]);
+                counts[slots[i] * 4..slots[i] * 4 + 4].copy_from_slice(&(count + 1).to_ne_bytes());
+            } else if !dictionary_insert(batch[i], keys, counts, ordered, &mut distinct) {
+                return false;
+            }
+        }
+    }
+    for value in chunks.remainder() {
+        if !dictionary_insert(
+            sortable(value.to_bits()),
+            keys,
+            counts,
+            ordered,
+            &mut distinct,
+        ) {
+            return false;
+        }
+    }
+    // Sort the compact slot list in O(k log k), independent of input length.
+    let ordered = &mut ordered[..distinct * 2];
+    for root in (0..distinct / 2).rev() {
+        dictionary_sift(ordered, keys, root, distinct);
+    }
+    for end in (1..distinct).rev() {
+        dictionary_swap(ordered, 0, end);
+        dictionary_sift(ordered, keys, 0, end);
+    }
+    let mut offset = 0;
+    for i in 0..distinct {
+        let slot = dictionary_index(ordered, i);
+        let end = offset + dictionary_count(counts, slot) as usize;
+        data[offset..end].fill(f64::from_bits(unsortable(dictionary_key(keys, slot))));
+        offset = end;
+    }
+    true
+}
+#[inline(always)]
+fn dictionary_key(keys: &[u8], slot: usize) -> u64 {
+    u64::from_ne_bytes(keys[slot * 8..slot * 8 + 8].try_into().unwrap())
+}
+#[inline(always)]
+fn dictionary_count(counts: &[u8], slot: usize) -> u32 {
+    u32::from_ne_bytes(counts[slot * 4..slot * 4 + 4].try_into().unwrap())
+}
+#[inline(always)]
+fn dictionary_index(ordered: &[u8], i: usize) -> usize {
+    u16::from_ne_bytes([ordered[i * 2], ordered[i * 2 + 1]]) as usize
+}
+#[inline(always)]
+fn dictionary_put_index(ordered: &mut [u8], i: usize, value: usize) {
+    ordered[i * 2..i * 2 + 2].copy_from_slice(&(value as u16).to_ne_bytes());
+}
+#[inline(always)]
+fn dictionary_swap(ordered: &mut [u8], a: usize, b: usize) {
+    let x = dictionary_index(ordered, a);
+    let y = dictionary_index(ordered, b);
+    dictionary_put_index(ordered, a, y);
+    dictionary_put_index(ordered, b, x);
+}
+fn dictionary_sift(ordered: &mut [u8], keys: &[u8], mut root: usize, end: usize) {
+    while root < end / 2 {
+        let mut child = root * 2 + 1;
+        if child + 1 < end
+            && dictionary_key(keys, dictionary_index(ordered, child))
+                < dictionary_key(keys, dictionary_index(ordered, child + 1))
+        {
+            child += 1;
+        }
+        if dictionary_key(keys, dictionary_index(ordered, root))
+            >= dictionary_key(keys, dictionary_index(ordered, child))
+        {
+            break;
+        }
+        dictionary_swap(ordered, root, child);
+        root = child;
+    }
+}
+
+#[inline(always)]
+fn dictionary_hash(key: u64) -> usize {
+    ((key ^ (key >> 32)).wrapping_mul(0x9e3779b97f4a7c15) >> 49) as usize
+}
+#[inline(always)]
+fn dictionary_insert(
+    key: u64,
+    keys: &mut [u8],
+    counts: &mut [u8],
+    ordered: &mut [u8],
+    distinct: &mut usize,
+) -> bool {
+    let mut slot = dictionary_hash(key);
+    let mut probes = 0;
+    let mut count = dictionary_count(counts, slot);
+    while count != 0 && dictionary_key(keys, slot) != key {
+        probes += 1;
+        if probes > 256 {
+            return false;
+        }
+        slot = (slot + 1) & 32767;
+        count = dictionary_count(counts, slot);
+    }
+    if count == 0 {
+        if *distinct == 24576 {
+            return false;
+        }
+        keys[slot * 8..slot * 8 + 8].copy_from_slice(&key.to_ne_bytes());
+        dictionary_put_index(ordered, *distinct, slot);
+        *distinct += 1;
+    }
+    counts[slot * 4..slot * 4 + 4].copy_from_slice(&(count + 1).to_ne_bytes());
+    true
+}
+#[inline(always)]
+fn sampled_small_alphabet(data: &[f64]) -> bool {
+    let mut keys = [0u64; 32];
+    let mut used = 0;
+    for value in &data[..data.len().min(64)] {
+        let key = value.to_bits();
+        if keys[..used].contains(&key) {
+            continue;
+        }
+        if used == keys.len() {
+            return false;
+        }
+        keys[used] = key;
+        used += 1;
+    }
+    true
 }
