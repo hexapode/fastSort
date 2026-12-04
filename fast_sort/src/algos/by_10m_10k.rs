@@ -1,7 +1,7 @@
 //! Isolated specialist sort for `(by, input=10m, mem_budget=10k)`.
 //! Adaptive run merging with an in-place buffer and block-partition quicksort.
 //! All values stay inside the input slice; stack storage holds only bounded
-//! run boundaries, partition masks, traversal frames, and a 16-reference leaf.
+//! run boundaries, partition masks, traversal frames, and bounded reference partitions.
 
 use core::cmp::Ordering;
 
@@ -140,444 +140,7 @@ where
         refs[i] = &v[i];
     }
     // Comparator schedules: https://bertdobbelaere.github.io/sorting_networks.html
-    match n {
-        2 => {
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-        }
-        3 => {
-            let (x, y) = (refs[0], refs[2]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-        }
-        4 => {
-            let (x, y) = (refs[0], refs[2]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[3]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-        }
-        5 => {
-            let (x, y) = (refs[0], refs[3]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[4]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[2]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[3]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[4]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-        }
-        6 => {
-            let (x, y) = (refs[0], refs[5]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[3]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[4]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[3]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[5]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-        }
-        7 => {
-            let (x, y) = (refs[0], refs[6]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[2]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[4]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[6]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[5]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[6]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-        }
-        8 => {
-            let (x, y) = (refs[0], refs[2]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[3]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[6]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[7]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[4]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[5]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[6]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[7]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[4]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[5]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[4]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[6]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-        }
-        9 => {
-            let (x, y) = (refs[0], refs[3]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[7]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[5]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[8]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[7]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[4]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[8]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[2]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[3]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[4]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[6]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[7]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[4]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[5]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[8]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-        }
-        10 => {
-            let (x, y) = (refs[0], refs[8]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[9]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[7]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[5]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[6]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[2]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[4]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[8]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[9]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[3]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[4]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[7]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[9]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[6]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[9]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[5]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[8]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[5]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[6]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-        }
-        11 => {
-            let (x, y) = (refs[0], refs[9]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[6]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[4]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[7]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[8]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[5]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[10]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[9]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[3]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[5]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[7]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[10]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[4]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[7]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[9]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[8]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[6]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[10]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[4]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[6]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[7]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[9]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-        }
-        12 => {
-            let (x, y) = (refs[0], refs[8]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[7]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[6]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[11]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[10]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[9]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[5]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[9]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[11]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[2]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[6]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[10]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[11]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[3]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[6]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[7]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[11]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[10]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[4]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[5]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[8]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[10]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[3]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[5]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[9]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[10]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[9]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[6]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[7]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-        }
-        13 => {
-            let (x, y) = (refs[0], refs[12]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[10]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[9]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[7]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[11]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[8]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[6]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[11]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[9]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[10]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[4]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[6]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[10]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[11], refs[12]); let less = compare(y, x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[6]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[9]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[11]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[12]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[5]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[8]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[7]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[11]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[10]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[5]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[9]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[11]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[3]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[4]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[10]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[7]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[8]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[9]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-        }
-        14 => {
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[9]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[11]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[12], refs[13]); let less = compare(y, x) == Ordering::Less; refs[12] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[2]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[3]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[8]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[9]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[12]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[11], refs[13]); let less = compare(y, x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[4]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[7]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[8]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[10]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[13]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[11], refs[12]); let less = compare(y, x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[6]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[5]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[9]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[10]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[13]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[12]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[10]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[11]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[6]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[9]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[3]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[8]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[11]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[12]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[4]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[6]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[5]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[11]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[10]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[12]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[4]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[6]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[8]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[10]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[11]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[10]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-        }
-        15 => {
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[10]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[14]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[14] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[8]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[13]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[12]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[11]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[14]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[14] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[5]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[8]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[7]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[9]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[12]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[11], refs[13]); let less = compare(y, x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[7]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[6]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[9]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[10]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[11]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[13]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[12], refs[14]); let less = compare(y, x) == Ordering::Less; refs[12] = if less { y } else { x }; refs[14] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[6]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[4]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[5]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[11]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[10]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[12]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[13], refs[14]); let less = compare(y, x) == Ordering::Less; refs[13] = if less { y } else { x }; refs[14] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[3]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[7]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[9]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[8]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[11]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[12], refs[13]); let less = compare(y, x) == Ordering::Less; refs[12] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[6]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[9]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[12]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[11], refs[13]); let less = compare(y, x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[5]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[10]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[11], refs[12]); let less = compare(y, x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[10]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[9]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[11]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-        }
-        16 => {
-            let (x, y) = (refs[0], refs[13]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[12]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[15]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[15] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[14]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[14] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[8]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[11]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[10]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[5]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[7]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[9]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[13]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[14]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[14] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[15]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[15] = if less { x } else { y };
-            let (x, y) = (refs[11], refs[12]); let less = compare(y, x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[1]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[3]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[5]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[8]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[9]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[11]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[12], refs[13]); let less = compare(y, x) == Ordering::Less; refs[12] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[14], refs[15]); let less = compare(y, x) == Ordering::Less; refs[14] = if less { y } else { x }; refs[15] = if less { x } else { y };
-            let (x, y) = (refs[0], refs[2]); let less = compare(y, x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[3]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[10]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[11]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[9]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[12], refs[14]); let less = compare(y, x) == Ordering::Less; refs[12] = if less { y } else { x }; refs[14] = if less { x } else { y };
-            let (x, y) = (refs[13], refs[15]); let less = compare(y, x) == Ordering::Less; refs[13] = if less { y } else { x }; refs[15] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[2]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[12]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[4], refs[6]); let less = compare(y, x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[7]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[10]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[11]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[11] = if less { x } else { y };
-            let (x, y) = (refs[13], refs[14]); let less = compare(y, x) == Ordering::Less; refs[13] = if less { y } else { x }; refs[14] = if less { x } else { y };
-            let (x, y) = (refs[1], refs[4]); let less = compare(y, x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[6]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[8]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[10]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[13]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[11], refs[14]); let less = compare(y, x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[14] = if less { x } else { y };
-            let (x, y) = (refs[2], refs[4]); let less = compare(y, x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[6]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[12]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[11], refs[13]); let less = compare(y, x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[13] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[5]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[8]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[9]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[9] = if less { x } else { y };
-            let (x, y) = (refs[10], refs[12]); let less = compare(y, x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[3], refs[4]); let less = compare(y, x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
-            let (x, y) = (refs[5], refs[6]); let less = compare(y, x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
-            let (x, y) = (refs[7], refs[8]); let less = compare(y, x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
-            let (x, y) = (refs[9], refs[10]); let less = compare(y, x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
-            let (x, y) = (refs[11], refs[12]); let less = compare(y, x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[12] = if less { x } else { y };
-            let (x, y) = (refs[6], refs[7]); let less = compare(y, x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
-            let (x, y) = (refs[8], refs[9]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
-        }
-        _ => {}
-    }
+    sort_reference_leaf(&mut refs[..n], &mut |a: &&T, b: &&T| compare(*a, *b));
     let mut indices = [0usize; 16];
     let base = v.as_ptr() as usize;
     let size = core::mem::size_of::<T>();
@@ -803,21 +366,8 @@ where
     let start = l;
     let len = r - l;
     let mut mask = 0u64;
-    let mut chunks = tail[start..r].chunks_exact(8);
-    for (block, chunk) in chunks.by_ref().enumerate() {
-        let chunk: &[T; 8] = chunk.try_into().unwrap();
-        let bits = ((compare(&chunk[0], pivot) == Ordering::Less) as u64)
-            | (((compare(&chunk[1], pivot) == Ordering::Less) as u64) << 1)
-            | (((compare(&chunk[2], pivot) == Ordering::Less) as u64) << 2)
-            | (((compare(&chunk[3], pivot) == Ordering::Less) as u64) << 3)
-            | (((compare(&chunk[4], pivot) == Ordering::Less) as u64) << 4)
-            | (((compare(&chunk[5], pivot) == Ordering::Less) as u64) << 5)
-            | (((compare(&chunk[6], pivot) == Ordering::Less) as u64) << 6)
-            | (((compare(&chunk[7], pivot) == Ordering::Less) as u64) << 7);
-        mask |= bits << (block * 8);
-    }
-    for (i, value) in chunks.remainder().iter().enumerate() {
-        mask |= ((compare(value, pivot) == Ordering::Less) as u64) << (len / 8 * 8 + i);
+    for i in 0..len {
+        mask |= ((compare(&tail[start + i], pivot) == Ordering::Less) as u64) << i;
     }
     let count = mask.count_ones() as usize;
     let low = (1u64 << count) - 1;
@@ -842,8 +392,8 @@ where
     F: FnMut(&T, &T) -> Ordering,
 {
     let len = v.len();
-    if len <= 16 {
-        insertion_sort_by(v, compare);
+    if len <= 512 {
+        sort_indirect_partition(v, compare);
         return;
     }
 
@@ -858,8 +408,8 @@ where
         let (mut lo, mut hi, mut bad_allowed, mut has_pred) = stack[sp];
         loop {
             let slen = hi - lo;
-            if slen <= 16 {
-                insertion_sort_by(&mut v[lo..hi], compare);
+            if slen <= 512 {
+                sort_indirect_partition(&mut v[lo..hi], compare);
                 break;
             }
             if bad_allowed == 0 {
@@ -1094,5 +644,555 @@ fn merge_buffered<T, F: FnMut(&T, &T) -> Ordering>(
             stack[count] = (new_mid, right_cut, hi);
             count += 1;
         }
+    }
+}
+
+// Sort up to 512 references before moving each record through its final permutation.
+fn sort_indirect_partition<T, F: FnMut(&T, &T) -> Ordering>(v: &mut [T], compare: &mut F) {
+    let n = v.len();
+    if n <= 16 { insertion_sort_by(v, compare); return; }
+    let mut refs = [&v[0]; 512];
+    for i in 0..n { refs[i] = &v[i]; }
+    sort_reference_partition(&mut refs[..n], compare);
+    let mut indices = [0u16; 512];
+    let base = v.as_ptr() as usize;
+    let size = core::mem::size_of::<T>();
+    for i in 0..n { indices[i] = ((refs[i] as *const T as usize - base) / size) as u16; }
+    for i in 0..n {
+        let mut j = i;
+        loop {
+            let next = indices[j] as usize;
+            indices[j] = j as u16;
+            if next == i { break; }
+            v.swap(j, next);
+            j = next;
+        }
+    }
+}
+
+// This traversal receives at most 512 references; processing the smaller side
+// first needs fewer than 32 pending frames.
+fn sort_reference_partition<T, F>(v: &mut [&T], outer: &mut F)
+where F: FnMut(&T, &T) -> Ordering {
+    let compare = &mut |a: &&T, b: &&T| outer(*a, *b);
+    let len = v.len();
+    if len <= 16 {
+        sort_reference_leaf(v, compare);
+        return;
+    }
+
+    let limit = (usize::BITS - len.leading_zeros()) as usize;
+    let mut stack = [(0usize, 0usize, 0usize, false); 32];
+    let mut sp = 0usize;
+    stack[sp] = (0, len, limit, false);
+    sp += 1;
+
+    while sp > 0 {
+        sp -= 1;
+        let (mut lo, mut hi, mut bad_allowed, mut has_pred) = stack[sp];
+        loop {
+            let slen = hi - lo;
+            if slen <= 16 {
+                sort_reference_leaf(&mut v[lo..hi], compare);
+                break;
+            }
+            if bad_allowed == 0 {
+                heapsort_by(&mut v[lo..hi], compare);
+                break;
+            }
+
+            choose_pivot(&mut v[lo..hi], compare);
+
+            if has_pred && !is_less(&v[lo - 1], &v[lo], compare) {
+                let p = partition_equal(&mut v[lo..hi], compare);
+                lo += p;
+                has_pred = true;
+                continue;
+            }
+
+            let (pivot_idx, already_partitioned) = partition_hoare(&mut v[lo..hi], compare);
+            if already_partitioned
+                && partial_insertion_sort_by(&mut v[lo..lo + pivot_idx], compare)
+                && partial_insertion_sort_by(&mut v[lo + pivot_idx + 1..hi], compare)
+            {
+                break;
+            }
+
+            let left_len = pivot_idx;
+            let right_lo = lo + pivot_idx + 1;
+            let right_len = hi - right_lo;
+
+            if left_len < slen / 8 || right_len < slen / 8 {
+                bad_allowed = bad_allowed.saturating_sub(1);
+                if left_len >= 24 {
+                    v.swap(lo, lo + left_len / 4);
+                    v.swap(lo + pivot_idx - 1, lo + pivot_idx - left_len / 4);
+                }
+                if right_len >= 24 {
+                    v.swap(right_lo, right_lo + right_len / 4);
+                    v.swap(hi - 1, hi - 1 - right_len / 4);
+                }
+            }
+
+            if left_len > right_len {
+                if left_len > 1 && sp < stack.len() {
+                    stack[sp] = (lo, lo + pivot_idx, bad_allowed, has_pred);
+                    sp += 1;
+                }
+                lo = right_lo;
+                has_pred = true;
+            } else {
+                if right_len > 1 && sp < stack.len() {
+                    stack[sp] = (right_lo, hi, bad_allowed, true);
+                    sp += 1;
+                }
+                hi = lo + pivot_idx;
+            }
+        }
+    }
+}
+
+
+#[inline(always)]
+fn sort_reference_leaf<T, F>(refs: &mut [&T], compare: &mut F)
+where F: FnMut(&&T, &&T) -> Ordering {
+    let n = refs.len();
+    match n {
+        2 => {
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+        }
+        3 => {
+            let (x, y) = (refs[0], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+        }
+        4 => {
+            let (x, y) = (refs[0], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+        }
+        5 => {
+            let (x, y) = (refs[0], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+        }
+        6 => {
+            let (x, y) = (refs[0], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+        }
+        7 => {
+            let (x, y) = (refs[0], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+        }
+        8 => {
+            let (x, y) = (refs[0], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+        }
+        9 => {
+            let (x, y) = (refs[0], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+        }
+        10 => {
+            let (x, y) = (refs[0], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+        }
+        11 => {
+            let (x, y) = (refs[0], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+        }
+        12 => {
+            let (x, y) = (refs[0], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+        }
+        13 => {
+            let (x, y) = (refs[0], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[11], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+        }
+        14 => {
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[12], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[12] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[11], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[11], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+        }
+        15 => {
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[14]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[14] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[14]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[14] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[11], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[12], refs[14]); let less = compare(&y, &x) == Ordering::Less; refs[12] = if less { y } else { x }; refs[14] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[13], refs[14]); let less = compare(&y, &x) == Ordering::Less; refs[13] = if less { y } else { x }; refs[14] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[12], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[12] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[11], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[11], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+        }
+        16 => {
+            let (x, y) = (refs[0], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[15]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[15] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[14]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[14] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[14]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[14] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[15]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[15] = if less { x } else { y };
+            let (x, y) = (refs[11], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[1]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[1] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[12], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[12] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[14], refs[15]); let less = compare(&y, &x) == Ordering::Less; refs[14] = if less { y } else { x }; refs[15] = if less { x } else { y };
+            let (x, y) = (refs[0], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[0] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[3]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[3] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[12], refs[14]); let less = compare(&y, &x) == Ordering::Less; refs[12] = if less { y } else { x }; refs[14] = if less { x } else { y };
+            let (x, y) = (refs[13], refs[15]); let less = compare(&y, &x) == Ordering::Less; refs[13] = if less { y } else { x }; refs[15] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[2]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[2] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[4], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[4] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[11]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[11] = if less { x } else { y };
+            let (x, y) = (refs[13], refs[14]); let less = compare(&y, &x) == Ordering::Less; refs[13] = if less { y } else { x }; refs[14] = if less { x } else { y };
+            let (x, y) = (refs[1], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[1] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[11], refs[14]); let less = compare(&y, &x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[14] = if less { x } else { y };
+            let (x, y) = (refs[2], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[2] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[11], refs[13]); let less = compare(&y, &x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[13] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[5]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[5] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[9] = if less { x } else { y };
+            let (x, y) = (refs[10], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[10] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[3], refs[4]); let less = compare(&y, &x) == Ordering::Less; refs[3] = if less { y } else { x }; refs[4] = if less { x } else { y };
+            let (x, y) = (refs[5], refs[6]); let less = compare(&y, &x) == Ordering::Less; refs[5] = if less { y } else { x }; refs[6] = if less { x } else { y };
+            let (x, y) = (refs[7], refs[8]); let less = compare(&y, &x) == Ordering::Less; refs[7] = if less { y } else { x }; refs[8] = if less { x } else { y };
+            let (x, y) = (refs[9], refs[10]); let less = compare(&y, &x) == Ordering::Less; refs[9] = if less { y } else { x }; refs[10] = if less { x } else { y };
+            let (x, y) = (refs[11], refs[12]); let less = compare(&y, &x) == Ordering::Less; refs[11] = if less { y } else { x }; refs[12] = if less { x } else { y };
+            let (x, y) = (refs[6], refs[7]); let less = compare(&y, &x) == Ordering::Less; refs[6] = if less { y } else { x }; refs[7] = if less { x } else { y };
+            let (x, y) = (refs[8], refs[9]); let less = compare(&y, &x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
+        }
+        _ => {}
     }
 }
