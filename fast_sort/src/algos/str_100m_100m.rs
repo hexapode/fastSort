@@ -37,18 +37,19 @@ pub fn sort_str_100m_100m(data: &mut [&str], scratch: &mut [u8]) {
             continue;
         }
 
+        let cache = if scratch.len() / 2 >= slice.len() { &mut scratch[..slice.len()*2] } else { &mut scratch[..0] };
         let initial_depth = depth;
         depth = common_prefix(&slice[..slice.len().min(16)], initial_depth);
         let mut ends = [0usize; 257];
         let mut minimum = 256;
         let mut maximum = 0;
         let mut extra = [[0usize; 257]; 3];
-        if !prefix_histogram(slice, initial_depth, depth, true, &mut ends, &mut extra) {
+        if !prefix_histogram(slice, initial_depth, depth, true, &mut ends, &mut extra, cache) {
             // A later string shortened the sampled prefix: recompute it exactly.
             depth = common_prefix(slice, initial_depth);
             ends.fill(0);
             extra.fill([0; 257]);
-            prefix_histogram(slice, initial_depth, depth, false, &mut ends, &mut extra);
+            prefix_histogram(slice, initial_depth, depth, false, &mut ends, &mut extra, cache);
         }
         for bucket in 0..257 {
             ends[bucket] += extra[0][bucket] + extra[1][bucket] + extra[2][bucket];
@@ -68,33 +69,42 @@ pub fn sort_str_100m_100m(data: &mut [&str], scratch: &mut [u8]) {
             ends[bucket] = sum;
         }
         for bucket in minimum..=maximum {
-            // Sixteen independent cycles overlap the pointer reads in large buckets.
-            // Reserve their source slots first; every returning value belongs to
-            // this bucket, while all other writes advance a destination cursor.
-            if slice.len() >= 4096 {
-                while ends[bucket] - next[bucket] >= 16 {
-                    let base = next[bucket];
-                    let mut values: [&str; 16] = core::array::from_fn(|lane| slice[base + lane]);
-                    let mut destinations = values.map(|value| digit(value, depth));
-                    next[bucket] += 16;
-                    while destinations.iter().any(|&d| d != bucket) {
-                        for lane in 0..16 {
-                            let dest = destinations[lane];
-                            if dest != bucket {
-                                values[lane] =
-                                    core::mem::replace(&mut slice[next[dest]], values[lane]);
-                                next[dest] += 1;
-                                destinations[lane] = digit(values[lane], depth);
+            // Refill finished lanes immediately, keeping independent chains in
+            // flight instead of waiting for the slowest chain in each batch.
+            if slice.len() >= 4096 && ends[bucket] - next[bucket] >= 32 {
+                let base = next[bucket];
+                let mut holes: [usize; 32] = core::array::from_fn(|lane| base + lane);
+                let mut values: [&str; 32] = core::array::from_fn(|lane| slice[base + lane]);
+                let mut destinations: [usize;32] = core::array::from_fn(|lane| cached_digit(cache, base+lane, values[lane], depth));
+                next[bucket] += 32;
+                let mut active = 32;
+                while active != 0 {
+                    for lane in 0..32 {
+                        if holes[lane] == usize::MAX { continue; }
+                        let dest = destinations[lane];
+                        if dest == bucket {
+                            slice[holes[lane]] = values[lane];
+                            if next[bucket] < ends[bucket] {
+                                holes[lane] = next[bucket];
+                                values[lane] = slice[next[bucket]];
+                                next[bucket] += 1;
+                                destinations[lane] = cached_digit(cache, holes[lane], values[lane], depth);
+                            } else {
+                                holes[lane] = usize::MAX;
+                                active -= 1;
                             }
+                        } else {
+                            values[lane] = core::mem::replace(&mut slice[next[dest]], values[lane]);
+                            next[dest] += 1;
+                            destinations[lane] = cached_digit(cache, next[dest]-1, values[lane], depth);
                         }
                     }
-                    slice[base..base + 16].copy_from_slice(&values);
                 }
             }
             while next[bucket] < ends[bucket] {
                 let index = next[bucket];
                 let mut value = slice[index];
-                let mut destination = digit(value, depth);
+                let mut destination = cached_digit(cache, index, value, depth);
                 if destination != bucket {
                     // Carry the displaced reference through the cycle: each
                     // destination is written once instead of swapping through
@@ -102,7 +112,7 @@ pub fn sort_str_100m_100m(data: &mut [&str], scratch: &mut [u8]) {
                     while destination != bucket {
                         value = core::mem::replace(&mut slice[next[destination]], value);
                         next[destination] += 1;
-                        destination = digit(value, depth);
+                        destination = cached_digit(cache, next[destination]-1, value, depth);
                     }
                     slice[index] = value;
                 }
@@ -230,35 +240,37 @@ pub fn buffered_sort_str_100m_100m(data: &mut [&str], scratch: &mut [u8], initia
             }
             continue;
         }
-        // Shrink the first string's common prefix against the entire bucket.
-        // Every string reaches `depth`, because end-of-string buckets stop.
-        let first = data[buffered_get_index(indices, lo)].as_bytes();
-        let mut common = first.len();
-        for i in lo + 1..hi {
-            let bytes = data[buffered_get_index(indices, i)].as_bytes();
-            common = common.min(bytes.len());
-            let mut p = depth;
-            while p + 8 <= common && first[p..p + 8] == bytes[p..p + 8] {
-                p += 8;
-            }
-            while p < common && first[p] == bytes[p] {
-                p += 1;
-            }
-            common = p;
-            if common == depth {
-                break;
-            }
-        }
-        depth = common;
+        let initial_depth = depth;
+        depth = indexed_prefix(data, indices, lo, (lo + 16).min(hi), depth);
         let mut counts = [0usize; 257];
         let mut min_bucket = 256;
         let mut max_bucket = 0;
+        let prefix = &data[buffered_get_index(indices, lo)].as_bytes()[initial_depth..depth];
+        let mut valid = true;
         for i in lo..hi {
-            let bucket = buffered_digit(data[buffered_get_index(indices, i)], depth);
+            let value = data[buffered_get_index(indices, i)];
+            if depth > initial_depth && value.as_bytes().get(initial_depth..depth) != Some(prefix) {
+                valid = false;
+                break;
+            }
+            let bucket = buffered_digit(value, depth);
             digits[i] = bucket as u8;
             counts[bucket] += 1;
             min_bucket = min_bucket.min(bucket);
             max_bucket = max_bucket.max(bucket);
+        }
+        if !valid {
+            depth = indexed_prefix(data, indices, lo, hi, initial_depth);
+            counts.fill(0);
+            min_bucket = 256;
+            max_bucket = 0;
+            for i in lo..hi {
+                let bucket = buffered_digit(data[buffered_get_index(indices, i)], depth);
+                digits[i] = bucket as u8;
+                counts[bucket] += 1;
+                min_bucket = min_bucket.min(bucket);
+                max_bucket = max_bucket.max(bucket);
+            }
         }
         if max_bucket == 0 {
             continue;
@@ -476,15 +488,18 @@ fn common_prefix(data: &[&str], depth: usize) -> usize {
 
 #[inline(always)]
 fn prefix_histogram(data: &[&str], initial_depth: usize, depth: usize, verify: bool,
-    counts: &mut [usize; 257], extra: &mut [[usize; 257]; 3]) -> bool {
+    counts: &mut [usize; 257], extra: &mut [[usize; 257]; 3], cache: &mut [u8]) -> bool {
     let prefix = &data[0].as_bytes()[initial_depth..depth];
     let mut chunks = data.chunks_exact(4);
+    let mut offset = 0;
     for values in &mut chunks {
         if verify && depth > initial_depth && values.iter().any(|value| {
             value.as_bytes().get(initial_depth..depth) != Some(prefix)
         }) { return false; }
         let buckets = [digit(values[0], depth), digit(values[1], depth),
                        digit(values[2], depth), digit(values[3], depth)];
+        if !cache.is_empty() { for lane in 0..4 { cache[(offset+lane)*2..(offset+lane)*2+2].copy_from_slice(&(buckets[lane] as u16).to_ne_bytes()); } }
+        offset += 4;
         counts[buckets[0]] += 1;
         extra[0][buckets[1]] += 1;
         extra[1][buckets[2]] += 1;
@@ -494,7 +509,31 @@ fn prefix_histogram(data: &[&str], initial_depth: usize, depth: usize, verify: b
         if verify && depth > initial_depth && value.as_bytes().get(initial_depth..depth) != Some(prefix) {
             return false;
         }
-        counts[digit(value, depth)] += 1;
+        let bucket = digit(value, depth);
+        if !cache.is_empty() { cache[offset*2..offset*2+2].copy_from_slice(&(bucket as u16).to_ne_bytes()); }
+        offset += 1;
+        counts[bucket] += 1;
     }
     true
+}
+
+#[inline(always)]
+fn indexed_prefix(data: &[&str], indices: &[u8], lo: usize, hi: usize, depth: usize) -> usize {
+    let first = data[buffered_get_index(indices, lo)].as_bytes();
+    let mut common = first.len();
+    for i in lo + 1..hi {
+        let bytes = data[buffered_get_index(indices, i)].as_bytes();
+        common = common.min(bytes.len());
+        let mut at = depth;
+        while at + 8 <= common && first[at..at + 8] == bytes[at..at + 8] { at += 8; }
+        while at < common && first[at] == bytes[at] { at += 1; }
+        common = at;
+        if common == depth { break; }
+    }
+    common
+}
+
+#[inline(always)]
+fn cached_digit(cache: &[u8], index: usize, value: &str, depth: usize) -> usize {
+ if cache.is_empty() { digit(value, depth) } else { u16::from_ne_bytes(cache[index*2..index*2+2].try_into().unwrap()) as usize }
 }
