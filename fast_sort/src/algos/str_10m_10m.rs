@@ -37,41 +37,18 @@ pub fn sort_str_10m_10m(data: &mut [&str], scratch: &mut [u8]) {
             continue;
         }
 
-        // Skip a common run of bytes in one scan instead of one radix pass per byte.
-        let first = slice[0].as_bytes();
-        let mut common = first.len();
-        for value in &slice[1..] {
-            let bytes = value.as_bytes();
-            common = common.min(bytes.len());
-            let mut offset = depth;
-            while offset + 8 <= common && first[offset..offset + 8] == bytes[offset..offset + 8] {
-                offset += 8;
-            }
-            while offset < common && first[offset] == bytes[offset] {
-                offset += 1;
-            }
-            common = offset;
-            if common == depth {
-                break;
-            }
-        }
-        depth = common;
+        let initial_depth = depth;
+        depth = common_prefix(&slice[..slice.len().min(16)], initial_depth);
         let mut ends = [0usize; 257];
         let mut minimum = 256;
         let mut maximum = 0;
-        // Independent histograms break dependencies for repeated radix digits.
         let mut extra = [[0usize; 257]; 3];
-        let mut chunks = slice.chunks_exact(4);
-        for values in &mut chunks {
-            let buckets = [digit(values[0], depth), digit(values[1], depth),
-                           digit(values[2], depth), digit(values[3], depth)];
-            ends[buckets[0]] += 1;
-            extra[0][buckets[1]] += 1;
-            extra[1][buckets[2]] += 1;
-            extra[2][buckets[3]] += 1;
-        }
-        for value in chunks.remainder() {
-            ends[digit(value, depth)] += 1;
+        if !prefix_histogram(slice, initial_depth, depth, true, &mut ends, &mut extra) {
+            // A later string shortened the sampled prefix: recompute it exactly.
+            depth = common_prefix(slice, initial_depth);
+            ends.fill(0);
+            extra.fill([0; 257]);
+            prefix_histogram(slice, initial_depth, depth, false, &mut ends, &mut extra);
         }
         for bucket in 0..257 {
             ends[bucket] += extra[0][bucket] + extra[1][bucket] + extra[2][bucket];
@@ -91,27 +68,36 @@ pub fn sort_str_10m_10m(data: &mut [&str], scratch: &mut [u8]) {
             ends[bucket] = sum;
         }
         for bucket in minimum..=maximum {
-            // Sixteen independent cycles overlap the pointer reads in large buckets.
-            // Reserve their source slots first; every returning value belongs to
-            // this bucket, while all other writes advance a destination cursor.
-            if slice.len() >= 4096 {
-                while ends[bucket] - next[bucket] >= 16 {
-                    let base = next[bucket];
-                    let mut values: [&str; 16] = core::array::from_fn(|lane| slice[base + lane]);
-                    let mut destinations = values.map(|value| digit(value, depth));
-                    next[bucket] += 16;
-                    while destinations.iter().any(|&d| d != bucket) {
-                        for lane in 0..16 {
-                            let dest = destinations[lane];
-                            if dest != bucket {
-                                values[lane] =
-                                    core::mem::replace(&mut slice[next[dest]], values[lane]);
-                                next[dest] += 1;
+            // Refill finished lanes immediately, keeping independent chains in
+            // flight instead of waiting for the slowest chain in each batch.
+            if slice.len() >= 4096 && ends[bucket] - next[bucket] >= 16 {
+                let base = next[bucket];
+                let mut holes: [usize; 16] = core::array::from_fn(|lane| base + lane);
+                let mut values: [&str; 16] = core::array::from_fn(|lane| slice[base + lane]);
+                let mut destinations = values.map(|value| digit(value, depth));
+                next[bucket] += 16;
+                let mut active = 16;
+                while active != 0 {
+                    for lane in 0..16 {
+                        if holes[lane] == usize::MAX { continue; }
+                        let dest = destinations[lane];
+                        if dest == bucket {
+                            slice[holes[lane]] = values[lane];
+                            if next[bucket] < ends[bucket] {
+                                holes[lane] = next[bucket];
+                                values[lane] = slice[next[bucket]];
+                                next[bucket] += 1;
                                 destinations[lane] = digit(values[lane], depth);
+                            } else {
+                                holes[lane] = usize::MAX;
+                                active -= 1;
                             }
+                        } else {
+                            values[lane] = core::mem::replace(&mut slice[next[dest]], values[lane]);
+                            next[dest] += 1;
+                            destinations[lane] = digit(values[lane], depth);
                         }
                     }
-                    slice[base..base + 16].copy_from_slice(&values);
                 }
             }
             while next[bucket] < ends[bucket] {
@@ -480,4 +466,44 @@ fn buffered_partition_3way<'a>(slice: &mut [&'a str]) -> (usize, usize) {
         }
     }
     (lt, gt)
+}
+#[inline(always)]
+fn common_prefix(data: &[&str], depth: usize) -> usize {
+    let first = data[0].as_bytes();
+    let mut common = first.len();
+    for value in &data[1..] {
+        let bytes = value.as_bytes();
+        common = common.min(bytes.len());
+        let mut at = depth;
+        while at + 8 <= common && first[at..at + 8] == bytes[at..at + 8] { at += 8; }
+        while at < common && first[at] == bytes[at] { at += 1; }
+        common = at;
+        if common == depth { break; }
+    }
+    common
+}
+
+#[inline(always)]
+fn prefix_histogram(data: &[&str], initial_depth: usize, depth: usize, verify: bool,
+    counts: &mut [usize; 257], extra: &mut [[usize; 257]; 3]) -> bool {
+    let prefix = &data[0].as_bytes()[initial_depth..depth];
+    let mut chunks = data.chunks_exact(4);
+    for values in &mut chunks {
+        if verify && depth > initial_depth && values.iter().any(|value| {
+            value.as_bytes().get(initial_depth..depth) != Some(prefix)
+        }) { return false; }
+        let buckets = [digit(values[0], depth), digit(values[1], depth),
+                       digit(values[2], depth), digit(values[3], depth)];
+        counts[buckets[0]] += 1;
+        extra[0][buckets[1]] += 1;
+        extra[1][buckets[2]] += 1;
+        extra[2][buckets[3]] += 1;
+    }
+    for value in chunks.remainder() {
+        if verify && depth > initial_depth && value.as_bytes().get(initial_depth..depth) != Some(prefix) {
+            return false;
+        }
+        counts[digit(value, depth)] += 1;
+    }
+    true
 }
