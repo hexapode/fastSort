@@ -239,35 +239,37 @@ pub fn buffered_sort_str_10m_1m(data: &mut [&str], scratch: &mut [u8], initial_d
             }
             continue;
         }
-        // Shrink the first string's common prefix against the entire bucket.
-        // Every string reaches `depth`, because end-of-string buckets stop.
-        let first = data[buffered_get_index(indices, lo)].as_bytes();
-        let mut common = first.len();
-        for i in lo + 1..hi {
-            let bytes = data[buffered_get_index(indices, i)].as_bytes();
-            common = common.min(bytes.len());
-            let mut p = depth;
-            while p + 8 <= common && first[p..p + 8] == bytes[p..p + 8] {
-                p += 8;
-            }
-            while p < common && first[p] == bytes[p] {
-                p += 1;
-            }
-            common = p;
-            if common == depth {
-                break;
-            }
-        }
-        depth = common;
+        let initial_depth = depth;
+        depth = indexed_prefix(data, indices, lo, (lo + 16).min(hi), depth);
         let mut counts = [0usize; 257];
         let mut min_bucket = 256;
         let mut max_bucket = 0;
+        let prefix = &data[buffered_get_index(indices, lo)].as_bytes()[initial_depth..depth];
+        let mut valid = true;
         for i in lo..hi {
-            let bucket = buffered_digit(data[buffered_get_index(indices, i)], depth);
+            let value = data[buffered_get_index(indices, i)];
+            if depth > initial_depth && value.as_bytes().get(initial_depth..depth) != Some(prefix) {
+                valid = false;
+                break;
+            }
+            let bucket = buffered_digit(value, depth);
             digits[i] = bucket as u8;
             counts[bucket] += 1;
             min_bucket = min_bucket.min(bucket);
             max_bucket = max_bucket.max(bucket);
+        }
+        if !valid {
+            depth = indexed_prefix(data, indices, lo, hi, initial_depth);
+            counts.fill(0);
+            min_bucket = 256;
+            max_bucket = 0;
+            for i in lo..hi {
+                let bucket = buffered_digit(data[buffered_get_index(indices, i)], depth);
+                digits[i] = bucket as u8;
+                counts[bucket] += 1;
+                min_bucket = min_bucket.min(bucket);
+                max_bucket = max_bucket.max(bucket);
+            }
         }
         if max_bucket == 0 {
             continue;
@@ -506,4 +508,20 @@ fn prefix_histogram(data: &[&str], initial_depth: usize, depth: usize, verify: b
         counts[digit(value, depth)] += 1;
     }
     true
+}
+
+#[inline(always)]
+fn indexed_prefix(data: &[&str], indices: &[u8], lo: usize, hi: usize, depth: usize) -> usize {
+    let first = data[buffered_get_index(indices, lo)].as_bytes();
+    let mut common = first.len();
+    for i in lo + 1..hi {
+        let bytes = data[buffered_get_index(indices, i)].as_bytes();
+        common = common.min(bytes.len());
+        let mut at = depth;
+        while at + 8 <= common && first[at..at + 8] == bytes[at..at + 8] { at += 8; }
+        while at < common && first[at] == bytes[at] { at += 1; }
+        common = at;
+        if common == depth { break; }
+    }
+    common
 }
