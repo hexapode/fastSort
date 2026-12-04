@@ -1,4 +1,5 @@
 //! Isolated integer specialist: adaptive counting and in-place MSD radix sorting.
+//! Bounded ranges use caller-scratch counting when they fit.
 //! Scratch-fitting partitions use buffered LSD passes; shorter scratch falls back
 //! to in-place partitioning. No allocation and bounded stack independent of input length.
 
@@ -15,6 +16,10 @@ pub fn sort_int_100m_1m(data: &mut [i64], scratch: &mut [u8]) {
         insertion(data);
         return;
     }
+    if data.len() >= 4096 && sampled_nearly_sorted(data) && partial_insertion(data, data.len() / 2)
+    {
+        return;
+    }
     let mut min = data[0];
     let mut max = min;
     for &x in data.iter() {
@@ -25,6 +30,10 @@ pub fn sort_int_100m_1m(data: &mut [i64], scratch: &mut [u8]) {
     let range = (max as u64).wrapping_sub(min as u64);
     if range < 16384 && data.len() <= u32::MAX as usize {
         count_range(data, min, range as usize + 1);
+    } else if data.len() <= u32::MAX as usize
+        && range < (scratch.len() / 4).min(data.len().saturating_mul(2)) as u64
+    {
+        count_scratch(data, scratch, min, range as usize + 1);
     } else {
         radix(data, scratch);
     }
@@ -42,6 +51,26 @@ fn count_range(data: &mut [i64], min: i64, range: usize) {
         let end = out + count as usize;
         data[out..end].fill(min.wrapping_add(key as i64));
         out = end;
+    }
+}
+
+#[inline(always)]
+fn count_scratch(data: &mut [i64], scratch: &mut [u8], min: i64, bins: usize) {
+    // The entry guard bounds the count range by caller scratch and every
+    // frequency by u32::MAX. Byte encoding accepts unaligned scratch safely.
+    let counts = &mut scratch[..bins * 4];
+    counts.fill(0);
+    for &x in data.iter() {
+        let at = (x as u64).wrapping_sub(min as u64) as usize * 4;
+        let bytes: &mut [u8; 4] = (&mut counts[at..at + 4]).try_into().unwrap();
+        *bytes = (u32::from_ne_bytes(*bytes) + 1).to_ne_bytes();
+    }
+    let mut rest = data;
+    for (i, bytes) in counts.chunks_exact(4).enumerate() {
+        let count = u32::from_ne_bytes(bytes.try_into().unwrap()) as usize;
+        let (out, tail) = rest.split_at_mut(count);
+        out.fill((min as u64).wrapping_add(i as u64) as i64);
+        rest = tail;
     }
 }
 
@@ -101,30 +130,60 @@ fn radix(data: &mut [i64], scratch: &mut [u8]) {
             ends[i] = sum;
         }
         for bucket in 0..256 {
-            while next[bucket] < ends[bucket] {
-                // Reserve holes in one bucket so independent cycles can close
-                // without competing for another cycle's reserved position.
+            let digit = |value: i64| ((((value as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+            while next[bucket] < ends[bucket] && digit(slice[next[bucket]]) == bucket {
+                next[bucket] += 1;
+            }
+            if ends[bucket] - next[bucket] >= 16 {
+                // Reserve source slots before starting independent carried
+                // cycles. Refill a finished lane from the unclaimed suffix.
                 let start = next[bucket];
-                let lanes = 16.min(ends[bucket] - start);
                 let mut values = [0i64; 16];
-                values[..lanes].copy_from_slice(&slice[start..start + lanes]);
-                next[bucket] += lanes;
-                let mut active = (1u32 << lanes) - 1;
+                values.copy_from_slice(&slice[start..start + 16]);
+                let mut holes: [usize; 16] = core::array::from_fn(|lane| start + lane);
+                let digit = |value: i64| ((((value as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+                let mut destinations = values.map(digit);
+                next[bucket] += 16;
+                let mut active = 16;
                 while active != 0 {
                     for lane in 0..16 {
-                        if active & (1 << lane) == 0 { continue; }
-                        let value = values[lane];
-                        let dest = ((((value as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+                        if holes[lane] == usize::MAX {
+                            continue;
+                        }
+                        let dest = destinations[lane];
                         if dest == bucket {
-                            slice[start + lane] = value;
-                            active &= !(1 << lane);
+                            slice[holes[lane]] = values[lane];
+                            while next[bucket] < ends[bucket]
+                                && digit(slice[next[bucket]]) == bucket
+                            {
+                                next[bucket] += 1;
+                            }
+                            if next[bucket] < ends[bucket] {
+                                holes[lane] = next[bucket];
+                                values[lane] = slice[next[bucket]];
+                                next[bucket] += 1;
+                                destinations[lane] = digit(values[lane]);
+                            } else {
+                                holes[lane] = usize::MAX;
+                                active -= 1;
+                            }
                         } else {
                             let slot = next[dest];
-                            values[lane] = slice[slot];
-                            slice[slot] = value;
+                            values[lane] = core::mem::replace(&mut slice[slot], values[lane]);
+                            destinations[lane] = digit(values[lane]);
                             next[dest] += 1;
                         }
                     }
+                }
+            }
+            while next[bucket] < ends[bucket] {
+                let pos = next[bucket];
+                let dest = ((((slice[pos] as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+                if dest == bucket {
+                    next[bucket] += 1;
+                } else {
+                    slice.swap(pos, next[dest]);
+                    next[dest] += 1;
                 }
             }
         }
@@ -213,4 +272,46 @@ fn buffered_radix(data: &mut [i64], scratch: &mut [u8], different: u64) {
             *x = i64::from_ne_bytes(bytes.try_into().unwrap());
         }
     }
+}
+
+#[inline(always)]
+fn sampled_nearly_sorted(data: &[i64]) -> bool {
+    // Sampling selects a bounded repair attempt; it never establishes sortedness.
+    let stride = (data.len() - 1) / 256;
+    let mut inversions = 0;
+    for sample in 0..256 {
+        let i = 1 + sample * stride;
+        // Repeated ascending runs can have few adjacent inversions. Reject
+        // sampled decreases or ties across runs before paying for repair.
+        if sample != 0 && data[i - stride] >= data[i] {
+            return false;
+        }
+        if data[i - 1] > data[i] {
+            inversions += 1;
+            if inversions > 8 {
+                return false;
+            }
+        }
+    }
+    true
+}
+#[inline(always)]
+fn partial_insertion(data: &mut [i64], budget: usize) -> bool {
+    let mut moves = 0;
+    for i in 1..data.len() {
+        let value = data[i];
+        let mut j = i;
+        while j > 0 && value < data[j - 1] {
+            data[j] = data[j - 1];
+            j -= 1;
+            moves += 1;
+        }
+        data[j] = value;
+        // Complete each insertion before aborting, preserving every input value.
+        // Work is bounded by the budget plus at most one input-length insertion.
+        if moves > budget {
+            return false;
+        }
+    }
+    true
 }
