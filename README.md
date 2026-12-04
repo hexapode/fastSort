@@ -191,7 +191,7 @@ _Deterministic Callgrind (`Estimated Cycles`, 0.00% host-load noise) for `1k`–
 | [`by_10m_10m`](fast_sort/src/algos/by_10m_10m.rs) | `7.9 ms` | `8.2 ms` | **1.14x** | [@hexapode](https://github.com/hexapode) | [#99](https://github.com/hexapode/fastSort/pull/99) | 2026-11-30 |
 | [`by_100m_1k`](fast_sort/src/algos/by_100m_1k.rs) | `99.9 ms` | `130.8 ms` | **1.28x** | [@hexapode](https://github.com/hexapode) | [#181](https://github.com/hexapode/fastSort/pull/181) | 2026-12-03 |
 | [`by_100m_1m`](fast_sort/src/algos/by_100m_1m.rs) | `79.0 ms` | `104.3 ms` | **1.28x** | [@hexapode](https://github.com/hexapode) | [#196](https://github.com/hexapode/fastSort/pull/196) | 2026-12-03 |
-| [`by_100m_10m`](fast_sort/src/algos/by_100m_10m.rs) | `102.3 ms` | `109.9 ms` | **1.12x** | [@hexapode](https://github.com/hexapode) | [#41](https://github.com/hexapode/fastSort/pull/41) | 2026-11-30 |
+| [`by_100m_10m`](fast_sort/src/algos/by_100m_10m.rs) | `101.3 ms` | `114.1 ms` | **1.17x** | [@hexapode](https://github.com/hexapode) | [#210](https://github.com/hexapode/fastSort/pull/210) | 2026-12-04 |
 | [`by_100m_100m`](fast_sort/src/algos/by_100m_100m.rs) | `107.4 ms` | `125.2 ms` | **1.27x** | [@hexapode](https://github.com/hexapode) | [#198](https://github.com/hexapode/fastSort/pull/198) | 2026-12-03 |
 | [`by_1g_1k`](fast_sort/src/algos/by_1g_1k.rs) | `1.29 s` | `1.45 s` | **1.17x** | [@hexapode](https://github.com/hexapode) | [#115](https://github.com/hexapode/fastSort/pull/115) | 2026-11-30 |
 | [`by_1g_1m`](fast_sort/src/algos/by_1g_1m.rs) | `1.29 s` | `1.49 s` | **1.20x** | [@hexapode](https://github.com/hexapode) | [#116](https://github.com/hexapode/fastSort/pull/116) | 2026-11-30 |
