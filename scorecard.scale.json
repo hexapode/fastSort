@@ -2,7 +2,7 @@
   "mode": "native_interleaved_min",
   "seed": 42,
   "entries": {
-    "by_100m_100m": { "score": 0.787968, "hash": "34c50c8ec9e539130f8767cebd8a7968", "cand_ms": 107.395, "std_ms": 125.154 },
+    "by_100m_100m": { "score": 0.620455, "hash": "c6e07ddc07a0bc2e082d4d0d77c21818", "cand_ms": 82.501, "std_ms": 104.493 },
     "by_100m_10m": { "score": 0.657642, "hash": "2d585e6c6d7a135c96b32b94353c4121", "cand_ms": 69.640, "std_ms": 80.929 },
     "by_100m_1k": { "score": 0.784162, "hash": "1a501eb0a9c73754a651ddba37d812c7", "cand_ms": 99.921, "std_ms": 130.801 },
     "by_100m_1m": { "score": 0.783910, "hash": "941aca79efed4a47196e94f08e2ef03f", "cand_ms": 78.952, "std_ms": 104.315 },
