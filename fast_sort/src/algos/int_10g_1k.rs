@@ -96,6 +96,52 @@ fn radix(data: &mut [i64]) {
             ends[i] = sum;
         }
         for bucket in 0..256 {
+            let digit = |value: i64| ((((value as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+            while next[bucket] < ends[bucket] && digit(slice[next[bucket]]) == bucket {
+                next[bucket] += 1;
+            }
+            if ends[bucket] - next[bucket] >= 16 {
+                // Reserve source slots before starting independent carried
+                // cycles. Refill a finished lane from the unclaimed suffix.
+                let start = next[bucket];
+                let mut values = [0i64; 16];
+                values.copy_from_slice(&slice[start..start + 16]);
+                let mut holes: [usize; 16] = core::array::from_fn(|lane| start + lane);
+                let digit = |value: i64| ((((value as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+                let mut destinations = values.map(digit);
+                next[bucket] += 16;
+                let mut active = 16;
+                while active != 0 {
+                    for lane in 0..16 {
+                        if holes[lane] == usize::MAX {
+                            continue;
+                        }
+                        let dest = destinations[lane];
+                        if dest == bucket {
+                            slice[holes[lane]] = values[lane];
+                            while next[bucket] < ends[bucket]
+                                && digit(slice[next[bucket]]) == bucket
+                            {
+                                next[bucket] += 1;
+                            }
+                            if next[bucket] < ends[bucket] {
+                                holes[lane] = next[bucket];
+                                values[lane] = slice[next[bucket]];
+                                next[bucket] += 1;
+                                destinations[lane] = digit(values[lane]);
+                            } else {
+                                holes[lane] = usize::MAX;
+                                active -= 1;
+                            }
+                        } else {
+                            let slot = next[dest];
+                            values[lane] = core::mem::replace(&mut slice[slot], values[lane]);
+                            destinations[lane] = digit(values[lane]);
+                            next[dest] += 1;
+                        }
+                    }
+                }
+            }
             while next[bucket] < ends[bucket] {
                 let pos = next[bucket];
                 let dest = ((((slice[pos] as u64) ^ (1 << 63)) >> shift) & 255) as usize;
