@@ -15,8 +15,10 @@ where
         return;
     }
     let down = compare(&data[0], &data[1]) == Ordering::Greater;
-    let end = if down { scan_run::<T, F, true>(data, 0, 2, compare) }
-        else { scan_run::<T, F, false>(data, 0, 2, compare) };
+    let mut end = 2;
+    while end < n && (compare(&data[end - 1], &data[end]) == Ordering::Greater) == down {
+        end += 1;
+    }
     if end == n {
         if down {
             data.reverse();
@@ -69,8 +71,9 @@ where
             if hi < n {
                 let down = compare(&data[hi - 1], &data[hi]) == Ordering::Greater;
                 hi += 1;
-                hi = if down { scan_run::<T, F, true>(data, lo, hi, compare) }
-                    else { scan_run::<T, F, false>(data, lo, hi, compare) };
+                while hi < n && (compare(&data[hi - 1], &data[hi]) == Ordering::Greater) == down {
+                    hi += 1;
+                }
                 if down {
                     descending |= 1 << runs;
                 }
@@ -148,6 +151,7 @@ where
         }
     }
     if partly_ordered {
+        if extract_disorder(data, compare) { return; }
         ordered_pdqsort_by(data, compare);
     } else {
         pdqsort_by(data, compare);
@@ -1694,27 +1698,35 @@ where
     refs
 }
 
-// Specialize each run direction so the inner comparison batch has a constant predicate.
-#[inline(always)]
-fn scan_run<T, F: FnMut(&T, &T) -> Ordering, const DOWN: bool>(data: &[T], lo: usize, mut hi: usize, compare: &mut F) -> usize {
+// Keep an ordered prefix with bounded backtracking, then sort and merge rejects.
+#[inline(never)]
+fn extract_disorder<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) -> bool {
     let n = data.len();
-    while hi < n && (compare(&data[hi - 1], &data[hi]) == Ordering::Greater) == DOWN {
-        hi += 1;
-        if hi - lo == 17 {
-            while n - hi >= 8 {
-                let values: &[T; 9] = (&data[hi - 1..hi + 8]).try_into().unwrap();
-                let ordered = ((compare(&values[0], &values[1]) == Ordering::Greater) == DOWN)
-                    & ((compare(&values[1], &values[2]) == Ordering::Greater) == DOWN)
-                    & ((compare(&values[2], &values[3]) == Ordering::Greater) == DOWN)
-                    & ((compare(&values[3], &values[4]) == Ordering::Greater) == DOWN)
-                    & ((compare(&values[4], &values[5]) == Ordering::Greater) == DOWN)
-                    & ((compare(&values[5], &values[6]) == Ordering::Greater) == DOWN)
-                    & ((compare(&values[6], &values[7]) == Ordering::Greater) == DOWN)
-                    & ((compare(&values[7], &values[8]) == Ordering::Greater) == DOWN);
-                if !ordered { break; }
-                hi += 8;
-            }
+    let mut kept = 0usize;
+    for i in 0..n {
+        let mut at = kept;
+        let mut fits = true;
+        while at != 0 && compare(&data[at - 1], &data[i]) == Ordering::Greater {
+            if kept - at == 8 { fits = false; break; }
+            at -= 1;
         }
+        if fits {
+            data.swap(at, i);
+            kept = at + 1;
+        }
+        // Every swap preserves all values, so an aborted attempt can sort normally.
+        if i + 1 - kept > n / 4 { return false; }
     }
-    hi
+    if kept == n { return true; }
+    ordered_pdqsort_by(&mut data[kept..], compare);
+    if kept > 8192 {
+        let buffer_len = 4096;
+        let (buffer, rest) = data.split_at_mut(buffer_len);
+        merge_buffered(rest, kept - buffer_len, buffer, compare);
+        pdqsort_by(buffer, compare);
+        merge_runs(data, buffer_len, compare);
+    } else {
+        merge_runs(data, kept, compare);
+    }
+    true
 }
