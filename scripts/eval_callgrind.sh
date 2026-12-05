@@ -102,7 +102,8 @@ PY
       --D1=32768,8,64 \
       --LL=8388608,16,64 \
       --collect-atstart=no \
-      --toggle-collect="fast_sort::*" \
+      --toggle-collect="fast_sort::algos::${T}::sort_${T}" \
+      --toggle-collect="fast_sort::algos::${T}::sort_${T}<*" \
       --callgrind-out-file="$CG_OUT" \
       "$BIN" exec --target "$T" --seed "$SEED" >/dev/null 2>&1; then
     echo "  ERROR: ${T} failed or exceeded 250% timeout (${TIMEOUT_SECS}s)!" >&2
