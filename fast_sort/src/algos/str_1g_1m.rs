@@ -16,6 +16,7 @@ pub fn sort_str_1g_1m(data: &mut [&str], scratch: &mut [u8]) {
     // Pending buckets use a fixed stack. Overflow falls back to heapsort rather
     // than dropping work or recursing with data-dependent stack consumption.
     // Fixed workspace independent of input length, within the 256 KiB stack cap.
+    let mut local_scratch = [0u8; 192 * 1024];
     let mut stack = [(0usize, 0usize, 0usize); 512];
     let mut used = 1;
     stack[0] = (0, data.len(), 0);
@@ -23,8 +24,8 @@ pub fn sort_str_1g_1m(data: &mut [&str], scratch: &mut [u8]) {
         used -= 1;
         let (lo, hi, mut depth) = stack[used];
         let slice = &mut data[lo..hi];
-        if slice.len() > 32 && slice.len() <= (192 * 1024) / 5 {
-            buffered_leaf(slice, depth);
+        if slice.len() > 32 && slice.len() <= local_scratch.len() / 5 {
+            buffered_sort_str_1g_1m(slice, &mut local_scratch, depth);
             continue;
         }
         if slice.len() > 32 && slice.len() <= 65536 && scratch.len() / 5 >= slice.len() {
@@ -36,7 +37,8 @@ pub fn sort_str_1g_1m(data: &mut [&str], scratch: &mut [u8]) {
             continue;
         }
 
-        // Cache one UTF-8 radix digit per reference whenever caller scratch fits.
+        // Valid UTF-8 bytes are at most 244; byte + 1 and the end marker fit u8.
+        let wide_available = scratch.len() >= 49152;
         let cache = if scratch.len() >= slice.len() {
             &mut scratch[..slice.len()]
         } else {
@@ -81,10 +83,10 @@ pub fn sort_str_1g_1m(data: &mut [&str], scratch: &mut [u8]) {
         if ends[0] == slice.len() {
             continue;
         }
-        // Small observed alphabets allow two- or three-byte keys in fixed tables.
-        // Leaf storage lives in a separate call frame from the partition tables.
         let alphabet = ends.iter().filter(|&&count| count != 0).count();
-        if slice.len() >= 262144
+        if wide_available
+            && cache.is_empty()
+            && slice.len() >= 262144
             && slice.len() <= u32::MAX as usize
             && alphabet <= 16
             && wide_second_varies(slice, depth)
@@ -98,30 +100,19 @@ pub fn sort_str_1g_1m(data: &mut [&str], scratch: &mut [u8]) {
                 }
             }
             let bucket_count = alphabet * 256;
-            let mut wide_ends = [0u32; 4096];
-            let mut second = [16usize; 257];
-            let mut third = [16usize; 257];
-            let three = sampled_three_ranks(slice, depth, &mut second, &mut third)
-                && wide_partition::<true>(slice, &mut wide_ends, depth, &ranks, &second, &third);
-            if !three {
-                // An unseen sampled symbol aborts before moving any references.
-                wide_ends.fill(0);
-                wide_partition::<false>(slice, &mut wide_ends, depth, &ranks, &second, &third);
-            }
-            let child_depth = depth + if three { 3 } else { 2 };
+            wide_partition(slice, &mut scratch[..49152], depth, &ranks);
             let mut start = 0;
             for bucket in 0..bucket_count {
-                let end = wide_ends[bucket] as usize;
-                let terminal = if three {
-                    third[0] < 16 && bucket & 15 == third[0]
-                } else {
-                    bucket & 255 == 0
-                };
-                if end - start > 1 && !terminal {
+                let end = wide_get(scratch, bucket) as usize;
+                if end - start > 1 && bucket & 255 != 0 {
                     if end - start <= (192 * 1024) / 5 {
-                        buffered_leaf(&mut slice[start..end], child_depth);
+                        buffered_sort_str_1g_1m(
+                            &mut slice[start..end],
+                            &mut local_scratch,
+                            depth + 2,
+                        );
                     } else if used < stack.len() {
-                        stack[used] = (lo + start, lo + end, child_depth);
+                        stack[used] = (lo + start, lo + end, depth + 2);
                         used += 1;
                     } else {
                         heapsort(&mut slice[start..end]);
@@ -666,70 +657,39 @@ fn cached_digit(cache: &[u8], index: usize, value: &str, depth: usize) -> usize 
 }
 
 #[inline(always)]
-fn wide_digit<const THREE: bool>(
-    value: &str,
-    depth: usize,
-    ranks: &[usize; 257],
-    second: &[usize; 257],
-    third: &[usize; 257],
-) -> usize {
+fn wide_digit(value: &str, depth: usize, ranks: &[usize; 257]) -> usize {
     // The entry condition proves ranks are below 16. The mask also exposes the
     // fixed table bound to the optimizer without unchecked memory access.
-    if THREE {
-        ((ranks[digit(value, depth)] << 8)
-            | (second[digit(value, depth + 1)] << 4)
-            | third[digit(value, depth + 2)])
-            & 4095
-    } else {
-        ((ranks[digit(value, depth)] << 8) | digit(value, depth + 1)) & 4095
-    }
+    ((ranks[digit(value, depth)] << 8) | digit(value, depth + 1)) & 4095
 }
 #[inline(never)]
-fn wide_partition<const THREE: bool>(
-    data: &mut [&str],
-    ends: &mut [u32; 4096],
-    depth: usize,
-    ranks: &[usize; 257],
-    second: &[usize; 257],
-    third: &[usize; 257],
-) -> bool {
-    let mut next = [0u32; 4096];
-    let mut extra = [0u32; 4096];
+fn wide_partition(data: &mut [&str], scratch: &mut [u8], depth: usize, ranks: &[usize; 257]) {
+    scratch.fill(0);
+    let (ends, rest) = scratch.split_at_mut(16384);
+    let (next, extra) = rest.split_at_mut(16384);
     let mut chunks = data.chunks_exact(2);
     for values in &mut chunks {
-        if THREE
-            && values
-                .iter()
-                .any(|v| second[digit(v, depth + 1)] >= 16 || third[digit(v, depth + 2)] >= 16)
-        {
-            return false;
-        }
-        ends[wide_digit::<THREE>(values[0], depth, ranks, second, third)] += 1;
-        extra[wide_digit::<THREE>(values[1], depth, ranks, second, third)] += 1;
+        wide_inc(ends, wide_digit(values[0], depth, ranks));
+        wide_inc(extra, wide_digit(values[1], depth, ranks));
     }
-    for &value in chunks.remainder() {
-        if THREE && (second[digit(value, depth + 1)] >= 16 || third[digit(value, depth + 2)] >= 16)
-        {
-            return false;
-        }
-        ends[wide_digit::<THREE>(value, depth, ranks, second, third)] += 1;
+    for value in chunks.remainder() {
+        wide_inc(ends, wide_digit(value, depth, ranks));
     }
     let mut sum = 0u32;
     for bucket in 0..4096 {
-        next[bucket] = sum;
-        sum += ends[bucket] + extra[bucket];
-        ends[bucket] = sum;
+        wide_set(next, bucket, sum);
+        sum += wide_get(ends, bucket) + wide_get(extra, bucket);
+        wide_set(ends, bucket, sum);
     }
     for bucket in 0..4096 {
-        let end = ends[bucket] as usize;
-        let mut cursor = next[bucket] as usize;
+        let end = wide_get(ends, bucket) as usize;
+        let mut cursor = wide_get(next, bucket) as usize;
         if end - cursor >= 32 {
             let mut holes: [usize; 32] = core::array::from_fn(|i| cursor + i);
             let mut values: [&str; 32] = core::array::from_fn(|i| data[cursor + i]);
-            let mut destinations =
-                values.map(|v| wide_digit::<THREE>(v, depth, ranks, second, third));
+            let mut destinations = values.map(|v| wide_digit(v, depth, ranks));
             cursor += 32;
-            next[bucket] = cursor as u32;
+            wide_set(next, bucket, cursor as u32);
             let mut active = 32;
             while active != 0 {
                 for lane in 0..32 {
@@ -739,50 +699,44 @@ fn wide_partition<const THREE: bool>(
                     let dest = destinations[lane] & 4095;
                     if dest == bucket {
                         data[holes[lane]] = values[lane];
-                        cursor = next[bucket] as usize;
-                        while cursor < end
-                            && wide_digit::<THREE>(data[cursor], depth, ranks, second, third)
-                                == bucket
-                        {
+                        cursor = wide_get(next, bucket) as usize;
+                        while cursor < end && wide_digit(data[cursor], depth, ranks) == bucket {
                             cursor += 1;
                         }
                         if cursor < end {
                             holes[lane] = cursor;
                             values[lane] = data[cursor];
-                            destinations[lane] =
-                                wide_digit::<THREE>(values[lane], depth, ranks, second, third);
+                            destinations[lane] = wide_digit(values[lane], depth, ranks);
                             cursor += 1;
                         } else {
                             holes[lane] = usize::MAX;
                             active -= 1;
                         }
-                        next[bucket] = cursor as u32;
+                        wide_set(next, bucket, cursor as u32);
                     } else {
-                        let pos = next[dest] as usize;
+                        let pos = wide_get(next, dest) as usize;
                         values[lane] = core::mem::replace(&mut data[pos], values[lane]);
-                        next[dest] += 1;
-                        destinations[lane] =
-                            wide_digit::<THREE>(values[lane], depth, ranks, second, third);
+                        wide_inc(next, dest);
+                        destinations[lane] = wide_digit(values[lane], depth, ranks);
                     }
                 }
             }
         }
-        cursor = next[bucket] as usize;
+        cursor = wide_get(next, bucket) as usize;
         while cursor < end {
             let mut value = data[cursor];
-            let mut dest = wide_digit::<THREE>(value, depth, ranks, second, third);
+            let mut dest = wide_digit(value, depth, ranks);
             while dest != bucket {
-                let pos = next[dest] as usize;
+                let pos = wide_get(next, dest) as usize;
                 value = core::mem::replace(&mut data[pos], value);
-                next[dest] += 1;
-                dest = wide_digit::<THREE>(value, depth, ranks, second, third);
+                wide_inc(next, dest);
+                dest = wide_digit(value, depth, ranks);
             }
             data[cursor] = value;
             cursor += 1;
-            next[bucket] = cursor as u32;
+            wide_set(next, bucket, cursor as u32);
         }
     }
-    true
 }
 
 // Sampling chooses only the radix width; both paths sort every value exactly.
@@ -802,55 +756,14 @@ fn wide_second_varies(data: &[&str], depth: usize) -> bool {
 }
 
 #[inline(always)]
-fn buffered_leaf(data: &mut [&str], depth: usize) {
-    // Small leaves need not clear the maximum workspace on every call.
-    if data.len() <= 4096 / 5 {
-        buffered_leaf_with::<4096>(data, depth);
-    } else if data.len() <= 32768 / 5 {
-        buffered_leaf_with::<32768>(data, depth);
-    } else {
-        buffered_leaf_with::<{ 192 * 1024 }>(data, depth);
-    }
+fn wide_get(table: &[u8], index: usize) -> u32 {
+    u32::from_ne_bytes(table[index * 4..index * 4 + 4].try_into().unwrap())
 }
-
-#[inline(never)]
-fn buffered_leaf_with<const N: usize>(data: &mut [&str], depth: usize) {
-    let mut scratch = [0u8; N];
-    buffered_sort_str_1g_1m(data, &mut scratch, depth);
+#[inline(always)]
+fn wide_set(table: &mut [u8], index: usize, value: u32) {
+    table[index * 4..index * 4 + 4].copy_from_slice(&value.to_ne_bytes());
 }
-
-// The histogram validates every sampled rank before the first permutation.
-fn sampled_three_ranks(
-    data: &[&str],
-    depth: usize,
-    second: &mut [usize; 257],
-    third: &mut [usize; 257],
-) -> bool {
-    let mut counts = [0usize; 2];
-    for i in 0..128 {
-        let value = data[i * (data.len() / 128)];
-        for (which, map) in [&mut *second, &mut *third].into_iter().enumerate() {
-            let d = digit(value, depth + which + 1);
-            if map[d] == 16 {
-                counts[which] += 1;
-                if counts[which] > 16 {
-                    return false;
-                }
-                map[d] = 0;
-            }
-        }
-    }
-    if counts[1] < 2 {
-        return false;
-    }
-    for map in [second, third] {
-        let mut rank = 0;
-        for value in map.iter_mut() {
-            if *value != 16 {
-                *value = rank;
-                rank += 1;
-            }
-        }
-    }
-    true
+#[inline(always)]
+fn wide_inc(table: &mut [u8], index: usize) {
+    wide_set(table, index, wide_get(table, index) + 1);
 }
