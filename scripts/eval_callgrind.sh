@@ -71,7 +71,7 @@ entry = data.get("entries", {}).get(sys.argv[2])
 if entry:
     wall = float(entry.get("wall_secs", 0.0))
     timeout_s = max(120, math.ceil(wall * 2.5)) if wall > 0 else 2400
-    if entry.get("hash") == sys.argv[3]:
+    if entry.get("collection") == "entry_v1" and entry.get("hash") == sys.argv[3]:
         print(f"CACHED {entry['score']:.6f} {wall:.2f} {timeout_s}")
     else:
         print(f"RUN 0.0 {wall:.2f} {timeout_s}")
@@ -94,6 +94,8 @@ PY
   local T_START T_END WALL_SECS
   T_START="$(python3 -c 'import time; print(time.monotonic())')"
 
+  # Toggle only at the public entry point. Matching nested helpers toggles
+  # collection off inside the sort and undercounts non-inlined algorithm work.
   if ! timeout --kill-after=10 "${TIMEOUT_SECS}" \
     $NO_ASLR valgrind --tool=callgrind \
       --cache-sim=yes \
@@ -102,7 +104,7 @@ PY
       --D1=32768,8,64 \
       --LL=8388608,16,64 \
       --collect-atstart=no \
-      --toggle-collect="fast_sort::*" \
+      --toggle-collect="fast_sort::algos::${T}::sort_${T}" \
       --callgrind-out-file="$CG_OUT" \
       "$BIN" exec --target "$T" --seed "$SEED" >/dev/null 2>&1; then
     echo "  ERROR: ${T} failed or exceeded 250% timeout (${TIMEOUT_SECS}s)!" >&2
@@ -125,12 +127,14 @@ with open(sys.argv[1]) as f:
             break
 m = dict(zip(events, summary))
 ir = m.get("Ir", 0)
+if ir <= 0:
+    raise SystemExit("ERROR: Callgrind collected no instructions; check the entry selector")
 l1 = m.get("D1mr", 0) + m.get("D1mw", 0) + m.get("I1mr", 0)
 ll = m.get("DLmr", 0) + m.get("DLmw", 0) + m.get("ILmr", 0)
 br = m.get("Bcm", 0) + m.get("Bim", 0)
 print(f"{ir + 10 * l1 + 100 * ll + 20 * br:.6f}")
 PY
-)"
+)" || return 1
   printf "  %-16s -> %s est. cycles (%ss, limit=%ss) [EVALUATED]\n" "$T" "$EST_CYCLES" "$WALL_SECS" "$TIMEOUT_SECS"
   printf '%s %s %s EVALUATED\n' "$EST_CYCLES" "$CUR_HASH" "$WALL_SECS" > "$TMP_DIR/${T}.res"
 }
@@ -162,6 +166,7 @@ for res_path in sorted(glob.glob(os.path.join(tmp_dir, "*.res"))):
         "score": float(score_s),
         "hash": h,
         "wall_secs": float(wall_s),
+        "collection": "entry_v1",
     }
     if mode == "CACHED":
         cached += 1
@@ -170,7 +175,7 @@ for res_path in sorted(glob.glob(os.path.join(tmp_dir, "*.res"))):
 
 lines = [
     "{",
-    '  "mode": "callgrind_estimated_cycles",',
+    '  "mode": "callgrind_entry_estimated_cycles",',
     f'  "seed": {seed},',
     '  "entries": {',
 ]
@@ -179,7 +184,7 @@ for idx, k in enumerate(keys):
     e = entries[k]
     comma = "," if idx + 1 < len(keys) else ""
     lines.append(
-        f'    "{k}": {{ "score": {e["score"]:.6f}, "hash": "{e["hash"]}", "wall_secs": {e.get("wall_secs", 0.0):.2f} }}{comma}'
+        f'    "{k}": {{ "score": {e["score"]:.6f}, "hash": "{e["hash"]}", "wall_secs": {e.get("wall_secs", 0.0):.2f}, "collection": "{e.get("collection", "legacy")}" }}{comma}'
     )
 lines.extend(["  }", "}", ""])
 open(out_json, "w").write("\n".join(lines))
