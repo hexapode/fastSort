@@ -46,6 +46,25 @@ where
         lo = hi;
     }
     if lo == n {
+        // Choose a block width that keeps the fixed bitmap within 64 KiB.
+        let block = if n <= 134217728 {
+            256
+        } else if n <= 268435456 {
+            512
+        } else {
+            1024
+        };
+        if descending == 0
+            && runs > 1
+            && n >= 4096
+            && n <= 536870912
+            && ends[1] % block == 0
+            && (1..=runs).all(|r| ends[r] == r * ends[1])
+            && interleave_blocked(data, ends[1], runs, block, compare)
+        {
+            return;
+        }
+
         for r in 0..runs {
             if descending & (1 << r) != 0 {
                 data[ends[r]..ends[r + 1]].reverse();
@@ -139,16 +158,18 @@ where
     }
     // A bounded insertion pass repairs sparse local disorder in linear work.
     // Probe first so random inputs do not pay for a failed full repair pass.
+    let mut partly_ordered = false;
     if n >= 4096 {
         let stride = (n - 1) / 256;
         let mut inversions = 0;
         for i in 1..=256 {
             let pos = i * stride;
             inversions += (compare(&data[pos], &data[pos - 1]) == Ordering::Less) as usize;
-            if inversions > 8 {
+            if inversions > 64 {
                 break;
             }
         }
+        partly_ordered = inversions <= 64;
         if inversions <= 8 {
             let mut remaining = n / 2;
             let mut repaired = true;
@@ -169,6 +190,7 @@ where
             }
         }
     }
+    if partly_ordered && extract_disorder(data, compare) { return; }
     // Preserve partial-insertion quicksort's advantage on nearly ordered data.
     // Short initial runs are only a hint: sample_sort performs a second probe.
     if !large && lo < 96 && n >= 4096 && n <= u32::MAX as usize && scratch.len() / 5 >= n {
@@ -915,4 +937,98 @@ fn merge_buffered<T, F: FnMut(&T, &T) -> Ordering>(
             count += 1;
         }
     }
+}
+
+#[inline(never)]
+fn extract_disorder<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) -> bool {
+    let n = data.len();
+    let mut kept = 0usize;
+    for i in 0..n {
+        let mut at = kept;
+        let mut fits = true;
+        while at != 0 && compare(&data[at - 1], &data[i]) == Ordering::Greater {
+            if kept - at == 8 { fits = false; break; }
+            at -= 1;
+        }
+        if fits {
+            data.swap(at, i);
+            kept = at + 1;
+        }
+        // Every swap preserves all values, so an aborted attempt can sort normally.
+        if i + 1 - kept > n / 4 { return false; }
+    }
+    if kept == n { return true; }
+    pdqsort_by(&mut data[kept..], compare);
+    if kept > 16384 {
+        let buffer_len = 8192;
+        let (buffer, rest) = data.split_at_mut(buffer_len);
+        merge_buffered(rest, kept - buffer_len, buffer, compare);
+        pdqsort_by(buffer, compare);
+        merge_runs(data, buffer_len, compare);
+    } else {
+        merge_runs(data, kept, compare);
+    }
+    true
+}
+
+// Verify the complete proposed output before moving values. Transpose blocks
+// first, then interleave within each cache-sized block group.
+#[inline(never)]
+fn interleave_blocked<T, F: FnMut(&T, &T) -> Ordering>(
+    data: &mut [T],
+    run_len: usize,
+    runs: usize,
+    block: usize,
+    compare: &mut F,
+) -> bool {
+    let mut previous = 0;
+    for column in 0..run_len {
+        for run in 0..runs {
+            let next = run * run_len + column;
+            if next != 0 && compare(&data[previous], &data[next]) == Ordering::Greater {
+                return false;
+            }
+            previous = next;
+        }
+    }
+    let columns = run_len / block;
+    let blocks = data.len() / block;
+    let mut visited = [0u64; 8192];
+    for start in 0..blocks {
+        if visited[start / 64] & (1u64 << (start % 64)) != 0 {
+            continue;
+        }
+        let mut at = start;
+        loop {
+            visited[at / 64] |= 1u64 << (at % 64);
+            let next = (at % runs) * columns + at / runs;
+            if next == start {
+                break;
+            }
+            let lo = at.min(next) * block;
+            let hi = at.max(next) * block;
+            let (front, back) = data.split_at_mut(hi);
+            front[lo..lo + block].swap_with_slice(&mut back[..block]);
+            at = next;
+        }
+    }
+    for chunk in data.chunks_exact_mut(runs * block) {
+        let mut visited = [0u64; 256];
+        for start in 0..chunk.len() {
+            if visited[start / 64] & (1u64 << (start % 64)) != 0 {
+                continue;
+            }
+            let mut at = start;
+            loop {
+                visited[at / 64] |= 1u64 << (at % 64);
+                let next = (at % runs) * block + at / runs;
+                if next == start {
+                    break;
+                }
+                chunk.swap(at, next);
+                at = next;
+            }
+        }
+    }
+    true
 }
