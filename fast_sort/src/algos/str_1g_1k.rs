@@ -878,10 +878,7 @@ fn cached_prefix_sort(data: &mut [&str], scratch: &mut [u8], initial_depth: usiz
     let mut distinct = 0;
     for i in 0..64 {
         let suffix = &data[i * (n - 1) / 63].as_bytes()[depth..];
-        let mut bytes = [0u8; 4];
-        let len = suffix.len().min(4);
-        bytes[..len].copy_from_slice(&suffix[..len]);
-        let key = u32::from_be_bytes(bytes);
+        let key = prefix_key4(suffix);
         if !sample[..distinct].contains(&key) {
             sample[distinct] = key;
             distinct += 1;
@@ -898,10 +895,7 @@ fn cached_prefix_sort(data: &mut [&str], scratch: &mut [u8], initial_depth: usiz
     let mut first = 0u32;
     for (i, value) in data.iter().enumerate() {
         let suffix = &value.as_bytes()[depth..];
-        let mut bytes = [0u8; 4];
-        let len = suffix.len().min(4);
-        bytes[..len].copy_from_slice(&suffix[..len]);
-        let key = u32::from_be_bytes(bytes);
+        let key = prefix_key4(suffix);
         if i == 0 {
             first = key;
         }
@@ -1014,5 +1008,16 @@ fn prefix_index_sift(indices: &mut [u8], mut root: usize, end: usize, data: &[&s
         }
         prefix_index_swap(indices, root, child);
         root = child;
+    }
+}
+
+#[inline(always)]
+fn prefix_key4(suffix: &[u8]) -> u32 {
+    if suffix.len() >= 4 {
+        u32::from_be_bytes(suffix[..4].try_into().unwrap())
+    } else {
+        let mut bytes = [0u8; 4];
+        bytes[..suffix.len()].copy_from_slice(suffix);
+        u32::from_be_bytes(bytes)
     }
 }
