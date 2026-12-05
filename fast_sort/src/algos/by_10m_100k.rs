@@ -15,33 +15,8 @@ where
         return;
     }
     let down = compare(&data[0], &data[1]) == Ordering::Greater;
-    let mut end = 2;
-    while end < n && (compare(&data[end - 1], &data[end]) == Ordering::Greater) == down {
-        end += 1;
-        if end - 0 == 17 {
-            while n - end >= 16 {
-                let values: &[T; 17] = (&data[end - 1..end + 16]).try_into().unwrap();
-                let ordered = ((compare(&values[0], &values[1]) == Ordering::Greater) == down)
-                    & ((compare(&values[1], &values[2]) == Ordering::Greater) == down)
-                    & ((compare(&values[2], &values[3]) == Ordering::Greater) == down)
-                    & ((compare(&values[3], &values[4]) == Ordering::Greater) == down)
-                    & ((compare(&values[4], &values[5]) == Ordering::Greater) == down)
-                    & ((compare(&values[5], &values[6]) == Ordering::Greater) == down)
-                    & ((compare(&values[6], &values[7]) == Ordering::Greater) == down)
-                    & ((compare(&values[7], &values[8]) == Ordering::Greater) == down)
-                    & ((compare(&values[8], &values[9]) == Ordering::Greater) == down)
-                    & ((compare(&values[9], &values[10]) == Ordering::Greater) == down)
-                    & ((compare(&values[10], &values[11]) == Ordering::Greater) == down)
-                    & ((compare(&values[11], &values[12]) == Ordering::Greater) == down)
-                    & ((compare(&values[12], &values[13]) == Ordering::Greater) == down)
-                    & ((compare(&values[13], &values[14]) == Ordering::Greater) == down)
-                    & ((compare(&values[14], &values[15]) == Ordering::Greater) == down)
-                    & ((compare(&values[15], &values[16]) == Ordering::Greater) == down);
-                if !ordered { break; }
-                end += 16;
-            }
-        }
-    }
+    let end = if down { scan_run::<T, F, true>(data, 0, 2, compare) }
+        else { scan_run::<T, F, false>(data, 0, 2, compare) };
     if end == n {
         if down {
             data.reverse();
@@ -94,32 +69,8 @@ where
             if hi < n {
                 let down = compare(&data[hi - 1], &data[hi]) == Ordering::Greater;
                 hi += 1;
-                while hi < n && (compare(&data[hi - 1], &data[hi]) == Ordering::Greater) == down {
-                    hi += 1;
-                    if hi - lo == 17 {
-                        while n - hi >= 16 {
-                            let values: &[T; 17] = (&data[hi - 1..hi + 16]).try_into().unwrap();
-                            let ordered = ((compare(&values[0], &values[1]) == Ordering::Greater) == down)
-                                & ((compare(&values[1], &values[2]) == Ordering::Greater) == down)
-                                & ((compare(&values[2], &values[3]) == Ordering::Greater) == down)
-                                & ((compare(&values[3], &values[4]) == Ordering::Greater) == down)
-                                & ((compare(&values[4], &values[5]) == Ordering::Greater) == down)
-                                & ((compare(&values[5], &values[6]) == Ordering::Greater) == down)
-                                & ((compare(&values[6], &values[7]) == Ordering::Greater) == down)
-                                & ((compare(&values[7], &values[8]) == Ordering::Greater) == down)
-                                & ((compare(&values[8], &values[9]) == Ordering::Greater) == down)
-                                & ((compare(&values[9], &values[10]) == Ordering::Greater) == down)
-                                & ((compare(&values[10], &values[11]) == Ordering::Greater) == down)
-                                & ((compare(&values[11], &values[12]) == Ordering::Greater) == down)
-                                & ((compare(&values[12], &values[13]) == Ordering::Greater) == down)
-                                & ((compare(&values[13], &values[14]) == Ordering::Greater) == down)
-                                & ((compare(&values[14], &values[15]) == Ordering::Greater) == down)
-                                & ((compare(&values[15], &values[16]) == Ordering::Greater) == down);
-                            if !ordered { break; }
-                            hi += 16;
-                        }
-                    }
-                }
+                hi = if down { scan_run::<T, F, true>(data, lo, hi, compare) }
+                    else { scan_run::<T, F, false>(data, lo, hi, compare) };
                 if down {
                     descending |= 1 << runs;
                 }
@@ -1741,4 +1692,29 @@ where
         _ => {}
     }
     refs
+}
+
+// Specialize each run direction so the inner comparison batch has a constant predicate.
+#[inline(always)]
+fn scan_run<T, F: FnMut(&T, &T) -> Ordering, const DOWN: bool>(data: &[T], lo: usize, mut hi: usize, compare: &mut F) -> usize {
+    let n = data.len();
+    while hi < n && (compare(&data[hi - 1], &data[hi]) == Ordering::Greater) == DOWN {
+        hi += 1;
+        if hi - lo == 17 {
+            while n - hi >= 8 {
+                let values: &[T; 9] = (&data[hi - 1..hi + 8]).try_into().unwrap();
+                let ordered = ((compare(&values[0], &values[1]) == Ordering::Greater) == DOWN)
+                    & ((compare(&values[1], &values[2]) == Ordering::Greater) == DOWN)
+                    & ((compare(&values[2], &values[3]) == Ordering::Greater) == DOWN)
+                    & ((compare(&values[3], &values[4]) == Ordering::Greater) == DOWN)
+                    & ((compare(&values[4], &values[5]) == Ordering::Greater) == DOWN)
+                    & ((compare(&values[5], &values[6]) == Ordering::Greater) == DOWN)
+                    & ((compare(&values[6], &values[7]) == Ordering::Greater) == DOWN)
+                    & ((compare(&values[7], &values[8]) == Ordering::Greater) == DOWN);
+                if !ordered { break; }
+                hi += 8;
+            }
+        }
+    }
+    hi
 }
