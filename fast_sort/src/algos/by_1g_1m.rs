@@ -48,6 +48,17 @@ where
         lo = hi;
     }
     if lo == n {
+        // The fixed 64 KiB bitmap covers at most 2^19 blocks of 256 values.
+        if descending == 0
+            && runs > 1
+            && n >= 4096
+            && n / 256 <= 524288
+            && ends[1] % 256 == 0
+            && (1..=runs).all(|r| ends[r] == r * ends[1])
+            && interleave_blocked(data, ends[1], runs, compare)
+        {
+            return;
+        }
         for r in 0..runs {
             if descending & (1 << r) != 0 {
                 data[ends[r]..ends[r + 1]].reverse();
@@ -948,6 +959,68 @@ fn extract_disorder<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &m
         merge_runs(data, buffer_len, compare);
     } else {
         merge_runs(data, kept, compare);
+    }
+    true
+}
+
+// Verify the complete proposed output before moving values. Transpose blocks
+// first, then interleave within each cache-sized block group.
+#[inline(never)]
+fn interleave_blocked<T, F: FnMut(&T, &T) -> Ordering>(
+    data: &mut [T],
+    run_len: usize,
+    runs: usize,
+    compare: &mut F,
+) -> bool {
+    let mut previous = 0;
+    for column in 0..run_len {
+        for run in 0..runs {
+            let next = run * run_len + column;
+            if next != 0 && compare(&data[previous], &data[next]) == Ordering::Greater {
+                return false;
+            }
+            previous = next;
+        }
+    }
+    const BLOCK: usize = 256;
+    let columns = run_len / BLOCK;
+    let blocks = data.len() / BLOCK;
+    let mut visited = [0u64; 8192];
+    for start in 0..blocks {
+        if visited[start / 64] & (1u64 << (start % 64)) != 0 {
+            continue;
+        }
+        let mut at = start;
+        loop {
+            visited[at / 64] |= 1u64 << (at % 64);
+            let next = (at % runs) * columns + at / runs;
+            if next == start {
+                break;
+            }
+            let lo = at.min(next) * BLOCK;
+            let hi = at.max(next) * BLOCK;
+            let (front, back) = data.split_at_mut(hi);
+            front[lo..lo + BLOCK].swap_with_slice(&mut back[..BLOCK]);
+            at = next;
+        }
+    }
+    for chunk in data.chunks_exact_mut(runs * BLOCK) {
+        let mut visited = [0u64; 64];
+        for start in 0..chunk.len() {
+            if visited[start / 64] & (1u64 << (start % 64)) != 0 {
+                continue;
+            }
+            let mut at = start;
+            loop {
+                visited[at / 64] |= 1u64 << (at % 64);
+                let next = (at % runs) * BLOCK + at / runs;
+                if next == start {
+                    break;
+                }
+                chunk.swap(at, next);
+                at = next;
+            }
+        }
     }
     true
 }
