@@ -16,6 +16,7 @@ pub fn sort_int_1g_10m(data: &mut [i64], scratch: &mut [u8]) {
         insertion(data);
         return;
     }
+    if data.len() >= 4096 && sampled_nearly_sorted(data) && partial_insertion(data, data.len() / 2) { return; }
     let mut min = data[0];
     let mut max = min;
     for &x in data.iter() {
@@ -126,6 +127,52 @@ fn radix(data: &mut [i64], scratch: &mut [u8]) {
             ends[i] = sum;
         }
         for bucket in 0..256 {
+            let digit = |value: i64| ((((value as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+            while next[bucket] < ends[bucket] && digit(slice[next[bucket]]) == bucket {
+                next[bucket] += 1;
+            }
+            if ends[bucket] - next[bucket] >= 16 {
+                // Reserve source slots before starting independent carried
+                // cycles. Refill a finished lane from the unclaimed suffix.
+                let start = next[bucket];
+                let mut values = [0i64; 16];
+                values.copy_from_slice(&slice[start..start + 16]);
+                let mut holes: [usize; 16] = core::array::from_fn(|lane| start + lane);
+                let digit = |value: i64| ((((value as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+                let mut destinations = values.map(digit);
+                next[bucket] += 16;
+                let mut active = 16;
+                while active != 0 {
+                    for lane in 0..16 {
+                        if holes[lane] == usize::MAX {
+                            continue;
+                        }
+                        let dest = destinations[lane];
+                        if dest == bucket {
+                            slice[holes[lane]] = values[lane];
+                            while next[bucket] < ends[bucket]
+                                && digit(slice[next[bucket]]) == bucket
+                            {
+                                next[bucket] += 1;
+                            }
+                            if next[bucket] < ends[bucket] {
+                                holes[lane] = next[bucket];
+                                values[lane] = slice[next[bucket]];
+                                next[bucket] += 1;
+                                destinations[lane] = digit(values[lane]);
+                            } else {
+                                holes[lane] = usize::MAX;
+                                active -= 1;
+                            }
+                        } else {
+                            let slot = next[dest];
+                            values[lane] = core::mem::replace(&mut slice[slot], values[lane]);
+                            destinations[lane] = digit(values[lane]);
+                            next[dest] += 1;
+                        }
+                    }
+                }
+            }
             while next[bucket] < ends[bucket] {
                 let pos = next[bucket];
                 let dest = ((((slice[pos] as u64) ^ (1 << 63)) >> shift) & 255) as usize;
@@ -222,4 +269,46 @@ fn buffered_radix(data: &mut [i64], scratch: &mut [u8], different: u64) {
             *x = i64::from_ne_bytes(bytes.try_into().unwrap());
         }
     }
+}
+
+#[inline(always)]
+fn sampled_nearly_sorted(data: &[i64]) -> bool {
+    // Sampling selects a bounded repair attempt; it never establishes sortedness.
+    let stride = (data.len() - 1) / 256;
+    let mut inversions = 0;
+    for sample in 0..256 {
+        let i = 1 + sample * stride;
+        // Repeated ascending runs can have few adjacent inversions. Reject
+        // sampled decreases or ties across runs before paying for repair.
+        if sample != 0 && data[i - stride] >= data[i] {
+            return false;
+        }
+        if data[i - 1] > data[i] {
+            inversions += 1;
+            if inversions > 8 {
+                return false;
+            }
+        }
+    }
+    true
+}
+#[inline(always)]
+fn partial_insertion(data: &mut [i64], budget: usize) -> bool {
+    let mut moves = 0;
+    for i in 1..data.len() {
+        let value = data[i];
+        let mut j = i;
+        while j > 0 && value < data[j - 1] {
+            data[j] = data[j - 1];
+            j -= 1;
+            moves += 1;
+        }
+        data[j] = value;
+        // Complete each insertion before aborting, preserving every input value.
+        // Work is bounded by the budget plus at most one input-length insertion.
+        if moves > budget {
+            return false;
+        }
+    }
+    true
 }
