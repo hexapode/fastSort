@@ -95,7 +95,7 @@ pub fn sort_str_100m_100m(data: &mut [&str], scratch: &mut [u8]) {
             }
             let bucket_count = alphabet * 256;
             let mut wide_ends = [0u32; 4096];
-            wide_partition(slice, &mut wide_ends, depth, &ranks);
+            wide_partition(slice, &mut wide_ends, depth, &ranks, scratch);
             let mut start = 0;
             for bucket in 0..bucket_count {
                 let end = wide_ends[bucket] as usize;
@@ -659,16 +659,36 @@ fn wide_digit(value: &str, depth: usize, ranks: &[usize; 257]) -> usize {
     ((ranks[digit(value, depth)] << 8) | digit(value, depth + 1)) & 4095
 }
 #[inline(never)]
-fn wide_partition(data: &mut [&str], ends: &mut [u32; 4096], depth: usize, ranks: &[usize; 257]) {
+fn wide_partition(data: &mut [&str], ends: &mut [u32; 4096], depth: usize, ranks: &[usize; 257], scratch: &mut [u8]) {
+    // Partition cursors consume each original position once and advance past
+    // every write. Cached digits therefore describe displaced originals and
+    // need no updates while references move through the cycles.
+    let cache = if scratch.len() / 2 >= data.len() {
+        &mut scratch[..data.len() * 2]
+    } else {
+        &mut scratch[..0]
+    };
     let mut next = [0u32; 4096];
     let mut extra = [0u32; 4096];
     let mut chunks = data.chunks_exact(2);
+    let mut index = 0;
     for values in &mut chunks {
-        ends[wide_digit(values[0], depth, ranks)] += 1;
-        extra[wide_digit(values[1], depth, ranks)] += 1;
+        let first = wide_digit(values[0], depth, ranks);
+        let second = wide_digit(values[1], depth, ranks);
+        ends[first] += 1;
+        extra[second] += 1;
+        if !cache.is_empty() {
+            cache[index * 2..index * 2 + 2].copy_from_slice(&(first as u16).to_ne_bytes());
+            cache[index * 2 + 2..index * 2 + 4].copy_from_slice(&(second as u16).to_ne_bytes());
+        }
+        index += 2;
     }
     for value in chunks.remainder() {
-        ends[wide_digit(value, depth, ranks)] += 1;
+        let bucket = wide_digit(value, depth, ranks);
+        ends[bucket] += 1;
+        if !cache.is_empty() {
+            cache[index * 2..index * 2 + 2].copy_from_slice(&(bucket as u16).to_ne_bytes());
+        }
     }
     let mut sum = 0u32;
     for bucket in 0..4096 {
@@ -682,7 +702,7 @@ fn wide_partition(data: &mut [&str], ends: &mut [u32; 4096], depth: usize, ranks
         if end - cursor >= 32 {
             let mut holes: [usize; 32] = core::array::from_fn(|i| cursor + i);
             let mut values: [&str; 32] = core::array::from_fn(|i| data[cursor + i]);
-            let mut destinations = values.map(|v| wide_digit(v, depth, ranks));
+            let mut destinations: [usize; 32] = core::array::from_fn(|i| cached_wide_digit(cache, holes[i], values[i], depth, ranks));
             cursor += 32;
             next[bucket] = cursor as u32;
             let mut active = 32;
@@ -695,13 +715,13 @@ fn wide_partition(data: &mut [&str], ends: &mut [u32; 4096], depth: usize, ranks
                     if dest == bucket {
                         data[holes[lane]] = values[lane];
                         cursor = next[bucket] as usize;
-                        while cursor < end && wide_digit(data[cursor], depth, ranks) == bucket {
+                        while cursor < end && cached_wide_digit(cache, cursor, data[cursor], depth, ranks) == bucket {
                             cursor += 1;
                         }
                         if cursor < end {
                             holes[lane] = cursor;
                             values[lane] = data[cursor];
-                            destinations[lane] = wide_digit(values[lane], depth, ranks);
+                            destinations[lane] = cached_wide_digit(cache, cursor, values[lane], depth, ranks);
                             cursor += 1;
                         } else {
                             holes[lane] = usize::MAX;
@@ -712,7 +732,7 @@ fn wide_partition(data: &mut [&str], ends: &mut [u32; 4096], depth: usize, ranks
                         let pos = next[dest] as usize;
                         values[lane] = core::mem::replace(&mut data[pos], values[lane]);
                         next[dest] += 1;
-                        destinations[lane] = wide_digit(values[lane], depth, ranks);
+                        destinations[lane] = cached_wide_digit(cache, pos, values[lane], depth, ranks);
                     }
                 }
             }
@@ -720,17 +740,26 @@ fn wide_partition(data: &mut [&str], ends: &mut [u32; 4096], depth: usize, ranks
         cursor = next[bucket] as usize;
         while cursor < end {
             let mut value = data[cursor];
-            let mut dest = wide_digit(value, depth, ranks);
+            let mut dest = cached_wide_digit(cache, cursor, value, depth, ranks);
             while dest != bucket {
                 let pos = next[dest] as usize;
                 value = core::mem::replace(&mut data[pos], value);
                 next[dest] += 1;
-                dest = wide_digit(value, depth, ranks);
+                dest = cached_wide_digit(cache, pos, value, depth, ranks);
             }
             data[cursor] = value;
             cursor += 1;
             next[bucket] = cursor as u32;
         }
+    }
+}
+
+#[inline(always)]
+fn cached_wide_digit(cache: &[u8], index: usize, value: &str, depth: usize, ranks: &[usize; 257]) -> usize {
+    if cache.is_empty() {
+        wide_digit(value, depth, ranks)
+    } else {
+        u16::from_ne_bytes(cache[index * 2..index * 2 + 2].try_into().unwrap()) as usize
     }
 }
 
