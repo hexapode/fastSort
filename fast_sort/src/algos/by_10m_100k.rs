@@ -18,6 +18,29 @@ where
     let mut end = 2;
     while end < n && (compare(&data[end - 1], &data[end]) == Ordering::Greater) == down {
         end += 1;
+        if end - 0 == 17 {
+            while n - end >= 16 {
+                let values: &[T; 17] = (&data[end - 1..end + 16]).try_into().unwrap();
+                let ordered = ((compare(&values[0], &values[1]) == Ordering::Greater) == down)
+                    & ((compare(&values[1], &values[2]) == Ordering::Greater) == down)
+                    & ((compare(&values[2], &values[3]) == Ordering::Greater) == down)
+                    & ((compare(&values[3], &values[4]) == Ordering::Greater) == down)
+                    & ((compare(&values[4], &values[5]) == Ordering::Greater) == down)
+                    & ((compare(&values[5], &values[6]) == Ordering::Greater) == down)
+                    & ((compare(&values[6], &values[7]) == Ordering::Greater) == down)
+                    & ((compare(&values[7], &values[8]) == Ordering::Greater) == down)
+                    & ((compare(&values[8], &values[9]) == Ordering::Greater) == down)
+                    & ((compare(&values[9], &values[10]) == Ordering::Greater) == down)
+                    & ((compare(&values[10], &values[11]) == Ordering::Greater) == down)
+                    & ((compare(&values[11], &values[12]) == Ordering::Greater) == down)
+                    & ((compare(&values[12], &values[13]) == Ordering::Greater) == down)
+                    & ((compare(&values[13], &values[14]) == Ordering::Greater) == down)
+                    & ((compare(&values[14], &values[15]) == Ordering::Greater) == down)
+                    & ((compare(&values[15], &values[16]) == Ordering::Greater) == down);
+                if !ordered { break; }
+                end += 16;
+            }
+        }
     }
     if end == n {
         if down {
@@ -73,6 +96,29 @@ where
                 hi += 1;
                 while hi < n && (compare(&data[hi - 1], &data[hi]) == Ordering::Greater) == down {
                     hi += 1;
+                    if hi - lo == 17 {
+                        while n - hi >= 16 {
+                            let values: &[T; 17] = (&data[hi - 1..hi + 16]).try_into().unwrap();
+                            let ordered = ((compare(&values[0], &values[1]) == Ordering::Greater) == down)
+                                & ((compare(&values[1], &values[2]) == Ordering::Greater) == down)
+                                & ((compare(&values[2], &values[3]) == Ordering::Greater) == down)
+                                & ((compare(&values[3], &values[4]) == Ordering::Greater) == down)
+                                & ((compare(&values[4], &values[5]) == Ordering::Greater) == down)
+                                & ((compare(&values[5], &values[6]) == Ordering::Greater) == down)
+                                & ((compare(&values[6], &values[7]) == Ordering::Greater) == down)
+                                & ((compare(&values[7], &values[8]) == Ordering::Greater) == down)
+                                & ((compare(&values[8], &values[9]) == Ordering::Greater) == down)
+                                & ((compare(&values[9], &values[10]) == Ordering::Greater) == down)
+                                & ((compare(&values[10], &values[11]) == Ordering::Greater) == down)
+                                & ((compare(&values[11], &values[12]) == Ordering::Greater) == down)
+                                & ((compare(&values[12], &values[13]) == Ordering::Greater) == down)
+                                & ((compare(&values[13], &values[14]) == Ordering::Greater) == down)
+                                & ((compare(&values[14], &values[15]) == Ordering::Greater) == down)
+                                & ((compare(&values[15], &values[16]) == Ordering::Greater) == down);
+                            if !ordered { break; }
+                            hi += 16;
+                        }
+                    }
                 }
                 if down {
                     descending |= 1 << runs;
