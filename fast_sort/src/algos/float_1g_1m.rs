@@ -27,7 +27,10 @@ pub fn sort_float_1g_1m(data: &mut [f64], scratch: &mut [u8]) {
         && data[..32]
             .windows(2)
             .all(|p| !p[0].total_cmp(&p[1]).is_gt());
-    if !rough_tail && !descending_tail && prefix_sorted && partial_insertion(data, data.len() / 2) {
+    if ((!rough_tail && !descending_tail && prefix_sorted)
+        || (data.len() >= 4096 && sampled_nearly_sorted(data)))
+        && partial_insertion(data, data.len() / 2)
+    {
         return;
     }
     let mut different = 0u64;
@@ -279,6 +282,7 @@ fn partial_insertion(data: &mut [f64], budget: usize) -> bool {
     for i in 1..data.len() {
         let value = data[i];
         let key = sortable(value.to_bits());
+        if sortable(data[i - 1].to_bits()) <= key { continue; }
         let mut j = i;
         while j > 0 && key < sortable(data[j - 1].to_bits()) {
             data[j] = data[j - 1];
@@ -710,4 +714,26 @@ fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
             *x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
         }
     }
+}
+
+#[inline(never)]
+fn sampled_nearly_sorted(data: &[f64]) -> bool {
+    // Sampling only selects the bounded repair pass. Spaced decreases or ties
+    // reject repeated runs; partial_insertion still checks every input value.
+    let stride = (data.len() - 1) / 256;
+    let mut inversions = 0;
+    for sample in 0..256 {
+        let i = 1 + sample * stride;
+        let key = encode(data[i].to_bits());
+        if sample != 0 && encode(data[i - stride].to_bits()) >= key {
+            return false;
+        }
+        if encode(data[i - 1].to_bits()) > key {
+            inversions += 1;
+            if inversions > 8 {
+                return false;
+            }
+        }
+    }
+    true
 }
