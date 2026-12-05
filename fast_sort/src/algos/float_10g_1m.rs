@@ -1,4 +1,4 @@
-//! Isolated specialist for `(float, input=1g, mem_budget=1m)`.
+//! Isolated specialist for `(float, input=10g, mem_budget=1m)`.
 //! In-place MSD radix sort over reversible IEEE-754 total-order keys.
 //! Bounded counting/insertion probes, run merging through caller scratch,
 //! and allocation-free radix partitioning with bounded task storage.
@@ -27,7 +27,10 @@ pub fn sort_float_10g_1m(data: &mut [f64], scratch: &mut [u8]) {
         && data[..32]
             .windows(2)
             .all(|p| !p[0].total_cmp(&p[1]).is_gt());
-    if !rough_tail && !descending_tail && prefix_sorted && partial_insertion(data, data.len() / 2) {
+    if ((!rough_tail && !descending_tail && prefix_sorted)
+        || (data.len() >= 4096 && sampled_nearly_sorted(data)))
+        && partial_insertion(data, data.len() / 2)
+    {
         return;
     }
     let mut different = 0u64;
@@ -118,11 +121,54 @@ fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
         let mut start = 0;
         for b in 0..bins {
             let end = start + counts[b];
+            let digit = |value: f64| ((value.to_bits() >> shift) & mask) as usize;
+            while next[b] < end && digit(data[next[b]]) == b {
+                next[b] += 1;
+            }
+            if end - next[b] >= 16 {
+                // Reserve source holes and advance independent cycles together.
+                // A completed lane immediately claims a fresh source position.
+                let first = next[b];
+                let mut values = [0.0f64; 16];
+                values.copy_from_slice(&data[first..first + 16]);
+                let mut holes: [usize; 16] = core::array::from_fn(|lane| first + lane);
+                let mut destinations = values.map(digit);
+                next[b] += 16;
+                let mut active = 16;
+                while active != 0 {
+                    for lane in 0..16 {
+                        if holes[lane] == usize::MAX {
+                            continue;
+                        }
+                        let dest = destinations[lane];
+                        if dest == b {
+                            data[holes[lane]] = values[lane];
+                            while next[b] < end && digit(data[next[b]]) == b {
+                                next[b] += 1;
+                            }
+                            if next[b] < end {
+                                holes[lane] = next[b];
+                                values[lane] = data[next[b]];
+                                next[b] += 1;
+                                destinations[lane] = digit(values[lane]);
+                            } else {
+                                holes[lane] = usize::MAX;
+                                active -= 1;
+                            }
+                        } else {
+                            let slot = next[dest];
+                            values[lane] = core::mem::replace(&mut data[slot], values[lane]);
+                            destinations[lane] = digit(values[lane]);
+                            next[dest] += 1;
+                        }
+                    }
+                }
+            }
             while next[b] < end {
                 let pos = next[b];
                 let mut value = data[pos];
                 loop {
-                    let dest = ((value.to_bits() >> shift) & mask) as usize;
+                    let dest = digit(value);
                     let index = next[dest];
                     next[dest] += 1;
                     let displaced = data[index];
@@ -236,6 +282,7 @@ fn partial_insertion(data: &mut [f64], budget: usize) -> bool {
     for i in 1..data.len() {
         let value = data[i];
         let key = sortable(value.to_bits());
+        if sortable(data[i - 1].to_bits()) <= key { continue; }
         let mut j = i;
         while j > 0 && key < sortable(data[j - 1].to_bits()) {
             data[j] = data[j - 1];
@@ -624,18 +671,18 @@ fn rough_tail(data: &[f64]) -> bool {
 
 #[inline(never)]
 fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
-    let mut counts = [[0u32; 256]; 8];
+    let mut counts = [[0u32; 2048]; 6];
     for &x in data.iter() {
         let key = x.to_bits();
-        for pass in 0..8 {
-            counts[pass][((key >> (pass * 8)) & 255) as usize] += 1;
+        for pass in 0..6 {
+            counts[pass][((key >> (pass * 11)) & 2047) as usize] += 1;
         }
     }
     let scratch = &mut scratch[..data.len() * 8];
     let mut in_scratch = false;
-    for pass in 0..8 {
-        let shift = pass * 8;
-        if (different >> shift) & 255 == 0 {
+    for pass in 0..6 {
+        let shift = pass * 11;
+        if (different >> shift) & 2047 == 0 {
             continue;
         }
         let mut sum = 0u32;
@@ -646,7 +693,7 @@ fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
         }
         if !in_scratch {
             for &x in data.iter() {
-                let bucket = (((x.to_bits()) >> shift) & 255) as usize;
+                let bucket = (((x.to_bits()) >> shift) & 2047) as usize;
                 let dst = counts[pass][bucket] as usize * 8;
                 counts[pass][bucket] += 1;
                 scratch[dst..dst + 8].copy_from_slice(&x.to_bits().to_ne_bytes());
@@ -654,7 +701,7 @@ fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
         } else {
             for bytes in scratch.chunks_exact(8) {
                 let x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
-                let bucket = (((x.to_bits()) >> shift) & 255) as usize;
+                let bucket = (((x.to_bits()) >> shift) & 2047) as usize;
                 let dst = counts[pass][bucket] as usize;
                 counts[pass][bucket] += 1;
                 data[dst] = x;
@@ -667,4 +714,26 @@ fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
             *x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
         }
     }
+}
+
+#[inline(never)]
+fn sampled_nearly_sorted(data: &[f64]) -> bool {
+    // Sampling only selects the bounded repair pass. Spaced decreases or ties
+    // reject repeated runs; partial_insertion still checks every input value.
+    let stride = (data.len() - 1) / 256;
+    let mut inversions = 0;
+    for sample in 0..256 {
+        let i = 1 + sample * stride;
+        let key = encode(data[i].to_bits());
+        if sample != 0 && encode(data[i - stride].to_bits()) >= key {
+            return false;
+        }
+        if encode(data[i - 1].to_bits()) > key {
+            inversions += 1;
+            if inversions > 8 {
+                return false;
+            }
+        }
+    }
+    true
 }
