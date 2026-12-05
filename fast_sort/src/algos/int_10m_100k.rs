@@ -16,6 +16,7 @@ pub fn sort_int_10m_100k(data: &mut [i64], scratch: &mut [u8]) {
         insertion(data);
         return;
     }
+    if data.len() >= 4096 && sampled_nearly_sorted(data) && partial_insertion(data, data.len() / 2) { return; }
     let mut min = data[0];
     let mut max = min;
     for &x in data.iter() {
@@ -222,4 +223,46 @@ fn buffered_radix(data: &mut [i64], scratch: &mut [u8], different: u64) {
             *x = i64::from_ne_bytes(bytes.try_into().unwrap());
         }
     }
+}
+
+#[inline(always)]
+fn sampled_nearly_sorted(data: &[i64]) -> bool {
+    // Sampling selects a bounded repair attempt; it never establishes sortedness.
+    let stride = (data.len() - 1) / 256;
+    let mut inversions = 0;
+    for sample in 0..256 {
+        let i = 1 + sample * stride;
+        // Repeated ascending runs can have few adjacent inversions. Reject
+        // sampled decreases or ties across runs before paying for repair.
+        if sample != 0 && data[i - stride] >= data[i] {
+            return false;
+        }
+        if data[i - 1] > data[i] {
+            inversions += 1;
+            if inversions > 8 {
+                return false;
+            }
+        }
+    }
+    true
+}
+#[inline(always)]
+fn partial_insertion(data: &mut [i64], budget: usize) -> bool {
+    let mut moves = 0;
+    for i in 1..data.len() {
+        let value = data[i];
+        let mut j = i;
+        while j > 0 && value < data[j - 1] {
+            data[j] = data[j - 1];
+            j -= 1;
+            moves += 1;
+        }
+        data[j] = value;
+        // Complete each insertion before aborting, preserving every input value.
+        // Work is bounded by the budget plus at most one input-length insertion.
+        if moves > budget {
+            return false;
+        }
+    }
+    true
 }
