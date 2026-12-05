@@ -164,6 +164,7 @@ where
             }
         }
     }
+    if partly_ordered && extract_disorder(data, compare) { return; }
     // Preserve partial-insertion quicksort's advantage on nearly ordered data.
     // Short initial runs are only a hint: sample_sort performs a second probe.
     if !wide && lo < 96 && n >= 4096 && n < (1 << 19) && scratch.len() / 3 >= n {
@@ -1439,4 +1440,36 @@ where
             }
         }
     }
+}
+
+#[inline(never)]
+fn extract_disorder<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) -> bool {
+    let n = data.len();
+    let mut kept = 0usize;
+    for i in 0..n {
+        let mut at = kept;
+        let mut fits = true;
+        while at != 0 && compare(&data[at - 1], &data[i]) == Ordering::Greater {
+            if kept - at == 8 { fits = false; break; }
+            at -= 1;
+        }
+        if fits {
+            data.swap(at, i);
+            kept = at + 1;
+        }
+        // Every swap preserves all values, so an aborted attempt can sort normally.
+        if i + 1 - kept > n / 4 { return false; }
+    }
+    if kept == n { return true; }
+    pdqsort_by(&mut data[kept..], compare);
+    if kept > 16384 {
+        let buffer_len = 8192;
+        let (buffer, rest) = data.split_at_mut(buffer_len);
+        merge_buffered(rest, kept - buffer_len, buffer, compare);
+        pdqsort_by(buffer, compare);
+        merge_runs(data, buffer_len, compare);
+    } else {
+        merge_runs(data, kept, compare);
+    }
+    true
 }
