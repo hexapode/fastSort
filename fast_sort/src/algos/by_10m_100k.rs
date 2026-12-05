@@ -25,6 +25,12 @@ where
         }
         return;
     }
+    // Recognize regular interleaving of whole ascending runs only after
+    // verifying every adjacent pair in the proposed output order.
+    if !down && n >= 4096 && n <= 524288 && n % end == 0 {
+        let runs = n / end;
+        if (2..=16).contains(&runs) && interleave_many(data, end, runs, compare) { return; }
+    }
     // A long initial run (including a descending run) needs only its tail
     // sorted, followed by one merge.
     if end >= n / 2 && n > 128 {
@@ -1727,6 +1733,30 @@ fn extract_disorder<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &m
         merge_runs(data, buffer_len, compare);
     } else {
         merge_runs(data, kept, compare);
+    }
+    true
+}
+
+#[inline(never)]
+fn interleave_many<T, F: FnMut(&T, &T) -> Ordering>(v: &mut [T], run_len: usize, runs: usize, compare: &mut F) -> bool {
+    let source = |out: usize| (out % runs) * run_len + out / runs;
+    let mut previous = 0;
+    for out in 1..v.len() {
+        let next = source(out);
+        if compare(&v[previous], &v[next]) == Ordering::Greater { return false; }
+        previous = next;
+    }
+    let mut visited = [0u64; 8192];
+    for start in 0..v.len() {
+        if visited[start / 64] & (1u64 << (start % 64)) != 0 { continue; }
+        let mut at = start;
+        loop {
+            visited[at / 64] |= 1u64 << (at % 64);
+            let next = source(at);
+            if next == start { break; }
+            v.swap(at,next);
+            at = next;
+        }
     }
     true
 }
