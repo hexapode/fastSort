@@ -26,7 +26,10 @@ pub fn sort_float_1g_1k(data: &mut [f64], scratch: &mut [u8]) {
         && data[..32]
             .windows(2)
             .all(|p| !p[0].total_cmp(&p[1]).is_gt());
-    if !rough_tail && !descending_tail && prefix_sorted && partial_insertion(data, data.len() / 2) {
+    if ((!rough_tail && !descending_tail && prefix_sorted)
+        || (data.len() >= 4096 && sampled_nearly_sorted(data)))
+        && partial_insertion(data, data.len() / 2)
+    {
         return;
     }
     let mut different = 0u64;
@@ -658,4 +661,26 @@ fn rough_tail(data: &[f64]) -> bool {
         direction = next;
     }
     turns > 32
+}
+
+#[inline(never)]
+fn sampled_nearly_sorted(data: &[f64]) -> bool {
+    // Sampling only selects the bounded repair pass. Spaced decreases or ties
+    // reject repeated runs; partial_insertion still checks every input value.
+    let stride = (data.len() - 1) / 256;
+    let mut inversions = 0;
+    for sample in 0..256 {
+        let i = 1 + sample * stride;
+        let key = encode(data[i].to_bits());
+        if sample != 0 && encode(data[i - stride].to_bits()) >= key {
+            return false;
+        }
+        if encode(data[i - 1].to_bits()) > key {
+            inversions += 1;
+            if inversions > 8 {
+                return false;
+            }
+        }
+    }
+    true
 }
