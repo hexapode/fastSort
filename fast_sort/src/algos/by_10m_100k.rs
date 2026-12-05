@@ -29,7 +29,14 @@ where
     // verifying every adjacent pair in the proposed output order.
     if !down && n >= 4096 && n <= 524288 && n % end == 0 {
         let runs = n / end;
-        if (2..=16).contains(&runs) && interleave_many(data, end, runs, compare) { return; }
+        if (2..=16).contains(&runs) {
+            let merged = if end % 64 == 0 {
+                interleave_blocked(data, end, runs, 64, compare)
+            } else {
+                interleave_many(data, end, runs, compare)
+            };
+            if merged { return; }
+        }
     }
     // A long initial run (including a descending run) needs only its tail
     // sorted, followed by one merge.
@@ -1756,6 +1763,66 @@ fn interleave_many<T, F: FnMut(&T, &T) -> Ordering>(v: &mut [T], run_len: usize,
             if next == start { break; }
             v.swap(at,next);
             at = next;
+        }
+    }
+    true
+}
+
+#[inline(never)]
+fn interleave_blocked<T, F: FnMut(&T, &T) -> Ordering>(
+    data: &mut [T],
+    run_len: usize,
+    runs: usize,
+    block: usize,
+    compare: &mut F,
+) -> bool {
+    let mut previous = 0;
+    for column in 0..run_len {
+        for run in 0..runs {
+            let next = run * run_len + column;
+            if next != 0 && compare(&data[previous], &data[next]) == Ordering::Greater {
+                return false;
+            }
+            previous = next;
+        }
+    }
+    let columns = run_len / block;
+    let blocks = data.len() / block;
+    let mut visited = [0u64; 8192];
+    for start in 0..blocks {
+        if visited[start / 64] & (1u64 << (start % 64)) != 0 {
+            continue;
+        }
+        let mut at = start;
+        loop {
+            visited[at / 64] |= 1u64 << (at % 64);
+            let next = (at % runs) * columns + at / runs;
+            if next == start {
+                break;
+            }
+            let lo = at.min(next) * block;
+            let hi = at.max(next) * block;
+            let (front, back) = data.split_at_mut(hi);
+            front[lo..lo + block].swap_with_slice(&mut back[..block]);
+            at = next;
+        }
+    }
+    for chunk in data.chunks_exact_mut(runs * block) {
+        let mut visited = [0u64; 256];
+        for start in 0..chunk.len() {
+            if visited[start / 64] & (1u64 << (start % 64)) != 0 {
+                continue;
+            }
+            let mut at = start;
+            loop {
+                visited[at / 64] |= 1u64 << (at % 64);
+                let next = (at % runs) * block + at / runs;
+                if next == start {
+                    break;
+                }
+                chunk.swap(at, next);
+                at = next;
+            }
         }
     }
     true
