@@ -868,47 +868,37 @@ fn sampled_three_ranks(
 // Cache comparison prefixes once; radix passes subsequently touch compact keys
 // and indices rather than chasing the original string pointers repeatedly.
 #[inline(never)]
-fn cached_prefix_sort(data: &mut [&str], scratch: &mut [u8], initial_depth: usize) -> bool {
+fn cached_prefix_sort_bits<const BITS: usize, const BUCKETS: usize, const PASSES: usize>(
+    data: &mut [&str],
+    scratch: &mut [u8],
+    depth: usize,
+) -> bool {
     let n = data.len();
-    let depth = common_prefix(data, initial_depth);
-    if data.iter().all(|v| v.len() == depth) {
-        return true;
-    }
-    let mut sample = [0u32; 64];
-    let mut distinct = 0;
-    for i in 0..64 {
-        let suffix = &data[i * (n - 1) / 63].as_bytes()[depth..];
-        let key = prefix_key4(suffix);
-        if !sample[..distinct].contains(&key) {
-            sample[distinct] = key;
-            distinct += 1;
-        }
-    }
-    if distinct < 48 {
-        return false;
-    }
     let (mut indices, rest) = scratch.split_at_mut(n * 2);
     let (mut temporary, rest) = rest.split_at_mut(n * 2);
     let keys = &mut rest[..n * 4];
-    let mut histograms = [[0u16; 256]; 4];
+    let mut histograms = [[0u16; BUCKETS]; PASSES];
     let mut different = 0u32;
     let mut first = 0u32;
     for (i, value) in data.iter().enumerate() {
         let suffix = &value.as_bytes()[depth..];
-        let key = prefix_key4(suffix);
+        let mut bytes = [0u8; 4];
+        let len = suffix.len().min(4);
+        bytes[..len].copy_from_slice(&suffix[..len]);
+        let key = u32::from_be_bytes(bytes);
         if i == 0 {
             first = key;
         }
         different |= key ^ first;
         keys[i * 4..i * 4 + 4].copy_from_slice(&key.to_ne_bytes());
         buffered_set_index(indices, i, i);
-        for pass in 0..4 {
-            histograms[pass][((key >> (pass * 8)) & 255) as usize] += 1;
+        for pass in 0..PASSES {
+            histograms[pass][((key >> (pass * BITS)) & ((BUCKETS - 1) as u32)) as usize] += 1;
         }
     }
-    for pass in 0..4 {
-        let shift = pass * 8;
-        if (different >> shift) & 255 == 0 {
+    for pass in 0..PASSES {
+        let shift = pass * BITS;
+        if (different >> shift) & ((BUCKETS - 1) as u32) == 0 {
             continue;
         }
         let counts = &mut histograms[pass];
@@ -920,7 +910,8 @@ fn cached_prefix_sort(data: &mut [&str], scratch: &mut [u8], initial_depth: usiz
         }
         for i in 0..n {
             let index = buffered_get_index(indices, i);
-            let bucket = ((cached_prefix_key(keys, index) >> shift) & 255) as usize;
+            let bucket =
+                ((cached_prefix_key(keys, index) >> shift) & ((BUCKETS - 1) as u32)) as usize;
             buffered_set_index(temporary, counts[bucket] as usize, index);
             counts[bucket] += 1;
         }
@@ -1011,13 +1002,36 @@ fn prefix_index_sift(indices: &mut [u8], mut root: usize, end: usize, data: &[&s
     }
 }
 
-#[inline(always)]
-fn prefix_key4(suffix: &[u8]) -> u32 {
-    if suffix.len() >= 4 {
-        u32::from_be_bytes(suffix[..4].try_into().unwrap())
-    } else {
+#[inline(never)]
+fn cached_prefix_sort(data: &mut [&str], scratch: &mut [u8], initial_depth: usize) -> bool {
+    let n = data.len();
+    let depth = common_prefix(data, initial_depth);
+    if data.iter().all(|v| v.len() == depth) {
+        return true;
+    }
+    let mut sample = [0u64; 4];
+    let mut distinct = 0;
+    for i in 0..64 {
+        let suffix = &data[i * (n - 1) / 63].as_bytes()[depth..];
         let mut bytes = [0u8; 4];
-        bytes[..suffix.len()].copy_from_slice(suffix);
-        u32::from_be_bytes(bytes)
+        let len = suffix.len().min(4);
+        bytes[..len].copy_from_slice(&suffix[..len]);
+        let key = u32::from_be_bytes(bytes);
+        // Collisions only underestimate diversity and select the existing
+        // indexed fallback; exact suffix comparisons still resolve all ties.
+        let hash = (key ^ (key >> 16)).wrapping_mul(0x9e3779b1) >> 24;
+        let mask = 1u64 << (hash & 63);
+        let word = &mut sample[(hash >> 6) as usize];
+        distinct += usize::from(*word & mask == 0);
+        *word |= mask;
+    }
+    if distinct < 48 {
+        return false;
+    }
+    // Larger leaves amortize wider histograms and need one fewer pass.
+    if data.len() >= 4096 {
+        cached_prefix_sort_bits::<11, 2048, 3>(data, scratch, depth)
+    } else {
+        cached_prefix_sort_bits::<8, 256, 4>(data, scratch, depth)
     }
 }
