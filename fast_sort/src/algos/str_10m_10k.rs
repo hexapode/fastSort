@@ -24,7 +24,7 @@ pub fn sort_str_10m_10k(data: &mut [&str], scratch: &mut [u8]) {
         used -= 1;
         let (lo, hi, mut depth) = stack[used];
         let slice = &mut data[lo..hi];
-        if slice.len() > 32 && slice.len() <= local_scratch.len() / 5 {
+        if slice.len() > 32 && slice.len() <= local_scratch.len() / 8 {
             buffered_sort_str_10m_10k(slice, &mut local_scratch, depth);
             continue;
         }
@@ -199,7 +199,7 @@ pub fn buffered_sort_str_10m_10k(data: &mut [&str], scratch: &mut [u8], initial_
         buffered_introsort(data);
         return;
     }
-    if n >= 128 && n <= u16::MAX as usize && n <= scratch.len() / 12 {
+    if n >= 128 && n <= u16::MAX as usize && n <= scratch.len() / 8 {
         if cached_prefix_sort(data, scratch, initial_depth) {
             return;
         }
@@ -574,45 +574,45 @@ fn cached_prefix_sort(data: &mut [&str], scratch: &mut [u8], initial_depth: usiz
     if data.iter().all(|v| v.len() == depth) {
         return true;
     }
-    let mut sample = [0u64; 64];
+    let mut sample = [0u32; 64];
     let mut distinct = 0;
     for i in 0..64 {
         let suffix = &data[i * (n - 1) / 63].as_bytes()[depth..];
-        let mut bytes = [0u8; 8];
-        let len = suffix.len().min(8);
+        let mut bytes = [0u8; 4];
+        let len = suffix.len().min(4);
         bytes[..len].copy_from_slice(&suffix[..len]);
-        let key = u64::from_be_bytes(bytes);
+        let key = u32::from_be_bytes(bytes);
         if !sample[..distinct].contains(&key) {
             sample[distinct] = key;
             distinct += 1;
         }
     }
-    if distinct < 48 {
+    if distinct < 60 {
         return false;
     }
     let (mut indices, rest) = scratch.split_at_mut(n * 2);
     let (mut temporary, rest) = rest.split_at_mut(n * 2);
-    let keys = &mut rest[..n * 8];
-    let mut histograms = [[0u16; 256]; 8];
-    let mut different = 0u64;
-    let mut first = 0u64;
+    let keys = &mut rest[..n * 4];
+    let mut histograms = [[0u16; 256]; 4];
+    let mut different = 0u32;
+    let mut first = 0u32;
     for (i, value) in data.iter().enumerate() {
         let suffix = &value.as_bytes()[depth..];
-        let mut bytes = [0u8; 8];
-        let len = suffix.len().min(8);
+        let mut bytes = [0u8; 4];
+        let len = suffix.len().min(4);
         bytes[..len].copy_from_slice(&suffix[..len]);
-        let key = u64::from_be_bytes(bytes);
+        let key = u32::from_be_bytes(bytes);
         if i == 0 {
             first = key;
         }
         different |= key ^ first;
-        keys[i * 8..i * 8 + 8].copy_from_slice(&key.to_ne_bytes());
+        keys[i * 4..i * 4 + 4].copy_from_slice(&key.to_ne_bytes());
         buffered_set_index(indices, i, i);
-        for pass in 0..8 {
+        for pass in 0..4 {
             histograms[pass][((key >> (pass * 8)) & 255) as usize] += 1;
         }
     }
-    for pass in 0..8 {
+    for pass in 0..4 {
         let shift = pass * 8;
         if (different >> shift) & 255 == 0 {
             continue;
@@ -665,8 +665,8 @@ fn cached_prefix_sort(data: &mut [&str], scratch: &mut [u8], initial_depth: usiz
     true
 }
 #[inline(always)]
-fn cached_prefix_key(keys: &[u8], index: usize) -> u64 {
-    u64::from_ne_bytes(keys[index * 8..index * 8 + 8].try_into().unwrap())
+fn cached_prefix_key(keys: &[u8], index: usize) -> u32 {
+    u32::from_ne_bytes(keys[index * 4..index * 4 + 4].try_into().unwrap())
 }
 #[inline(always)]
 fn prefix_index_less(indices: &[u8], a: usize, b: usize, data: &[&str], depth: usize) -> bool {
