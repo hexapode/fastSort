@@ -1719,8 +1719,8 @@ fn extract_disorder<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &m
     }
     if kept == n { return true; }
     ordered_pdqsort_by(&mut data[kept..], compare);
-    if kept > 8192 {
-        let buffer_len = 4096;
+    if kept > 16384 {
+        let buffer_len = 8192;
         let (buffer, rest) = data.split_at_mut(buffer_len);
         merge_buffered(rest, kept - buffer_len, buffer, compare);
         pdqsort_by(buffer, compare);
