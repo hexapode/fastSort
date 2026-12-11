@@ -101,6 +101,9 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
         return;
     }
     let range = (max as u64).wrapping_sub(min as u64);
+    if range == (n as u64 - 1) && place_dense_permutation(data, min) {
+        return;
+    }
     if range < 16384 && n <= u32::MAX as usize {
         count_range_4lane(data, min, range as usize + 1);
         return;
@@ -578,4 +581,21 @@ fn sift(data: &mut [i64], mut root: usize, end: usize) {
         data.swap(root, child);
         root = child;
     }
+}
+
+#[inline(never)]
+fn place_dense_permutation(data: &mut [i64], min: i64) -> bool {
+    let n = data.len();
+    for i in 0..n {
+        let target = min.wrapping_add(i as i64);
+        while data[i] != target {
+            let v = data[i];
+            let dst = (v as u64).wrapping_sub(min as u64) as usize;
+            if dst >= n || data[dst] == v {
+                return false;
+            }
+            data.swap(i, dst);
+        }
+    }
+    true
 }
