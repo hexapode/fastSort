@@ -1,4 +1,4 @@
-//! Stable MSD radix partitioning with a compact 256-entry template radix fast path.
+//! Head-grouped tail radix (exact, falls back on any unsupported shape), then stable MSD radix partitioning with a template radix fast path.
 #[inline(never)]
 pub fn sort_str_10k_1k(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() > 256 {
@@ -10,6 +10,9 @@ pub fn sort_str_10k_1k(data: &mut [&str], scratch: &mut [u8]) {
     }
     if data.len() <= 32 {
         insertion(data, 0);
+        return;
+    }
+    if group_sort::<160>(data) {
         return;
     }
     let mut buffer = [""; 256];
@@ -562,4 +565,188 @@ fn merge_exceptions(data: &mut [&str], regular: usize) {
         data[pos + i] = value;
         end = pos;
     }
+}
+
+#[inline(always)]
+fn load8(b: &[u8], at: usize) -> u64 {
+    u64::from_be_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+// Equality of bytes 8..n (n >= 8) using overlapping 8-byte words.
+#[inline(always)]
+fn head_eq(a: &[u8], b: &[u8], n: usize) -> bool {
+    if n <= 40 {
+        let l = n - 8;
+        let d = (load8(a, l.min(8)) ^ load8(b, l.min(8)))
+            | (load8(a, l.min(16)) ^ load8(b, l.min(16)))
+            | (load8(a, l.min(24)) ^ load8(b, l.min(24)))
+            | (load8(a, l) ^ load8(b, l));
+        return d == 0;
+    }
+    let mut i = 8;
+    while i + 8 < n {
+        if load8(a, i) != load8(b, i) {
+            return false;
+        }
+        i += 8;
+    }
+    load8(a, n - 8) == load8(b, n - 8)
+}
+
+#[inline(always)]
+fn tail(s: &str) -> u128 {
+    let b = s.as_bytes();
+    u128::from_be_bytes(b[b.len() - 16..].try_into().unwrap())
+}
+
+// Strings are split into a head (all but the last 16 bytes) and a 16-byte
+// tail. Strings with identical heads have equal lengths, so their order is
+// the order of their tails. Groups whose heads are not prefixes of one
+// another are ordered by head for every member. Anything else returns false
+// before `data` is modified.
+#[inline(never)]
+fn group_sort<'a, const MAX: usize>(data: &mut [&'a str]) -> bool {
+    const G: usize = 16;
+    let n = data.len();
+    if n > MAX || n > 4096 {
+        return false;
+    }
+    let mut gid = [0u8; MAX];
+    let mut slot = [u8::MAX; 256];
+    let mut rep = [0usize; G];
+    let mut gk = [0u64; G];
+    let mut gl = [0usize; G];
+    let mut gv = [0u128; G];
+    let mut acc = [0u128; G];
+    let mut ng = 0usize;
+    for i in 0..n {
+        let b = data[i].as_bytes();
+        let len = b.len();
+        if len < 24 {
+            return false;
+        }
+        let k = load8(b, 0);
+        let v = u128::from_be_bytes(b[len - 16..].try_into().unwrap());
+        let mut h = ((k ^ len as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize;
+        let g;
+        loop {
+            let s = slot[h] as usize;
+            if s == u8::MAX as usize {
+                if ng == G {
+                    return false;
+                }
+                slot[h] = ng as u8;
+                rep[ng] = i;
+                gk[ng] = k;
+                gl[ng] = len;
+                gv[ng] = v;
+                g = ng;
+                ng += 1;
+                break;
+            }
+            if gk[s] == k && gl[s] == len && head_eq(b, data[rep[s]].as_bytes(), len - 16) {
+                g = s;
+                break;
+            }
+            h = (h + 1) & 255;
+        }
+        gid[i] = g as u8;
+        acc[g] |= v ^ gv[g];
+    }
+    let mut order = [0u8; G];
+    for g in 0..ng {
+        let h = &data[rep[g]].as_bytes()[..gl[g] - 16];
+        let mut j = g;
+        while j > 0 {
+            let o = order[j - 1] as usize;
+            let less = if gk[g] != gk[o] {
+                gk[g] < gk[o]
+            } else {
+                h < &data[rep[o]].as_bytes()[..gl[o] - 16]
+            };
+            if !less {
+                break;
+            }
+            order[j] = order[j - 1];
+            j -= 1;
+        }
+        order[j] = g as u8;
+    }
+    let mut rank = [0u64; G];
+    let mut shift = [0u32; G];
+    for r in 0..ng {
+        let g = order[r] as usize;
+        if r > 0 {
+            let p = order[r - 1] as usize;
+            if gk[g] == gk[p] {
+                let hp = &data[rep[p]].as_bytes()[..gl[p] - 16];
+                let hg = &data[rep[g]].as_bytes()[..gl[g] - 16];
+                if hg.starts_with(hp) {
+                    return false;
+                }
+            }
+        }
+        rank[g] = (r as u64) << 60;
+        shift[g] = acc[g].leading_zeros() & 127;
+    }
+    // rank:4 | normalized tail:48 | index:12
+    let mut keys = [0u64; MAX];
+    let mut tmp = [0u64; MAX];
+    let mut h1 = [0u16; 256];
+    let mut h2 = [0u16; G];
+    for i in 0..n {
+        let g = gid[i] as usize;
+        let k = rank[g] | (((tail(data[i]) << shift[g]) >> 80) as u64) << 12 | i as u64;
+        keys[i] = k;
+        h1[((k >> 52) & 255) as usize] += 1;
+        h2[g] += 1;
+    }
+    let mut s = 0u16;
+    for x in h1.iter_mut() {
+        let c = *x;
+        *x = s;
+        s += c;
+    }
+    let mut start = [0u16; G];
+    s = 0;
+    for r in 0..ng {
+        let g = order[r] as usize;
+        start[r] = s;
+        s += h2[g];
+    }
+    for &k in &keys[..n] {
+        let p = &mut h1[((k >> 52) & 255) as usize];
+        tmp[*p as usize] = k;
+        *p += 1;
+    }
+    for &k in &tmp[..n] {
+        let p = &mut start[(k >> 60) as usize];
+        keys[*p as usize] = k;
+        *p += 1;
+    }
+    // Neighbours sharing the truncated key are ordered by the full tail.
+    for i in 1..n {
+        let x = keys[i];
+        if (x >> 12) > (keys[i - 1] >> 12) {
+            continue;
+        }
+        let vx = tail(data[(x & 4095) as usize]);
+        let mut j = i;
+        while j > 0 {
+            let y = keys[j - 1];
+            if (x >> 12) < (y >> 12) || ((x >> 12) == (y >> 12) && vx < tail(data[(y & 4095) as usize])) {
+                keys[j] = y;
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+        keys[j] = x;
+    }
+    let mut out = [""; MAX];
+    for i in 0..n {
+        out[i] = data[(keys[i] & 4095) as usize];
+    }
+    data.copy_from_slice(&out[..n]);
+    true
 }
