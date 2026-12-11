@@ -382,6 +382,8 @@ fn template_sort<'a>(data: &mut [&'a str], buffer: &mut [&'a str]) -> bool {
         let mut a = &[][..];
         let mut b = &[][..];
         let mut many = false;
+        let mut na = 0;
+        let mut nb = 0;
         for i in 0..64 {
             let bytes = data[i * (data.len() - 1) / 63].as_bytes();
             if lookup[tag(bytes)] as usize != g {
@@ -392,19 +394,28 @@ fn template_sort<'a>(data: &mut [&'a str], buffer: &mut [&'a str]) -> bool {
             if first.is_none() {
                 first = Some(d);
                 a = head;
+                na += 1;
             } else if first == Some(d) {
                 a = shorten(a, head);
+                na += 1;
             } else if second.is_none() {
                 second = Some(d);
                 b = head;
+                nb += 1;
             } else if second == Some(d) {
                 b = shorten(b, head);
+                nb += 1;
             } else {
                 many = true;
                 break;
             }
         }
-        if !many && second.is_some() {
+        // Only split on evidence of a real bimodal layout: every branch seen
+        // more than once must share a longer run past the split byte. With
+        // random digits a lucky two-way sample would otherwise turn most
+        // members into exceptions.
+        let long = |count: usize, prefix: &[u8]| count < 2 || prefix.len() >= at + 3;
+        if !many && second.is_some() && (na >= 2 || nb >= 2) && long(na, a) && long(nb, b) {
             split[g] = at;
             other[g] = count as u8;
             pivot[g] = second.unwrap();
@@ -458,8 +469,11 @@ fn template_sort<'a>(data: &mut [&'a str], buffer: &mut [&'a str]) -> bool {
         groups[i].tail = lengths[i] - p.len();
         complete &= groups[i].tail == 4;
     }
-    let mut keys = [0u32; 2048];
-    let mut hist = [[0u16; 1024]; 2];
+    // Non-zero fills are written inline; large zero fills become slow
+    // memset calls. Every key and temp slot is written before it is read,
+    // and histogram counts are biased by one.
+    let mut keys = [1u32; 2048];
+    let mut hist = [[1u16; 1024]; 2];
     let encode = |value: &str| -> Option<u32> {
         let bytes = value.as_bytes();
         if bytes.is_empty() {
@@ -505,11 +519,11 @@ fn template_sort<'a>(data: &mut [&'a str], buffer: &mut [&'a str]) -> bool {
         hist[0][(k & 1023) as usize] += 1;
         hist[1][(k >> 10) as usize] += 1;
     }
-    let mut temp = [0u32; 2048];
+    let mut temp = [1u32; 2048];
     for row in &mut hist {
         let mut start = 0;
         for x in row {
-            let size = *x;
+            let size = *x - 1;
             *x = start;
             start += size;
         }
@@ -528,7 +542,10 @@ fn template_sort<'a>(data: &mut [&'a str], buffer: &mut [&'a str]) -> bool {
         if !complete { keys[*pos as usize] = packed >> 11; }
         *pos += 1;
     }
-    data.copy_from_slice(&buffer[..n]);
+    // An element-wise copy avoids a byte-granular memcpy.
+    for (d, &s) in data.iter_mut().zip(buffer[..n].iter()) {
+        *d = core::hint::black_box(s);
+    }
     let regular = n - exceptions;
     if !complete {
         let mut lo = 0;
