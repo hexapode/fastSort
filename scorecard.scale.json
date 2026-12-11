@@ -62,7 +62,7 @@
     "int_1g_1g": { "score": 0.316676, "hash": "7a52bcb6e528f4baf222940fdfc47739", "cand_ms": 761.608, "std_ms": 2470.752 },
     "int_1g_1k": { "score": 0.495908, "hash": "f4ca22e9c056813b2d68b304af197642", "cand_ms": 847.215, "std_ms": 1500.137 },
     "int_1g_1m": { "score": 0.508197, "hash": "e3ec164faa51d1f123f71d3b6cbb9ece", "cand_ms": 1177.705, "std_ms": 2113.223 },
-    "str_100m_100m": { "score": 0.613757, "hash": "7f49cc54dede05f6d576947a4adb81e3", "cand_ms": 172.914, "std_ms": 280.693 },
+    "str_100m_100m": { "score": 0.588829, "hash": "c89b3a4351cab2a8fb47192da231c94e", "cand_ms": 186.536, "std_ms": 315.264 },
     "str_100m_10m": { "score": 0.560587, "hash": "30c6a5ec95da1ed1373a14e436e1885a", "cand_ms": 202.855, "std_ms": 360.806 },
     "str_100m_1k": { "score": 0.604153, "hash": "3846499e8cd7332b38e1a4e58ae947fb", "cand_ms": 122.072, "std_ms": 201.299 },
     "str_100m_1m": { "score": 0.593791, "hash": "a2d49584a49ba5b3c33d1e7f16d75213", "cand_ms": 129.470, "std_ms": 217.126 },
