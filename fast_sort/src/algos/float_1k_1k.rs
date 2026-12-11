@@ -1,20 +1,46 @@
 //! Isolated specialist sort for `(float, input=1k, mem_budget=1k)`.
+//! n in 33..=128: linear-interpolation bucket scatter (256 buckets, f64 magic-number rounding)
+//! into caller scratch, SWAR byte prefix sum, copy-back + total_cmp-key insertion pass.
 //! Rules: strictly self-contained (no `crate::`/`super::` imports), zero heap allocs, bounded stack.
 
 use core::cmp::Ordering;
 
 #[inline(never)]
-pub fn sort_float_1k_1k(data: &mut [f64], _scratch: &mut [u8])
+pub fn sort_float_1k_1k(data: &mut [f64], scratch: &mut [u8])
 {
     // Ordered inputs need no partitioning; equal values belong to either run.
     if data.len() < 2 {
         return;
     }
-    if data.windows(2).all(|pair| pair[0].total_cmp(&pair[1]) != Ordering::Greater) {
+    let mut prev = fkey(data[0].to_bits());
+    let mut asc = true;
+    for x in data[1..].iter() {
+        let k = fkey(x.to_bits());
+        if k < prev {
+            asc = false;
+            break;
+        }
+        prev = k;
+    }
+    if asc {
         return;
     }
-    if data.windows(2).all(|pair| pair[0].total_cmp(&pair[1]) != Ordering::Less) {
+    let mut prev = fkey(data[0].to_bits());
+    let mut desc = true;
+    for x in data[1..].iter() {
+        let k = fkey(x.to_bits());
+        if k > prev {
+            desc = false;
+            break;
+        }
+        prev = k;
+    }
+    if desc {
         data.reverse();
+        return;
+    }
+    if data.len() > 32 && data.len() <= 128 && scratch.len() >= 1024 {
+        scatter_scratch(data, &mut scratch[..1024]);
         return;
     }
     if data.len() == 128 {
@@ -554,5 +580,84 @@ fn network(a: &mut [f64; 128]) {
     for value in a.iter_mut() {
         let bits = value.to_bits() as i64;
         *value = f64::from_bits((bits ^ (((bits >> 63) as u64 >> 1) as i64)) as u64);
+    }
+}
+
+#[inline(always)]
+fn fkey(bits: u64) -> i64 {
+    let s = bits as i64;
+    s ^ (((s >> 63) as u64) >> 1) as i64
+}
+
+#[inline(always)]
+fn scatter_scratch(data: &mut [f64], sb: &mut [u8]) {
+    let mut mn0 = data[0];
+    let mut mx0 = mn0;
+    let mut mn1 = mn0;
+    let mut mx1 = mn0;
+    let mut it = data.chunks_exact(2);
+    for c in &mut it {
+        let a = c[0];
+        let b = c[1];
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+        if b < mn1 { mn1 = b; }
+        if b > mx1 { mx1 = b; }
+    }
+    for &a in it.remainder() {
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+    }
+    let mn = if mn1 < mn0 { mn1 } else { mn0 };
+    let mx = if mx1 > mx0 { mx1 } else { mx0 };
+    let mut scale = 255.0 / (mx - mn);
+    if !(scale < 1e300) {
+        scale = 0.0;
+    }
+    let off = 4503599627370496.0 - mn * scale;
+    let mut counts = [0u8; 256];
+    for &x in data.iter() {
+        let k = (x * scale + off).to_bits() as u8;
+        counts[k as usize] += 1;
+    }
+    let mut base = 0u64;
+    for c in counts.chunks_exact_mut(8) {
+        let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        let p = w.wrapping_mul(0x0101_0101_0101_0101);
+        let ex = (p - w).wrapping_add(base.wrapping_mul(0x0101_0101_0101_0101));
+        base += p >> 56;
+        c.copy_from_slice(&ex.to_le_bytes());
+    }
+    let sb: &mut [u8; 1024] = sb.try_into().unwrap();
+    for &x in data.iter() {
+        let k = (x * scale + off).to_bits() as u8;
+        let d = counts[k as usize];
+        counts[k as usize] = d.wrapping_add(1);
+        let o = ((d & 127) as usize) * 8;
+        sb[o..o + 8].copy_from_slice(&x.to_bits().to_le_bytes());
+    }
+    let n = data.len();
+    ins_from(data, &sb[..n * 8]);
+}
+
+#[inline(always)]
+fn ins_from(data: &mut [f64], src: &[u8]) {
+    for (d, c) in data.iter_mut().zip(src.chunks_exact(8)) {
+        *d = f64::from_bits(u64::from_le_bytes(c.try_into().unwrap()));
+    }
+    let mut lastk = i64::MIN;
+    for i in 0..data.len() {
+        let x = data[i];
+        let xk = fkey(x.to_bits());
+        if xk >= lastk {
+            lastk = xk;
+        } else {
+            let mut j = i;
+            while j > 0 && xk < fkey(data[j - 1].to_bits()) {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+        }
     }
 }
