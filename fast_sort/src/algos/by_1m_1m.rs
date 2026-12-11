@@ -380,10 +380,24 @@ where
     // misplaced elements across the cut given by the number of low bits.
     // All indices come from set bits inside this remaining slice.
     let start = l;
-    let len = r - l;
     let mut mask = 0u64;
-    for i in 0..len {
-        mask |= ((compare(&tail[start + i], pivot) == Ordering::Less) as u64) << i;
+    let mut chunks = tail[start..r].chunks_exact(8);
+    let mut base = 0u32;
+    for chunk in &mut chunks {
+        let chunk: &[T; 8] = chunk.try_into().unwrap();
+        let bits = (((compare(&chunk[0], pivot) == Ordering::Less) as u64) << 0)
+            | (((compare(&chunk[1], pivot) == Ordering::Less) as u64) << 1)
+            | (((compare(&chunk[2], pivot) == Ordering::Less) as u64) << 2)
+            | (((compare(&chunk[3], pivot) == Ordering::Less) as u64) << 3)
+            | (((compare(&chunk[4], pivot) == Ordering::Less) as u64) << 4)
+            | (((compare(&chunk[5], pivot) == Ordering::Less) as u64) << 5)
+            | (((compare(&chunk[6], pivot) == Ordering::Less) as u64) << 6)
+            | (((compare(&chunk[7], pivot) == Ordering::Less) as u64) << 7);
+        mask |= bits << base;
+        base += 8;
+    }
+    for (i, x) in chunks.remainder().iter().enumerate() {
+        mask |= ((compare(x, pivot) == Ordering::Less) as u64) << (base as usize + i);
     }
     let count = mask.count_ones() as usize;
     let low = (1u64 << count) - 1;
