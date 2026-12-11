@@ -11,6 +11,8 @@ pub fn sort_by_10g_10g<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F
 where
     F: FnMut(&T, &T) -> Ordering,
 {
+    let cap = scratch.len().min(10485760);
+    let scratch = &mut scratch[..cap];
     let n = data.len();
     if n < 2 || core::mem::size_of::<T>() == 0 {
         return;
