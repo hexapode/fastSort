@@ -16,13 +16,55 @@ where
     }
     let down = compare(&data[0], &data[1]) == Ordering::Greater;
     let mut end = 2;
-    while end < n && (compare(&data[end - 1], &data[end]) == Ordering::Greater) == down {
-        end += 1;
+    if down {
+        while end < n && compare(&data[end - 1], &data[end]) == Ordering::Greater {
+            end += 1;
+        }
+    } else {
+        while end < n && compare(&data[end - 1], &data[end]) != Ordering::Greater {
+            end += 1;
+        }
     }
     if end == n {
         if down {
             data.reverse();
         }
+        return;
+    }
+    // A local inversion surrounded by ordered neighbors often needs only
+    // short moves. A failed attempt still leaves a permutation of the input.
+    if (64..=512).contains(&n) && !down && end >= 6 && end < n * 3 / 4
+        && (1..8).all(|k| compare(&data[(k - 1) * n / 8], &data[k * n / 8]) != Ordering::Greater)
+        && compare(&data[n - 2], &data[n - 1]) != Ordering::Greater
+        && compare(&data[end.saturating_sub(18)], &data[end]) != Ordering::Greater
+        && compare(&data[end - 1], &data[(end + 17).min(n - 1)]) != Ordering::Greater
+    {
+        let mut budget = n / 2;
+        for i in end..n {
+            let mut j = i;
+            while j > 0 && compare(&data[j], &data[j - 1]) == Ordering::Less {
+                if budget == 0 {
+                    pdqsort_by(data, compare);
+                    return;
+                }
+                data.swap(j, j - 1);
+                j -= 1;
+                budget -= 1;
+            }
+        }
+        return;
+    }
+    if n <= 512 && !down && end >= 8 && n % end == 0 && n / end <= 16
+        && interleave(data, end, compare)
+    {
+        return;
+    }
+    if (128..=512).contains(&n) && !down && end >= 3 * n / 4 {
+        pdqsort_by(&mut data[end..], compare);
+        let mut ends = [0usize; 17];
+        ends[1] = end;
+        ends[2] = n;
+        merge_reference_runs(data, &mut ends, 2, 0, compare);
         return;
     }
     if end >= 8
@@ -53,6 +95,15 @@ where
             }
         }
         merge_runs(data, end, compare);
+        return;
+    }
+    // Use indirect partitioning only when several sampled pairs are inverted.
+    if (64..=512).contains(&n) && end < 6
+        && (0..12).filter(|&k| {
+            let i = k * n / 12;
+            compare(&data[i], &data[i + 1]) == Ordering::Greater
+        }).count() >= 5
+        && indirect(data, compare) {
         return;
     }
     // For a few natural runs, reserve existing input elements as placeholders.
@@ -138,6 +189,29 @@ where
     for i in 0..n {
         refs[i] = &v[i];
     }
+    order_refs(&mut refs, n, compare);
+    let mut indices = [0usize; 16];
+    let base = v.as_ptr() as usize;
+    let size = core::mem::size_of::<T>();
+    for i in 0..n {
+        indices[i] = (refs[i] as *const T as usize - base) / size;
+    }
+    for i in 0..n {
+        let mut j = i;
+        loop {
+            let next = indices[j];
+            indices[j] = j;
+            if next == i {
+                break;
+            }
+            v.swap(j, next);
+            j = next;
+        }
+    }
+}
+
+#[inline(never)]
+fn order_refs<T, F: FnMut(&T, &T) -> Ordering>(refs: &mut [&T; 16], n: usize, compare: &mut F) {
     // Comparator schedules: https://bertdobbelaere.github.io/sorting_networks.html
     match n {
         2 => {
@@ -576,24 +650,6 @@ where
             let (x, y) = (refs[8], refs[9]); let less = compare(y, x) == Ordering::Less; refs[8] = if less { y } else { x }; refs[9] = if less { x } else { y };
         }
         _ => {}
-    }
-    let mut indices = [0usize; 16];
-    let base = v.as_ptr() as usize;
-    let size = core::mem::size_of::<T>();
-    for i in 0..n {
-        indices[i] = (refs[i] as *const T as usize - base) / size;
-    }
-    for i in 0..n {
-        let mut j = i;
-        loop {
-            let next = indices[j];
-            indices[j] = j;
-            if next == i {
-                break;
-            }
-            v.swap(j, next);
-            j = next;
-        }
     }
 }
 
@@ -1407,5 +1463,104 @@ fn merge_reference_bounded<T, F: FnMut(&T, &T) -> Ordering, const N: usize, cons
             next = indices[current] as usize;
         }
         indices[current] = current as u16;
+    }
+}
+
+// For equal ascending runs, try a column-wise merge. Verify every adjacent
+// pair before permuting, so a failed prediction leaves the runs intact.
+#[inline(never)]
+fn interleave<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], width: usize, compare: &mut F) -> bool {
+    let n = data.len();
+    let mut indices = [0u16; 512];
+    let mut out = 0;
+    let mut prev = 0;
+    for column in 0..width {
+        let mut i = column;
+        while i < n {
+            if out != 0 && compare(&data[prev], &data[i]) == Ordering::Greater {
+                return false;
+            }
+            indices[out] = i as u16;
+            out += 1;
+            prev = i;
+            i += width;
+        }
+    }
+    apply_indices(data, &mut indices);
+    true
+}
+
+// Partition borrowed references. Reject repeatedly unbalanced splits before
+// touching the records and leave those inputs to the existing introsort.
+#[inline(never)]
+fn indirect<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) -> bool {
+    let mut refs = [&data[0]; 512];
+    let n = data.len();
+    for (dst, value) in refs.iter_mut().zip(data.iter()) { *dst = value; }
+    // Each level leaves at most one pending sibling, with a depth cap of 20.
+    let mut tasks = [(0usize, 0usize, 0usize); 24];
+    tasks[0] = (0, n, 0);
+    let mut used = 1;
+    while used != 0 {
+        used -= 1;
+        let (lo, hi, depth) = tasks[used];
+        let part = &mut refs[lo..hi];
+        let len = part.len();
+        if len <= 16 {
+            let mut small = [part[0]; 16];
+            small[..len].copy_from_slice(part);
+            order_refs(&mut small, len, compare);
+            part.copy_from_slice(&small[..len]);
+            continue;
+        }
+        if depth >= 20 { return false; }
+        let mid = len / 2;
+        if compare(part[mid], part[0]) == Ordering::Less { part.swap(mid, 0); }
+        if compare(part[len-1], part[mid]) == Ordering::Less {
+            part.swap(len-1, mid);
+            if compare(part[mid], part[0]) == Ordering::Less { part.swap(mid, 0); }
+        }
+        part.swap(0, mid);
+        let pivot = part[0];
+        let mut left = 1;
+        // Swapping two high references is harmless. Only a low one grows
+        // the left partition. The pivot stays at zero throughout the pass.
+        for i in 1..len {
+            let less = compare(part[i], pivot) == Ordering::Less;
+            part.swap(i, left);
+            left += less as usize;
+        }
+        part.swap(0, left - 1);
+        if left > 2 {
+            tasks[used] = (lo, lo + left - 1, depth + 1);
+            used += 1;
+        }
+        if len - left > 1 {
+            tasks[used] = (lo + left, hi, depth + 1);
+            used += 1;
+        }
+    }
+    let base = data.as_ptr() as usize;
+    let mut indices = [0u16; 512];
+    for (dst, &value) in indices[..n].iter_mut().zip(refs.iter()) {
+        *dst = ((value as *const T as usize - base) / core::mem::size_of::<T>()) as u16;
+    }
+    apply_indices(data, &mut indices);
+    true
+}
+
+// Each destination names one original position. Mark visited entries as
+// fixed points while walking the disjoint cycles with safe swaps.
+#[inline(always)]
+fn apply_indices<T>(data: &mut [T], indices: &mut [u16; 512]) {
+    for i in 0..data.len() {
+        let mut at = i;
+        while indices[at] as usize != i {
+            let next = indices[at] as usize;
+            indices[at] = at as u16;
+            data.swap(at, next);
+            at = next;
+        }
+        indices[at] = at as u16;
     }
 }
