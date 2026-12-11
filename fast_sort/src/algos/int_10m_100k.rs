@@ -1,10 +1,8 @@
 //! Isolated integer specialist: adaptive counting and in-place MSD radix sorting.
-//! Bounded ranges use caller-scratch counting when they fit.
-//! Scratch-fitting partitions use buffered LSD passes; shorter scratch falls back
-//! to in-place partitioning. No allocation and bounded stack independent of input length.
+//! No allocation, no scratch requirement, and bounded stack independent of input length.
 
 #[inline(never)]
-pub fn sort_int_10m_100k(data: &mut [i64], scratch: &mut [u8]) {
+pub fn sort_int_10m_100k(data: &mut [i64], _scratch: &mut [u8]) {
     if data.len() < 2 || data.windows(2).all(|p| p[0] <= p[1]) {
         return;
     }
@@ -27,12 +25,8 @@ pub fn sort_int_10m_100k(data: &mut [i64], scratch: &mut [u8]) {
     let range = (max as u64).wrapping_sub(min as u64);
     if range < 16384 && data.len() <= u32::MAX as usize {
         count_range(data, min, range as usize + 1);
-    } else if data.len() <= u32::MAX as usize
-        && range < (scratch.len() / 4).min(data.len().saturating_mul(2)) as u64
-    {
-        count_scratch(data, scratch, min, range as usize + 1);
     } else {
-        radix(data, scratch);
+        radix(data);
     }
 }
 
@@ -52,26 +46,6 @@ fn count_range(data: &mut [i64], min: i64, range: usize) {
 }
 
 #[inline(always)]
-fn count_scratch(data: &mut [i64], scratch: &mut [u8], min: i64, bins: usize) {
-    // The entry guard bounds the count range by caller scratch and every
-    // frequency by u32::MAX. Byte encoding accepts unaligned scratch safely.
-    let counts = &mut scratch[..bins * 4];
-    counts.fill(0);
-    for &x in data.iter() {
-        let at = (x as u64).wrapping_sub(min as u64) as usize * 4;
-        let bytes: &mut [u8; 4] = (&mut counts[at..at + 4]).try_into().unwrap();
-        *bytes = (u32::from_ne_bytes(*bytes) + 1).to_ne_bytes();
-    }
-    let mut rest = data;
-    for (i, bytes) in counts.chunks_exact(4).enumerate() {
-        let count = u32::from_ne_bytes(bytes.try_into().unwrap()) as usize;
-        let (out, tail) = rest.split_at_mut(count);
-        out.fill((min as u64).wrapping_add(i as u64) as i64);
-        rest = tail;
-    }
-}
-
-#[inline(always)]
 fn insertion(data: &mut [i64]) {
     for i in 1..data.len() {
         let x = data[i];
@@ -85,7 +59,7 @@ fn insertion(data: &mut [i64]) {
 }
 
 #[inline(always)]
-fn radix(data: &mut [i64], scratch: &mut [u8]) {
+fn radix(data: &mut [i64]) {
     // Each partition fixes a byte, so depth is at most eight. There can be at
     // most 255 pending siblings per level; 2048 entries bound the work stack.
     let mut pending = [(0usize, 0usize); 2048];
@@ -108,10 +82,6 @@ fn radix(data: &mut [i64], scratch: &mut [u8]) {
             continue;
         }
         if slice.len() >= 1024 && different < 65536 && count_low16(slice, first & !65535) {
-            continue;
-        }
-        if slice.len() <= scratch.len() / 8 && slice.len() <= u32::MAX as usize {
-            buffered_radix(slice, scratch, different);
             continue;
         }
         let shift = (63 - different.leading_zeros()) & !7;
@@ -174,55 +144,6 @@ fn count_low16(data: &mut [i64], prefix: u64) -> bool {
         output = end;
     }
     true
-}
-
-#[inline(always)]
-// The caller bounds the partition by scratch capacity and u32 counter range.
-// Histogram offsets use signed-order keys; inactive bytes need no scatter pass.
-fn buffered_radix(data: &mut [i64], scratch: &mut [u8], different: u64) {
-    let mut counts = [[0u32; 256]; 8];
-    for &x in data.iter() {
-        let key = (x as u64) ^ (1u64 << 63);
-        for pass in 0..8 {
-            counts[pass][((key >> (pass * 8)) & 255) as usize] += 1;
-        }
-    }
-    let scratch = &mut scratch[..data.len() * 8];
-    let mut in_scratch = false;
-    for pass in 0..8 {
-        let shift = pass * 8;
-        if (different >> shift) & 255 == 0 {
-            continue;
-        }
-        let mut sum = 0u32;
-        for count in &mut counts[pass] {
-            let old = *count;
-            *count = sum;
-            sum += old;
-        }
-        if !in_scratch {
-            for &x in data.iter() {
-                let bucket = ((((x as u64) ^ (1u64 << 63)) >> shift) & 255) as usize;
-                let dst = counts[pass][bucket] as usize * 8;
-                counts[pass][bucket] += 1;
-                scratch[dst..dst + 8].copy_from_slice(&x.to_ne_bytes());
-            }
-        } else {
-            for bytes in scratch.chunks_exact(8) {
-                let x = i64::from_ne_bytes(bytes.try_into().unwrap());
-                let bucket = ((((x as u64) ^ (1u64 << 63)) >> shift) & 255) as usize;
-                let dst = counts[pass][bucket] as usize;
-                counts[pass][bucket] += 1;
-                data[dst] = x;
-            }
-        }
-        in_scratch = !in_scratch;
-    }
-    if in_scratch {
-        for (x, bytes) in data.iter_mut().zip(scratch.chunks_exact(8)) {
-            *x = i64::from_ne_bytes(bytes.try_into().unwrap());
-        }
-    }
 }
 
 #[inline(always)]
