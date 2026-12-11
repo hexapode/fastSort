@@ -22,6 +22,9 @@ pub fn sort_int_10k_10k(data: &mut [i64], _scratch: &mut [u8]) {
     }
     // Unsigned subtraction represents even the full signed span without overflow.
     let range = (max as u64).wrapping_sub(min as u64);
+    if range == (data.len() as u64 - 1) && data.len() <= 2048 && dense_perm_2k(data, min) {
+        return;
+    }
     if range < 16384 && data.len() <= u32::MAX as usize {
         if data.len() <= u16::MAX as usize {
             if range < 64 { count_compact::<64>(data, min, range as usize + 1); }
@@ -223,4 +226,22 @@ fn count_compact<const N: usize>(data: &mut [i64], min: i64, range: usize) {
             out = end;
         }
     }
+}
+
+#[inline(always)]
+fn dense_perm_2k(data: &mut [i64], min: i64) -> bool {
+    let mut bits = [0u64; 32];
+    for &x in data.iter() {
+        let idx = (x as u64).wrapping_sub(min as u64) as usize;
+        let mask = 1u64 << (idx & 63);
+        let word = &mut bits[idx >> 6];
+        if (*word & mask) != 0 {
+            return false;
+        }
+        *word |= mask;
+    }
+    for (i, x) in data.iter_mut().enumerate() {
+        *x = (min as u64).wrapping_add(i as u64) as i64;
+    }
+    true
 }
