@@ -93,7 +93,7 @@ fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
             small_sort(data);
             continue;
         }
-        if data.len() <= scratch.len() / 8 && data.len() <= u32::MAX as usize {
+        if data.len() <= (scratch.len() / 8).min(1280) && data.len() <= u32::MAX as usize {
             buffered_radix(data, scratch, different);
             continue;
         }
@@ -494,7 +494,7 @@ fn read_key(scratch: &[u8], index: usize) -> u64 {
 #[inline(always)]
 // Callers supply at least 1024 bytes; positive capacity terminates tiny merges.
 fn merge_keys(data: &mut [f64], mid: usize, scratch: &mut [u8]) {
-    let capacity = scratch.len() / 8;
+    let capacity = (scratch.len() / 8).min(1280);
     // Process the smaller child first: each outstanding sibling costs one
     // halving of the active range, so 128 entries cover any usize-sized slice.
     let mut tasks = [(0usize, 0usize, 0usize); 128];
