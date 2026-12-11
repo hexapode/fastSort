@@ -17,7 +17,7 @@ fn decode(key: u64) -> u64 {
 }
 
 #[inline(never)]
-pub fn sort_float_1g_1g(data: &mut [f64], _scratch: &mut [u8]) {
+pub fn sort_float_1g_1g(data: &mut [f64], scratch: &mut [u8]) {
     let n = data.len();
     if n < 2 {
         return;
@@ -98,7 +98,7 @@ pub fn sort_float_1g_1g(data: &mut [f64], _scratch: &mut [u8]) {
 
     // Detect append_tail: >= 75% sorted prefix followed by disordered tail.
     if first_asc_end >= n - n / 4 && first_asc_end < n {
-        sort_general(&mut data[first_asc_end..], 0);
+        sort_general_sc(&mut data[first_asc_end..], scratch, 0);
         merge_two(data, first_asc_end);
         decode_slice(data);
         return;
@@ -112,7 +112,7 @@ pub fn sort_float_1g_1g(data: &mut [f64], _scratch: &mut [u8]) {
 
 
 
-    sort_general(data, diff);
+    sort_general_sc(data, scratch, diff);
     decode_slice(data);
 }
 
@@ -704,5 +704,195 @@ fn sift(data: &mut [f64], mut root: usize, end: usize) {
         }
         data.swap(root, child);
         root = child;
+    }
+}
+
+#[inline(never)]
+fn sort_general_sc(data: &mut [f64], scratch: &mut [u8], mut diff: u64) {
+    let n = data.len();
+    if n <= 32 {
+        insertion(data);
+        return;
+    }
+    if diff == 0 {
+        let first = data[0].to_bits();
+        for &v in data.iter() {
+            diff |= v.to_bits() ^ first;
+        }
+        if diff == 0 {
+            return;
+        }
+    }
+    if n <= 24576 {
+        msd_stack_buffered(data, diff);
+        return;
+    }
+    if scratch.len() >= n.saturating_mul(8) {
+        msd_scratch_64way_f64(data, &mut scratch[..n * 8], diff);
+    } else {
+        msd_radix(data, diff);
+    }
+}
+
+#[inline(never)]
+fn msd_scratch_64way_f64(all: &mut [f64], scratch: &mut [u8], root_diff: u64) {
+    let mut stack = [(0usize, 0usize, 0u64); 1024];
+    stack[0] = (0, all.len(), root_diff);
+    let mut sp = 1usize;
+    while sp > 0 {
+        sp -= 1;
+        let (lo, hi, mut diff) = stack[sp];
+        let data = &mut all[lo..hi];
+        let n = data.len();
+        if n <= 32 {
+            insertion(data);
+            continue;
+        }
+        if diff == 0 {
+            let first = data[0].to_bits();
+            for &v in data.iter() {
+                diff |= v.to_bits() ^ first;
+            }
+            if diff == 0 {
+                continue;
+            }
+        }
+        if n <= 24576 {
+            msd_stack_buffered(data, diff);
+            continue;
+        }
+        if (diff >> 52) != 0 && n > 24576 {
+            let next_diff = diff & ((1u64 << 52) - 1);
+            let mut counts = [0usize; 4096];
+            for &v in data.iter() {
+                counts[(v.to_bits() >> 52) as usize] += 1;
+            }
+            let mut offsets = [0usize; 4096];
+            let mut ends = [0usize; 4096];
+            let mut sum = 0usize;
+            let mut non_empty = 0usize;
+            for b in 0..4096 {
+                let c = counts[b];
+                offsets[b] = sum;
+                sum += c;
+                ends[b] = sum;
+                if c > 0 { non_empty += 1; }
+            }
+            if non_empty <= 1 {
+                if next_diff != 0 {
+                    stack[sp] = (lo, hi, 0);
+                    sp += 1;
+                }
+                continue;
+            }
+            let sc = &mut scratch[..n * 8];
+            for &v in data.iter() {
+                let k = v.to_bits();
+                let b = (k >> 52) as usize;
+                let dst = offsets[b] * 8;
+                offsets[b] += 1;
+                sc[dst..dst + 8].copy_from_slice(&k.to_ne_bytes());
+            }
+            for (dst, chunk) in data.iter_mut().zip(sc.chunks_exact(8)) {
+                *dst = f64::from_bits(u64::from_ne_bytes([
+                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+                ]));
+            }
+            if next_diff == 0 {
+                continue;
+            }
+            let mut start = 0usize;
+            for b in 0..4096 {
+                let end = ends[b];
+                let len = end - start;
+                if len > 1 {
+                    if len <= 32 {
+                        insertion(&mut data[start..end]);
+                    } else if len <= 24576 {
+                        msd_stack_buffered(&mut data[start..end], next_diff);
+                    } else if sp < stack.len() {
+                        stack[sp] = (lo + start, lo + end, next_diff);
+                        sp += 1;
+                    } else {
+                        heapsort(&mut data[start..end]);
+                    }
+                }
+                start = end;
+            }
+            continue;
+        }
+        let highest = 63 - diff.leading_zeros();
+        let shift = highest.saturating_sub(5);
+        let next_diff = diff & !((0x3fu64) << shift);
+
+        let mut c0 = [0usize; 64];
+        let mut c1 = [0usize; 64];
+        let mut c2 = [0usize; 64];
+        let mut c3 = [0usize; 64];
+        let chunks = data.chunks_exact(4);
+        let rem = chunks.remainder();
+        for ch in chunks {
+            c0[((ch[0].to_bits() >> shift) & 0x3f) as usize] += 1;
+            c1[((ch[1].to_bits() >> shift) & 0x3f) as usize] += 1;
+            c2[((ch[2].to_bits() >> shift) & 0x3f) as usize] += 1;
+            c3[((ch[3].to_bits() >> shift) & 0x3f) as usize] += 1;
+        }
+        for &v in rem {
+            c0[((v.to_bits() >> shift) & 0x3f) as usize] += 1;
+        }
+        let mut offsets = [0usize; 64];
+        let mut ends = [0usize; 64];
+        let mut sum = 0usize;
+        let mut non_empty = 0usize;
+        for b in 0..64 {
+            let cnt = c0[b] + c1[b] + c2[b] + c3[b];
+            offsets[b] = sum;
+            sum += cnt;
+            ends[b] = sum;
+            if cnt > 0 {
+                non_empty += 1;
+            }
+        }
+        if non_empty <= 1 {
+            if next_diff != 0 {
+                stack[sp] = (lo, hi, 0);
+                sp += 1;
+            }
+            continue;
+        }
+        let sc = &mut scratch[..n * 8];
+        for &v in data.iter() {
+            let k = v.to_bits();
+            let b = ((k >> shift) & 0x3f) as usize;
+            let dst = offsets[b] * 8;
+            offsets[b] += 1;
+            sc[dst..dst + 8].copy_from_slice(&k.to_ne_bytes());
+        }
+        for (dst, chunk) in data.iter_mut().zip(sc.chunks_exact(8)) {
+            *dst = f64::from_bits(u64::from_ne_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ]));
+        }
+        if next_diff == 0 {
+            continue;
+        }
+        let mut start = 0usize;
+        for b in 0..64 {
+            let end = ends[b];
+            let len = end - start;
+            if len > 1 {
+                if len <= 32 {
+                    insertion(&mut data[start..end]);
+                } else if len <= 24576 {
+                    msd_stack_buffered(&mut data[start..end], next_diff);
+                } else if sp < stack.len() {
+                    stack[sp] = (lo + start, lo + end, 0);
+                    sp += 1;
+                } else {
+                    heapsort(&mut data[start..end]);
+                }
+            }
+            start = end;
+        }
     }
 }
