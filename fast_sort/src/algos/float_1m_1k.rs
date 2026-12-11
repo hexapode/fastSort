@@ -1,5 +1,5 @@
 //! In-place MSD radix sort over reversible IEEE-754 total-order keys.
-//! Bounded counting/insertion probes, run merging through 1 KiB caller scratch,
+//! Bounded counting/insertion probes, run merging through caller scratch,
 //! and allocation-free radix partitioning with bounded task storage.
 
 #[inline(never)]
@@ -47,10 +47,8 @@ pub fn sort_float_1m_1k(data: &mut [f64], scratch: &mut [u8]) {
             split = end;
         }
     }
-    let merged = split == 0
-        && !rough_tail
-        && scratch.len() >= 1024
-        && natural_merge_keys(data, &mut scratch[..1024]);
+    let merged =
+        split == 0 && !rough_tail && scratch.len() >= 1024 && natural_merge_keys(data, scratch);
     if !merged {
         let diff = if split == 0 {
             different
@@ -60,9 +58,9 @@ pub fn sort_float_1m_1k(data: &mut [f64], scratch: &mut [u8]) {
                 .iter()
                 .fold(0, |diff, x| diff | (x.to_bits() ^ first))
         };
-        radix(&mut data[split..], diff);
+        radix(&mut data[split..], diff, scratch);
         if split != 0 {
-            merge_keys(data, split, &mut scratch[..1024]);
+            merge_keys(data, split, scratch);
         }
     }
     for value in data.iter_mut() {
@@ -76,8 +74,8 @@ fn encode(bits: u64) -> u64 {
     bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
 }
 
-#[inline(always)]
-fn radix(data: &mut [f64], different: u64) {
+#[inline(never)]
+fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
     // Overflow falls back to bounded-space heapsort for that bucket.
     let mut pending = [(0usize, 0usize, 0u64); 4096];
     pending[0] = (0, data.len(), different);
@@ -93,6 +91,10 @@ fn radix(data: &mut [f64], different: u64) {
         }
         if data.len() <= 32 {
             small_sort(data);
+            continue;
+        }
+        if data.len() <= 1280 {
+            buffered_radix_stack(data, different);
             continue;
         }
         let bits = (usize::BITS - data.len().leading_zeros())
@@ -169,16 +171,16 @@ fn unsortable(key: u64) -> u64 {
 
 #[inline(always)]
 fn hash(key: u64) -> usize {
-    ((key ^ (key >> 32)).wrapping_mul(0x9e3779b97f4a7c15) >> 53) as usize
+    ((key ^ (key >> 32)).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize
 }
 
-#[inline(always)]
+#[inline(never)]
 fn count_small_alphabet(data: &mut [f64]) -> bool {
     // The caller bounds n by u32::MAX. Exceeding either dictionary capacity or
     // the probe limit aborts before any input is changed.
-    let mut keys = [0u64; 2048];
-    let mut counts = [0u32; 2048];
-    let mut ordered = [0u64; 512];
+    let mut keys = [0u64; 8192];
+    let mut counts = [0u32; 8192];
+    let mut ordered = [0u64; 2048];
     let mut distinct = 0;
     for value in data.iter() {
         let key = sortable(value.to_bits());
@@ -189,7 +191,7 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
             if probes > 16 {
                 return false;
             }
-            slot = (slot + 1) & 2047;
+            slot = (slot + 1) & 8191;
         }
         if counts[slot] == 0 {
             if distinct == ordered.len() {
@@ -214,7 +216,7 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
     for &key in &ordered[..distinct] {
         let mut slot = hash(key);
         while keys[slot] != key {
-            slot = (slot + 1) & 2047;
+            slot = (slot + 1) & 8191;
         }
         let end = offset + counts[slot] as usize;
         data[offset..end].fill(f64::from_bits(unsortable(key)));
@@ -490,7 +492,7 @@ fn read_key(scratch: &[u8], index: usize) -> u64 {
     u64::from_ne_bytes(scratch[index * 8..index * 8 + 8].try_into().unwrap())
 }
 #[inline(always)]
-// Both callers supply exactly 1024 bytes; positive capacity terminates tiny merges.
+// Callers supply at least 1024 bytes; positive capacity terminates tiny merges.
 fn merge_keys(data: &mut [f64], mid: usize, scratch: &mut [u8]) {
     let capacity = scratch.len() / 8;
     // Process the smaller child first: each outstanding sibling costs one
@@ -615,4 +617,52 @@ fn rough_tail(data: &[f64]) -> bool {
         direction = next;
     }
     turns > 32
+}
+
+#[inline(never)]
+fn buffered_radix_stack(data: &mut [f64], different: u64) {
+    let n = data.len();
+    let mut counts = [[0u16; 256]; 8];
+    for &x in data.iter() {
+        let key = x.to_bits();
+        for pass in 0..8 {
+            counts[pass][((key >> (pass * 8)) & 255) as usize] += 1;
+        }
+    }
+    let mut buf = [0u64; 1280];
+    let mut in_buf = false;
+    for pass in 0..8 {
+        let shift = pass * 8;
+        if (different >> shift) & 255 == 0 {
+            continue;
+        }
+        let mut sum = 0u16;
+        for count in &mut counts[pass] {
+            let old = *count;
+            *count = sum;
+            sum += old;
+        }
+        if !in_buf {
+            for &x in data.iter() {
+                let key = x.to_bits();
+                let bucket = ((key >> shift) & 255) as usize;
+                let dst = counts[pass][bucket] as usize;
+                counts[pass][bucket] += 1;
+                buf[dst] = key;
+            }
+        } else {
+            for &key in &buf[..n] {
+                let bucket = ((key >> shift) & 255) as usize;
+                let dst = counts[pass][bucket] as usize;
+                counts[pass][bucket] += 1;
+                data[dst] = f64::from_bits(key);
+            }
+        }
+        in_buf = !in_buf;
+    }
+    if in_buf {
+        for (x, &key) in data.iter_mut().zip(&buf[..n]) {
+            *x = f64::from_bits(key);
+        }
+    }
 }
