@@ -1,10 +1,10 @@
 //! Isolated specialist sort for `(int, input=1k, mem_budget=1k)`.
-//! Adaptive micro-sort: ordered fast paths, tiny 32-byte dense-permutation bitmap,
-//! compact L1 counting sort for small ranges, and 1-pass 7-bit MSD radix for wide
-//! keys (replaces 1,471-comparator sorting network on 128 elements).
+//! Adaptive micro-sort: ordered fast paths, dense-permutation bitmap, tiny counting sort for
+//! ranges < 65, otherwise one 8-bit counting scatter on (x - min) top bits into caller scratch
+//! (SWAR byte prefix sum) fused with an insertion pass on copy-back.
 
 #[inline(never)]
-pub fn sort_int_1k_1k(data: &mut [i64], _scratch: &mut [u8]) {
+pub fn sort_int_1k_1k(data: &mut [i64], scratch: &mut [u8]) {
     let n = data.len();
     if n < 2 || data.windows(2).all(|p| p[0] <= p[1]) {
         return;
@@ -18,19 +18,18 @@ pub fn sort_int_1k_1k(data: &mut [i64], _scratch: &mut [u8]) {
         return;
     }
 
-    let mut min = data[0];
-    let mut max = min;
-    for &x in data.iter() {
-        min = min.min(x);
-        max = max.max(x);
-    }
+    let (min, max) = min_max(data);
     let range = (max as u64).wrapping_sub(min as u64);
 
     if range == (n as u64 - 1) && n <= 256 && dense_permutation_256(data, min) {
         return;
     }
-    if range < 64 && n <= u16::MAX as usize {
-        count_tiny::<64>(data, min, range as usize + 1);
+    if range < THRESH && n <= u16::MAX as usize {
+        count_tiny::<128>(data, min, range as usize + 1);
+        return;
+    }
+    if n <= 128 && scratch.len() >= 1024 {
+        scatter_scratch(data, min, range, &mut scratch[..1024]);
         return;
     }
     if range < 512 && n <= u16::MAX as usize {
@@ -239,6 +238,74 @@ fn inplace_radix(data: &mut [i64]) {
                 used += 1;
             }
             start = end;
+        }
+    }
+}
+
+const THRESH: u64 = 65;
+
+#[inline(always)]
+fn min_max(data: &[i64]) -> (i64, i64) {
+    let mut mn0 = data[0];
+    let mut mx0 = mn0;
+    let mut mn1 = mn0;
+    let mut mx1 = mn0;
+    let mut it = data.chunks_exact(2);
+    for c in &mut it {
+        let a = c[0];
+        let b = c[1];
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+        if b < mn1 { mn1 = b; }
+        if b > mx1 { mx1 = b; }
+    }
+    for &a in it.remainder() {
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+    }
+    (mn0.min(mn1), mx0.max(mx1))
+}
+
+#[inline(always)]
+fn scatter_scratch(data: &mut [i64], min: i64, range: u64, sb: &mut [u8]) {
+    let bits = 64 - range.leading_zeros();
+    let shift = bits.saturating_sub(8);
+    let mut counts = [0u8; 256];
+    for &x in data.iter() {
+        let k = ((x as u64).wrapping_sub(min as u64) >> shift) as u8;
+        counts[k as usize] += 1;
+    }
+    let mut base = 0u64;
+    for c in counts.chunks_exact_mut(8) {
+        let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        let p = w.wrapping_mul(0x0101_0101_0101_0101);
+        let ex = (p - w).wrapping_add(base.wrapping_mul(0x0101_0101_0101_0101));
+        base += p >> 56;
+        c.copy_from_slice(&ex.to_le_bytes());
+    }
+    let sb: &mut [u8; 1024] = sb.try_into().unwrap();
+    for &x in data.iter() {
+        let k = ((x as u64).wrapping_sub(min as u64) >> shift) as u8;
+        let d = counts[k as usize];
+        counts[k as usize] = d.wrapping_add(1);
+        let o = ((d & 127) as usize) * 8;
+        sb[o..o + 8].copy_from_slice(&x.to_le_bytes());
+    }
+    let n = data.len();
+    if shift == 0 {
+        for (x, c) in data.iter_mut().zip(sb.chunks_exact(8)) {
+            *x = i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        }
+    } else {
+        for i in 0..n {
+            let c = &sb[i * 8..i * 8 + 8];
+            let x = i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            let mut j = i;
+            while j > 0 && x < data[j - 1] {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
         }
     }
 }
