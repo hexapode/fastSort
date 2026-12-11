@@ -84,7 +84,7 @@ _Deterministic Callgrind (`Estimated Cycles`, 0.00% host-load noise) for `1k`–
 
 | Triplet (`type_input_mem`) | fast_sort | Rust std lib (baseline) | vs std lib | Record Holder | PR | Since |
 | :--- | ---: | ---: | ---: | :--- | :--- | :--- |
-| [`int_1k_1k`](fast_sort/src/algos/int_1k_1k.rs) | `627,777,712 cyc` | `808,582,418 cyc` | **1.29x** | [@hexapode](https://github.com/hexapode) | [#10](https://github.com/hexapode/fastSort/pull/10) | 2026-11-30 |
+| [`int_1k_1k`](fast_sort/src/algos/int_1k_1k.rs) | `518,161,000 cyc` | `808,582,418 cyc` | **1.56x** | [@hexapode](https://github.com/hexapode) | [#340](https://github.com/hexapode/fastSort/pull/340) | 2026-12-11 |
 | [`int_10k_1k`](fast_sort/src/algos/int_10k_1k.rs) | `555,538,903 cyc` | `1,112,528,288 cyc` | **2.00x** | [@hexapode](https://github.com/hexapode) | [#163](https://github.com/hexapode/fastSort/pull/163) | 2026-12-02 |
 | [`int_10k_10k`](fast_sort/src/algos/int_10k_10k.rs) | `635,821,878 cyc` | `1,112,528,288 cyc` | **1.75x** | [@hexapode](https://github.com/hexapode) | [#47](https://github.com/hexapode/fastSort/pull/47) | 2026-11-30 |
 | [`int_100k_1k`](fast_sort/src/algos/int_100k_1k.rs) | `797,832,443 cyc` | `1,476,162,554 cyc` | **1.85x** | [@hexapode](https://github.com/hexapode) | [#76](https://github.com/hexapode/fastSort/pull/76) | 2026-11-30 |
