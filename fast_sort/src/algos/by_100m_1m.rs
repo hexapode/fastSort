@@ -1,4 +1,4 @@
-//! Isolated specialist sort for `(by, input=100m, mem_budget=1m)`.
+//! Isolated specialist sort for `(by, input=100m, mem_budget=1k)`.
 //! Adaptive run merging with an in-place buffer and block-partition quicksort.
 //! All values stay inside the input slice; stack storage holds only bounded
 //! run boundaries, partition masks, traversal frames, and a 16-reference leaf.
@@ -25,11 +25,9 @@ where
         }
         return;
     }
-    // A verified interleaving can merge equal runs without comparisons during moves.
-    let block = if n <= 134217728 { 256 } else if n <= 268435456 { 512 } else { 1024 };
-    if !down && n >= 4096 && n <= 536870912 && end % block == 0
-        && n % end == 0 && (2..=16).contains(&(n / end))
-        && interleave_blocked(data, end, n / end, block, compare)
+    if !down && n >= 4096 && n <= 134217728 && n % end == 0
+        && (2..=16).contains(&(n / end)) && end % 256 == 0
+        && interleave_blocked(data, end, n / end, compare)
     {
         return;
     }
@@ -53,7 +51,11 @@ where
                 pdqsort_by(tail, compare);
             }
         }
-        merge_runs(data, end, compare);
+        let buffer_len = 32768.min(end / 2);
+        let (buffer, rest) = data.split_at_mut(buffer_len);
+        merge_buffered(rest, end - buffer_len, buffer, compare);
+        pdqsort_by(buffer, compare);
+        merge_runs(data, buffer_len, compare);
         return;
     }
     // For a few natural runs, reserve existing input elements as placeholders.
@@ -1119,6 +1121,68 @@ fn merge_buffered<T, F: FnMut(&T, &T) -> Ordering>(
     }
 }
 
+// Verify the complete proposed output before moving values. Transpose blocks
+// first, then interleave within each cache-sized block group.
+#[inline(never)]
+fn interleave_blocked<T, F: FnMut(&T, &T) -> Ordering>(
+    data: &mut [T],
+    run_len: usize,
+    runs: usize,
+    compare: &mut F,
+) -> bool {
+    let mut previous = 0;
+    for column in 0..run_len {
+        for run in 0..runs {
+            let next = run * run_len + column;
+            if next != 0 && compare(&data[previous], &data[next]) == Ordering::Greater {
+                return false;
+            }
+            previous = next;
+        }
+    }
+    const BLOCK: usize = 256;
+    let columns = run_len / BLOCK;
+    let blocks = data.len() / BLOCK;
+    let mut visited = [0u64; 8192];
+    for start in 0..blocks {
+        if visited[start / 64] & (1u64 << (start % 64)) != 0 {
+            continue;
+        }
+        let mut at = start;
+        loop {
+            visited[at / 64] |= 1u64 << (at % 64);
+            let next = (at % runs) * columns + at / runs;
+            if next == start {
+                break;
+            }
+            let lo = at.min(next) * BLOCK;
+            let hi = at.max(next) * BLOCK;
+            let (front, back) = data.split_at_mut(hi);
+            front[lo..lo + BLOCK].swap_with_slice(&mut back[..BLOCK]);
+            at = next;
+        }
+    }
+    for chunk in data.chunks_exact_mut(runs * BLOCK) {
+        let mut visited = [0u64; 64];
+        for start in 0..chunk.len() {
+            if visited[start / 64] & (1u64 << (start % 64)) != 0 {
+                continue;
+            }
+            let mut at = start;
+            loop {
+                visited[at / 64] |= 1u64 << (at % 64);
+                let next = (at % runs) * BLOCK + at / runs;
+                if next == start {
+                    break;
+                }
+                chunk.swap(at, next);
+                at = next;
+            }
+        }
+    }
+    true
+}
+
 #[inline(never)]
 fn extract_disorder<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) -> bool {
     let n = data.len();
@@ -1147,68 +1211,6 @@ fn extract_disorder<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &m
         merge_runs(data, buffer_len, compare);
     } else {
         merge_runs(data, kept, compare);
-    }
-    true
-}
-
-// Verify the complete proposed output before moving values. Transpose blocks
-// first, then interleave within each cache-sized block group.
-#[inline(never)]
-fn interleave_blocked<T, F: FnMut(&T, &T) -> Ordering>(
-    data: &mut [T],
-    run_len: usize,
-    runs: usize,
-    block: usize,
-    compare: &mut F,
-) -> bool {
-    let mut previous = 0;
-    for column in 0..run_len {
-        for run in 0..runs {
-            let next = run * run_len + column;
-            if next != 0 && compare(&data[previous], &data[next]) == Ordering::Greater {
-                return false;
-            }
-            previous = next;
-        }
-    }
-    let columns = run_len / block;
-    let blocks = data.len() / block;
-    let mut visited = [0u64; 8192];
-    for start in 0..blocks {
-        if visited[start / 64] & (1u64 << (start % 64)) != 0 {
-            continue;
-        }
-        let mut at = start;
-        loop {
-            visited[at / 64] |= 1u64 << (at % 64);
-            let next = (at % runs) * columns + at / runs;
-            if next == start {
-                break;
-            }
-            let lo = at.min(next) * block;
-            let hi = at.max(next) * block;
-            let (front, back) = data.split_at_mut(hi);
-            front[lo..lo + block].swap_with_slice(&mut back[..block]);
-            at = next;
-        }
-    }
-    for chunk in data.chunks_exact_mut(runs * block) {
-        let mut visited = [0u64; 256];
-        for start in 0..chunk.len() {
-            if visited[start / 64] & (1u64 << (start % 64)) != 0 {
-                continue;
-            }
-            let mut at = start;
-            loop {
-                visited[at / 64] |= 1u64 << (at % 64);
-                let next = (at % runs) * block + at / runs;
-                if next == start {
-                    break;
-                }
-                chunk.swap(at, next);
-                at = next;
-            }
-        }
     }
     true
 }
