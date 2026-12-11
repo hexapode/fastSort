@@ -36,7 +36,7 @@ pub fn sort_int_1k_1k(data: &mut [i64], scratch: &mut [u8]) {
         count_tiny::<512>(data, min, range as usize + 1);
         return;
     }
-    if n <= 256 {
+    if n <= 255 {
         let diff = (min as u64) ^ (max as u64);
         msd_radix_small(data, diff);
         return;
@@ -97,24 +97,56 @@ fn insertion(data: &mut [i64]) {
 }
 
 #[inline(always)]
+fn cswap(s: &mut [i64], i: usize, j: usize) {
+    let a = s[i];
+    let b = s[j];
+    s[i] = a.min(b);
+    s[j] = a.max(b);
+}
+
+#[inline(always)]
 fn small_sort(s: &mut [i64]) {
     match s.len() {
         0 | 1 => {}
         2 => {
-            if s[1] < s[0] {
-                s.swap(0, 1);
-            }
+            cswap(s, 0, 1);
         }
         3 => {
-            if s[1] < s[0] {
-                s.swap(0, 1);
-            }
-            if s[2] < s[1] {
-                s.swap(1, 2);
-                if s[1] < s[0] {
-                    s.swap(0, 1);
-                }
-            }
+            cswap(s, 0, 1);
+            cswap(s, 1, 2);
+            cswap(s, 0, 1);
+        }
+        4 => {
+            cswap(s, 0, 1);
+            cswap(s, 2, 3);
+            cswap(s, 0, 2);
+            cswap(s, 1, 3);
+            cswap(s, 1, 2);
+        }
+        5 => {
+            cswap(s, 0, 1);
+            cswap(s, 3, 4);
+            cswap(s, 2, 4);
+            cswap(s, 2, 3);
+            cswap(s, 1, 4);
+            cswap(s, 0, 3);
+            cswap(s, 0, 2);
+            cswap(s, 1, 3);
+            cswap(s, 1, 2);
+        }
+        6 => {
+            cswap(s, 1, 2);
+            cswap(s, 4, 5);
+            cswap(s, 0, 2);
+            cswap(s, 3, 5);
+            cswap(s, 0, 1);
+            cswap(s, 3, 4);
+            cswap(s, 2, 5);
+            cswap(s, 0, 3);
+            cswap(s, 1, 4);
+            cswap(s, 2, 4);
+            cswap(s, 1, 3);
+            cswap(s, 2, 3);
         }
         _ => insertion(s),
     }
@@ -141,19 +173,19 @@ fn msd_radix_small(data: &mut [i64], mut known_diff: u64) {
         if diff == 0 {
             continue;
         }
-        let shift = (64u32 - diff.leading_zeros()).saturating_sub(7);
-        let mut counts = [0u16; 128];
+        let shift = (64u32 - diff.leading_zeros()).saturating_sub(6);
+        let mut counts = [0u8; 64];
         for &x in slice.iter() {
-            counts[((((x as u64) ^ (1u64 << 63)) >> shift) & 127) as usize] += 1;
+            counts[((((x as u64) ^ (1u64 << 63)) >> shift) & 63) as usize] += 1;
         }
-        let mut offsets = [0u16; 128];
-        let mut sum = 0u16;
-        for b in 0..128 {
+        let mut offsets = [0u8; 64];
+        let mut sum = 0u8;
+        for b in 0..64 {
             offsets[b] = sum;
             sum += counts[b];
         }
         for &x in slice.iter() {
-            let b = ((((x as u64) ^ (1u64 << 63)) >> shift) & 127) as usize;
+            let b = ((((x as u64) ^ (1u64 << 63)) >> shift) & 63) as usize;
             let dst = offsets[b] as usize;
             offsets[b] += 1;
             buf[dst] = x;
