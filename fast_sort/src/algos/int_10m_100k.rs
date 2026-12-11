@@ -105,6 +105,12 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
         count_range_4lane(data, min, range as usize + 1);
         return;
     }
+    // Exactly n consecutive values: place each key at its own offset. Mostly
+    // ordered permutations move only displaced keys. A duplicate proves the
+    // range is not a permutation; the multiset is unchanged for the fallback.
+    if range == n as u64 - 1 && place_dense(data, min) {
+        return;
+    }
     if n <= 24576 {
         msd_stack_buffered(data, diff);
         return;
@@ -578,4 +584,22 @@ fn sift(data: &mut [i64], mut root: usize, end: usize) {
         data.swap(root, child);
         root = child;
     }
+}
+
+#[inline(never)]
+fn place_dense(data: &mut [i64], min: i64) -> bool {
+    for i in 0..data.len() {
+        loop {
+            let v = data[i];
+            let at = (v as u64).wrapping_sub(min as u64) as usize;
+            if at == i {
+                break;
+            }
+            if data[at] == v {
+                return false;
+            }
+            data.swap(i, at);
+        }
+    }
+    true
 }
