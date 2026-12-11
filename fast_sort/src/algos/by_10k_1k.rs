@@ -102,7 +102,7 @@ where
         && (0..12).filter(|&k| {
             let i = k * n / 12;
             compare(&data[i], &data[i + 1]) == Ordering::Greater
-        }).count() >= 5
+        }).count() >= 3
         && indirect(data, compare) {
         return;
     }
