@@ -1,10 +1,11 @@
-//! Isolated specialist for `(float, input=10m, mem_budget=10m)`.
 //! In-place MSD radix sort over reversible IEEE-754 total-order keys.
-//! Bounded counting/insertion probes, run merging through caller scratch,
+//! Bounded counting/insertion probes, run merging through 1 KiB caller scratch,
 //! and allocation-free radix partitioning with bounded task storage.
 
 #[inline(never)]
 pub fn sort_float_10m_10m(data: &mut [f64], scratch: &mut [u8]) {
+    let cap = scratch.len().min(1024);
+    let scratch = &mut scratch[..cap];
     if data.len() < 2 {
         return;
     }
@@ -51,8 +52,10 @@ pub fn sort_float_10m_10m(data: &mut [f64], scratch: &mut [u8]) {
             split = end;
         }
     }
-    let merged =
-        split == 0 && !rough_tail && scratch.len() >= 1024 && natural_merge_keys(data, scratch);
+    let merged = split == 0
+        && !rough_tail
+        && scratch.len() >= 1024
+        && natural_merge_keys(data, &mut scratch[..1024]);
     if !merged {
         let diff = if split == 0 {
             different
@@ -62,9 +65,9 @@ pub fn sort_float_10m_10m(data: &mut [f64], scratch: &mut [u8]) {
                 .iter()
                 .fold(0, |diff, x| diff | (x.to_bits() ^ first))
         };
-        radix(&mut data[split..], diff, scratch);
+        radix(&mut data[split..], diff);
         if split != 0 {
-            merge_keys(data, split, scratch);
+            merge_keys(data, split, &mut scratch[..1024]);
         }
     }
     for value in data.iter_mut() {
@@ -78,9 +81,8 @@ fn encode(bits: u64) -> u64 {
     bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
 }
 
-// Keep radix control storage separate from the bounded dictionary frame.
 #[inline(never)]
-fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
+fn radix(data: &mut [f64], different: u64) {
     // Overflow falls back to bounded-space heapsort for that bucket.
     let mut pending = [(0usize, 0usize, 0u64); 4096];
     pending[0] = (0, data.len(), different);
@@ -96,10 +98,6 @@ fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
         }
         if data.len() <= 32 {
             small_sort(data);
-            continue;
-        }
-        if data.len() <= scratch.len() / 8 && data.len() <= u32::MAX as usize {
-            buffered_radix(data, scratch, different);
             continue;
         }
         let bits = (usize::BITS - data.len().leading_zeros())
@@ -228,7 +226,6 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
     // the probe limit aborts before any input is changed.
     let mut keys = [0u64; 8192];
     let mut counts = [0u32; 8192];
-    // Covers the square-root alphabet at the 100 MiB input scale.
     let mut ordered = [0u64; 4096];
     let mut distinct = 0;
     for value in data.iter() {
@@ -282,7 +279,6 @@ fn partial_insertion(data: &mut [f64], budget: usize) -> bool {
     for i in 1..data.len() {
         let value = data[i];
         let key = sortable(value.to_bits());
-        if sortable(data[i - 1].to_bits()) <= key { continue; }
         let mut j = i;
         while j > 0 && key < sortable(data[j - 1].to_bits()) {
             data[j] = data[j - 1];
@@ -542,7 +538,7 @@ fn read_key(scratch: &[u8], index: usize) -> u64 {
     u64::from_ne_bytes(scratch[index * 8..index * 8 + 8].try_into().unwrap())
 }
 #[inline(always)]
-// Callers supply at least 1024 bytes; positive capacity terminates tiny merges.
+// Both callers supply exactly 1024 bytes; positive capacity terminates tiny merges.
 fn merge_keys(data: &mut [f64], mid: usize, scratch: &mut [u8]) {
     let capacity = scratch.len() / 8;
     // Process the smaller child first: each outstanding sibling costs one
@@ -669,54 +665,7 @@ fn rough_tail(data: &[f64]) -> bool {
     turns > 32
 }
 
-#[inline(never)]
-fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
-    let mut counts = [[0u32; 2048]; 6];
-    for &x in data.iter() {
-        let key = x.to_bits();
-        for pass in 0..6 {
-            counts[pass][((key >> (pass * 11)) & 2047) as usize] += 1;
-        }
-    }
-    let scratch = &mut scratch[..data.len() * 8];
-    let mut in_scratch = false;
-    for pass in 0..6 {
-        let shift = pass * 11;
-        if (different >> shift) & 2047 == 0 {
-            continue;
-        }
-        let mut sum = 0u32;
-        for count in &mut counts[pass] {
-            let old = *count;
-            *count = sum;
-            sum += old;
-        }
-        if !in_scratch {
-            for &x in data.iter() {
-                let bucket = (((x.to_bits()) >> shift) & 2047) as usize;
-                let dst = counts[pass][bucket] as usize * 8;
-                counts[pass][bucket] += 1;
-                scratch[dst..dst + 8].copy_from_slice(&x.to_bits().to_ne_bytes());
-            }
-        } else {
-            for bytes in scratch.chunks_exact(8) {
-                let x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
-                let bucket = (((x.to_bits()) >> shift) & 2047) as usize;
-                let dst = counts[pass][bucket] as usize;
-                counts[pass][bucket] += 1;
-                data[dst] = x;
-            }
-        }
-        in_scratch = !in_scratch;
-    }
-    if in_scratch {
-        for (x, bytes) in data.iter_mut().zip(scratch.chunks_exact(8)) {
-            *x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
-        }
-    }
-}
-
-#[inline(never)]
+#[inline(always)]
 fn sampled_nearly_sorted(data: &[f64]) -> bool {
     // Sampling only selects the bounded repair pass. Spaced decreases or ties
     // reject repeated runs; partial_insertion still checks every input value.
