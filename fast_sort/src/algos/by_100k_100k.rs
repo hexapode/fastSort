@@ -52,7 +52,7 @@ where
             }
         }
         if runs > 1
-            && ((large && ends[1] > 512) || (n <= u32::MAX as usize && scratch.len() / 8 >= n))
+            && ((large && ends[1] > 512) || n <= 8192 || (n <= u32::MAX as usize && scratch.len() / 8 >= n))
         {
             // Several runs benefit from a small buffer made from existing
             // input values. Its multiset is restored after each merge; sort
@@ -125,7 +125,7 @@ where
             merge_buffered(rest, mid - 512, buffer, compare);
             pdqsort_by(buffer, compare);
             merge_runs(data, 512, compare);
-        } else if n <= u32::MAX as usize && scratch.len() / 8 >= n {
+        } else if n <= 8192 || (n <= u32::MAX as usize && scratch.len() / 8 >= n) {
             ends[0] = 0;
             ends[1] = mid;
             ends[2] = n;
@@ -137,7 +137,7 @@ where
     }
     // Preserve partial-insertion quicksort's advantage on nearly ordered data.
     // Short initial runs are only a hint: sample_sort performs a second probe.
-    if !large && lo < 96 && n >= 4096 && n <= u32::MAX as usize && scratch.len() / 5 >= n {
+    if !large && lo < 96 && n >= 4096 && (n <= 8192 || (n <= u32::MAX as usize && scratch.len() / 5 >= n)) {
         sample_sort(data, scratch, compare);
     } else {
         pdqsort_by(data, compare);
@@ -540,6 +540,10 @@ fn merge_indices<T, F: FnMut(&T, &T) -> Ordering>(
     compare: &mut F,
 ) {
     let n = data.len();
+    if n <= 8192 {
+        merge_indices_u16(data, ends, runs, compare);
+        return;
+    }
     let (indices, spare) = scratch[..n * 8].split_at_mut(n * 4);
     runs = merge_pass::<T, F, true>(data, indices, spare, ends, runs, compare);
     let mut flipped = true;
@@ -585,6 +589,10 @@ fn sample_sort<T, F: FnMut(&T, &T) -> Ordering>(
     scratch: &mut [u8],
     compare: &mut F,
 ) {
+    if all.len() <= 8192 {
+        sample_sort_u16(all, compare);
+        return;
+    }
     // Each level can leave at most 31 siblings pending; six levels fit here.
     let mut stack = [(0usize, 0usize, 0usize); 256];
     stack[0] = (0, all.len(), 6);
@@ -879,6 +887,227 @@ fn merge_buffered<T, F: FnMut(&T, &T) -> Ordering>(
         if right_cut > new_mid && hi > right_cut {
             stack[count] = (new_mid, right_cut, hi);
             count += 1;
+        }
+    }
+}
+
+#[inline(never)]
+fn merge_indices_u16<T, F: FnMut(&T, &T) -> Ordering>(
+    data: &mut [T],
+    ends: &mut [usize; 17],
+    mut runs: usize,
+    compare: &mut F,
+) {
+    let n = data.len();
+    let mut indices = [0u16; 8192];
+    let mut spare = [0u16; 8192];
+    runs = merge_pass_u16::<T, F, true>(data, &indices[..n], &mut spare[..n], ends, runs, compare);
+    let mut flipped = true;
+    while runs > 1 {
+        runs = if flipped {
+            merge_pass_u16::<T, F, false>(data, &spare[..n], &mut indices[..n], ends, runs, compare)
+        } else {
+            merge_pass_u16::<T, F, false>(data, &indices[..n], &mut spare[..n], ends, runs, compare)
+        };
+        flipped = !flipped;
+    }
+    let perm = if flipped { &mut spare[..n] } else { &mut indices[..n] };
+    for i in 0..n {
+        let mut current = i;
+        let mut next = perm[current] as usize;
+        if next == i {
+            continue;
+        }
+        while next != i {
+            data.swap(current, next);
+            perm[current] = current as u16;
+            current = next;
+            next = perm[current] as usize;
+        }
+        perm[current] = current as u16;
+    }
+}
+
+#[inline(always)]
+fn merge_pass_u16<T, F: FnMut(&T, &T) -> Ordering, const INITIAL: bool>(
+    data: &[T],
+    src: &[u16],
+    dst: &mut [u16],
+    ends: &mut [usize; 17],
+    runs: usize,
+    compare: &mut F,
+) -> usize {
+    let n = data.len();
+    let mut out_runs = 0;
+    let mut r = 0;
+    let mut lo = 0;
+    while r + 1 < runs {
+        let mid = ends[r + 1];
+        let hi = ends[r + 2];
+        let mut a = lo;
+        let mut b = mid;
+        let mut out = lo;
+        while a < mid && b < hi {
+            let left = if INITIAL { a } else { src[a] as usize };
+            let right = if INITIAL { b } else { src[b] as usize };
+            let take_right = compare(&data[right], &data[left]) == Ordering::Less;
+            dst[out] = (if take_right { right } else { left }) as u16;
+            a += (!take_right) as usize;
+            b += take_right as usize;
+            out += 1;
+        }
+        if INITIAL {
+            for index in a..mid {
+                dst[out] = index as u16;
+                out += 1;
+            }
+            for index in b..hi {
+                dst[out] = index as u16;
+                out += 1;
+            }
+        } else {
+            let remain = mid - a;
+            dst[out..out + remain].copy_from_slice(&src[a..mid]);
+            out += remain;
+            dst[out..hi].copy_from_slice(&src[b..hi]);
+        }
+        out_runs += 1;
+        ends[out_runs] = hi;
+        lo = hi;
+        r += 2;
+    }
+    if r < runs {
+        if INITIAL {
+            for index in lo..n {
+                dst[index] = index as u16;
+            }
+        } else {
+            dst[lo..n].copy_from_slice(&src[lo..n]);
+        }
+        out_runs += 1;
+        ends[out_runs] = n;
+    }
+    out_runs
+}
+
+#[inline(never)]
+fn sample_sort_u16<T, F: FnMut(&T, &T) -> Ordering>(all: &mut [T], compare: &mut F) {
+    let mut indices = [0u16; 8192];
+    let mut buckets = [0u8; 8192];
+    let mut stack = [(0usize, 0usize, 0usize); 256];
+    stack[0] = (0, all.len(), 6);
+    let mut sp = 1;
+    while sp > 0 {
+        sp -= 1;
+        let (lo, hi, depth) = stack[sp];
+        let data = &mut all[lo..hi];
+        let n = data.len();
+        if n < 2
+            || data
+                .windows(2)
+                .all(|p| compare(&p[0], &p[1]) != Ordering::Greater)
+        {
+            continue;
+        }
+        if n < 128 || depth == 0 {
+            pdqsort_by(data, compare);
+            continue;
+        }
+        let mut sample = [0usize; 63];
+        for i in 0..63 {
+            sample[i] = (i + 1) * (n / 64);
+        }
+        for i in 1..63 {
+            let x = sample[i];
+            let mut j = i;
+            while j > 0 && compare(&data[x], &data[sample[j - 1]]) == Ordering::Less {
+                sample[j] = sample[j - 1];
+                j -= 1;
+            }
+            sample[j] = x;
+        }
+        let tree: [&T; 31] = core::array::from_fn(|i| {
+            let level = (usize::BITS - 1 - (i + 1).leading_zeros()) as usize;
+            let pos = i + 1 - (1usize << level);
+            &data[sample[(((2 * pos + 1) * 32) >> level) - 1]]
+        });
+        if depth == 6 {
+            let mut previous = [usize::MAX; 32];
+            let mut pairs = 0;
+            let mut inversions = 0;
+            let step = (n / 2048).max(1);
+            for i in (0..n).step_by(step) {
+                let mut node = 0;
+                for _ in 0..5 {
+                    let right = compare(&data[i], tree[node]) != Ordering::Less;
+                    node = node * 2 + 1 + right as usize;
+                }
+                let b = node - 31;
+                if previous[b] != usize::MAX {
+                    pairs += 1;
+                    inversions +=
+                        (compare(&data[previous[b]], &data[i]) == Ordering::Greater) as usize;
+                }
+                previous[b] = i;
+            }
+            if inversions * 100 > pairs * 45 {
+                pdqsort_by(data, compare);
+                continue;
+            }
+        }
+        let mut counts = [0usize; 32];
+        for i in 0..n {
+            let mut node = 0;
+            for _ in 0..5 {
+                let right = compare(&data[i], tree[node]) != Ordering::Less;
+                node = node * 2 + 1 + right as usize;
+            }
+            let bucket = node - 31;
+            buckets[i] = bucket as u8;
+            counts[bucket] += 1;
+        }
+        if counts.iter().any(|&count| count == n) {
+            pdqsort_by(data, compare);
+            continue;
+        }
+        let mut offsets = [0usize; 32];
+        let mut ends = [0usize; 33];
+        let mut sum = 0;
+        for b in 0..32 {
+            offsets[b] = sum;
+            sum += counts[b];
+            ends[b + 1] = sum;
+        }
+        for i in 0..n {
+            let b = buckets[i] as usize;
+            indices[offsets[b]] = i as u16;
+            offsets[b] += 1;
+        }
+        for i in 0..n {
+            let mut current = i;
+            let mut next = indices[current] as usize;
+            if next == i {
+                continue;
+            }
+            while next != i {
+                data.swap(current, next);
+                indices[current] = current as u16;
+                current = next;
+                next = indices[current] as usize;
+            }
+            indices[current] = current as u16;
+        }
+        for b in (0..32).rev() {
+            let a = ends[b];
+            let c = ends[b + 1];
+            if c - a > 1 {
+                if sp < stack.len() {
+                    stack[sp] = (lo + a, lo + c, depth - 1);
+                    sp += 1;
+                } else {
+                    pdqsort_by(&mut all[lo + a..lo + c], compare);
+                }
+            }
         }
     }
 }
