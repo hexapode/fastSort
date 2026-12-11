@@ -4,6 +4,8 @@
 
 #[inline(never)]
 pub fn sort_float_1m_100k(data: &mut [f64], scratch: &mut [u8]) {
+    let cap = scratch.len().min(10240);
+    let scratch = &mut scratch[..cap];
     if data.len() < 2 {
         return;
     }
