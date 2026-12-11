@@ -1,4 +1,4 @@
-//! Isolated specialist sort for `(int, input=1g, mem_budget=1g)`.
+//! Isolated specialist sort for `(int, input=10m, mem_budget=10m)`.
 //! Algorithm: Adaptive counting / 11-bit LSD radix sort with:
 //! - Blockwise ordered-input detection and range-bounded counting in caller scratch
 //! - Four independent stack histograms for small signed ranges
@@ -121,69 +121,197 @@ pub fn sort_int_1g_1g(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
 
-    // Six 11-bit digits cover all 64 signed-key bits.
+    // Compute varying bit mask in one vectorized scan.
     let first_u = (data[0] as u64) ^ (1u64 << 63);
     let mut diff_mask = 0u64;
-    let mut counts = [[0u32; 2048]; 6];
     for &x in data.iter() {
-        let u = (x as u64) ^ (1u64 << 63);
-        diff_mask |= u ^ first_u;
-        counts[0][(u & 2047) as usize] += 1;
-        counts[1][((u >> 11) & 2047) as usize] += 1;
-        counts[2][((u >> 22) & 2047) as usize] += 1;
-        counts[3][((u >> 33) & 2047) as usize] += 1;
-        counts[4][((u >> 44) & 2047) as usize] += 1;
-        counts[5][(u >> 55) as usize] += 1;
+        diff_mask |= ((x as u64) ^ (1u64 << 63)) ^ first_u;
+    }
+    if diff_mask == 0 {
+        return;
     }
 
-    let scratch_buf = &mut scratch[..needed];
-    let mut in_scratch = false;
+    // Fast 64-way (6-bit) L1-dTLB-friendly out-of-place MSD scatter into caller scratch,
+    // followed by 1-pass L2-resident 8-bit buffered MSD on each <= 24576 bucket!
+    msd_scratch_64way(data, &mut scratch[..needed], diff_mask);
+}
 
-    for pass in 0..6usize {
-        let shift = pass * 11;
-        if ((diff_mask >> shift) & 2047) == 0 {
+#[inline(never)]
+fn msd_scratch_64way(all: &mut [i64], scratch: &mut [u8], root_diff: u64) {
+    let mut stack = [(0usize, 0usize, 0u64); 1024];
+    stack[0] = (0, all.len(), root_diff);
+    let mut sp = 1usize;
+    while sp > 0 {
+        sp -= 1;
+        let (lo, hi, mut diff) = stack[sp];
+        let data = &mut all[lo..hi];
+        let n = data.len();
+        if n <= 32 {
+            insertion_sort(data);
             continue;
         }
-
-        // Convert counts to exclusive prefix sums (offsets).
-        let mut offsets = [0u32; 2048];
-        let mut sum = 0u32;
-        for b in 0..2048 {
-            offsets[b] = sum;
-            sum += counts[pass][b];
-        }
-
-        if !in_scratch {
-            // Scatter `data` -> `scratch_buf`
+        if diff == 0 {
+            let first = (data[0] as u64) ^ (1u64 << 63);
             for &x in data.iter() {
-                let u = (x as u64) ^ (1u64 << 63);
-                let b = ((u >> shift) & 2047) as usize;
-                let dst = (offsets[b] as usize) * 8;
-                offsets[b] += 1;
-                scratch_buf[dst..dst + 8].copy_from_slice(&x.to_ne_bytes());
+                diff |= ((x as u64) ^ (1u64 << 63)) ^ first;
             }
-            in_scratch = true;
-        } else {
-            // Scatter `scratch_buf` -> `data`
-            for chunk in scratch_buf.chunks_exact(8) {
-                let x = i64::from_ne_bytes([
-                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-                ]);
-                let u = (x as u64) ^ (1u64 << 63);
-                let b = ((u >> shift) & 2047) as usize;
-                let dst = offsets[b] as usize;
-                offsets[b] += 1;
-                data[dst] = x;
+            if diff == 0 {
+                continue;
             }
-            in_scratch = false;
         }
-    }
+        if n <= 24576 {
+            msd_stack_buffered(data, diff);
+            continue;
+        }
+        let highest = 63 - diff.leading_zeros();
+        let shift = highest.saturating_sub(5);
+        let next_diff = diff & !((0x3fu64) << shift);
 
-    if in_scratch {
-        for (dst, chunk) in data.iter_mut().zip(scratch_buf.chunks_exact(8)) {
+        let mut c0 = [0usize; 64];
+        let mut c1 = [0usize; 64];
+        let mut c2 = [0usize; 64];
+        let mut c3 = [0usize; 64];
+        let chunks = data.chunks_exact(4);
+        let rem = chunks.remainder();
+        for ch in chunks {
+            c0[((((ch[0] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
+            c1[((((ch[1] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
+            c2[((((ch[2] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
+            c3[((((ch[3] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
+        }
+        for &x in rem {
+            c0[((((x as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
+        }
+        let mut offsets = [0usize; 64];
+        let mut ends = [0usize; 64];
+        let mut sum = 0usize;
+        let mut non_empty = 0usize;
+        for b in 0..64 {
+            let cnt = c0[b] + c1[b] + c2[b] + c3[b];
+            offsets[b] = sum;
+            sum += cnt;
+            ends[b] = sum;
+            if cnt > 0 {
+                non_empty += 1;
+            }
+        }
+        if non_empty <= 1 {
+            if next_diff != 0 {
+                stack[sp] = (lo, hi, 0);
+                sp += 1;
+            }
+            continue;
+        }
+        let sc = &mut scratch[..n * 8];
+        for &x in data.iter() {
+            let b = ((((x as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize;
+            let dst = offsets[b] * 8;
+            offsets[b] += 1;
+            sc[dst..dst + 8].copy_from_slice(&x.to_ne_bytes());
+        }
+        for (dst, chunk) in data.iter_mut().zip(sc.chunks_exact(8)) {
             *dst = i64::from_ne_bytes([
                 chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
             ]);
+        }
+        if next_diff == 0 {
+            continue;
+        }
+        let mut start = 0usize;
+        for b in 0..64 {
+            let end = ends[b];
+            let len = end - start;
+            if len > 1 {
+                if len <= 32 {
+                    insertion_sort(&mut data[start..end]);
+                } else if len <= 24576 {
+                    msd_stack_buffered(&mut data[start..end], next_diff);
+                } else if sp < stack.len() {
+                    stack[sp] = (lo + start, lo + end, 0);
+                    sp += 1;
+                } else {
+                    introsort(&mut data[start..end]);
+                }
+            }
+            start = end;
+        }
+    }
+}
+
+#[inline(never)]
+fn msd_stack_buffered(all: &mut [i64], root_diff: u64) {
+    let mut buf = [0i64; 24576];
+    let mut stack = [(0usize, 0usize, 0u64); 512];
+    stack[0] = (0, all.len(), root_diff);
+    let mut sp = 1usize;
+    while sp > 0 {
+        sp -= 1;
+        let (lo, hi, mut diff) = stack[sp];
+        let slice = &mut all[lo..hi];
+        let n = slice.len();
+        if n <= 32 {
+            insertion_sort(slice);
+            continue;
+        }
+        if diff == 0 {
+            let first = (slice[0] as u64) ^ (1u64 << 63);
+            for &x in slice.iter() {
+                diff |= ((x as u64) ^ (1u64 << 63)) ^ first;
+            }
+            if diff == 0 {
+                continue;
+            }
+        }
+        let highest = 63 - diff.leading_zeros();
+        let shift = highest.saturating_sub(7);
+        let next_diff = diff & !((0xffu64) << shift);
+        let mut counts = [0u16; 256];
+        for &x in slice.iter() {
+            counts[((((x as u64) ^ (1u64 << 63)) >> shift) & 0xff) as usize] += 1;
+        }
+        let mut offsets = [0u16; 256];
+        let mut sum = 0u16;
+        let mut non_empty = 0usize;
+        for b in 0..256 {
+            let c = counts[b];
+            offsets[b] = sum;
+            sum += c;
+            if c > 0 {
+                non_empty += 1;
+            }
+        }
+        if non_empty <= 1 {
+            if next_diff != 0 {
+                stack[sp] = (lo, hi, next_diff);
+                sp += 1;
+            }
+            continue;
+        }
+        for &x in slice.iter() {
+            let b = ((((x as u64) ^ (1u64 << 63)) >> shift) & 0xff) as usize;
+            let dst = offsets[b] as usize;
+            offsets[b] += 1;
+            buf[dst] = x;
+        }
+        slice.copy_from_slice(&buf[..n]);
+        if next_diff == 0 {
+            continue;
+        }
+        let mut start = 0usize;
+        for b in 0..256 {
+            let len = counts[b] as usize;
+            let end = start + len;
+            if len > 1 {
+                if len <= 32 {
+                    insertion_sort(&mut slice[start..end]);
+                } else if sp < stack.len() {
+                    stack[sp] = (lo + start, lo + end, next_diff);
+                    sp += 1;
+                } else {
+                    introsort(&mut slice[start..end]);
+                }
+            }
+            start = end;
         }
     }
 }
@@ -425,7 +553,7 @@ fn dense_signed_extremes_with_unaligned_scratch() {
             *x = base + ((i * 13) % 32) as i64;
         }
         let mut scratch = [0xa5u8; 544 * 8 + 2];
-        sort_int_1g_1g(&mut data, &mut scratch[1..544 * 8 + 1]);
+        sort_int_10m_10m(&mut data, &mut scratch[1..544 * 8 + 1]);
         for (i, &x) in data.iter().enumerate() {
             assert_eq!(x, base + (i / 17) as i64);
         }
@@ -441,7 +569,7 @@ fn full_signed_range_uses_radix() {
         *x = [i64::MAX, i64::MIN, 0][i % 3];
     }
     let mut scratch = [0u8; 513 * 8];
-    sort_int_1g_1g(&mut data, &mut scratch);
+    sort_int_10m_10m(&mut data, &mut scratch);
     for (i, &x) in data.iter().enumerate() {
         assert_eq!(x, [i64::MIN, 0, i64::MAX][i / 171]);
     }
@@ -455,7 +583,7 @@ fn constant_radix_digits_and_odd_pass_copyback() {
             *x = (((i * 13) % 32) as i64) << shift;
         }
         let mut scratch = [0xa5u8; 544 * 8];
-        sort_int_1g_1g(&mut data, &mut scratch);
+        sort_int_10m_10m(&mut data, &mut scratch);
         for (i, &x) in data.iter().enumerate() {
             assert_eq!(x, ((i / 17) as i64) << shift);
         }
@@ -469,7 +597,7 @@ fn sparse_counting_range_with_shared_prefix() {
         *x = 0x50_0000 + ((((i * 13) % 32) as i64) << 4);
     }
     let mut scratch = [0xa5u8; 544 * 8];
-    sort_int_1g_1g(&mut data, &mut scratch);
+    sort_int_10m_10m(&mut data, &mut scratch);
     for (i, &x) in data.iter().enumerate() {
         assert_eq!(x, 0x50_0000 + (((i / 17) as i64) << 4));
     }
@@ -503,7 +631,7 @@ fn small_signed_counts_include_partial_chunk() {
         *x = (i % 5) as i64 - 2;
     }
     let mut scratch = [0xa5u8; 515 * 8];
-    sort_int_1g_1g(&mut data, &mut scratch);
+    sort_int_10m_10m(&mut data, &mut scratch);
     for (i, &x) in data.iter().enumerate() {
         assert_eq!(x, (i / 103) as i64 - 2);
     }
@@ -514,7 +642,7 @@ fn overlapping_count_output_preserves_short_tail() {
     let mut data = [0i64; 513];
     data[..4].copy_from_slice(&[1024, 300, 900, 600]);
     let mut scratch = [0xa5u8; 513 * 8 + 2];
-    sort_int_1g_1g(&mut data, &mut scratch[1..513 * 8 + 1]);
+    sort_int_10m_10m(&mut data, &mut scratch[1..513 * 8 + 1]);
     assert!(data[..509].iter().all(|&x| x == 0));
     assert_eq!(&data[509..], &[300, 600, 900, 1024]);
     assert_eq!(scratch[0], 0xa5);
@@ -530,7 +658,7 @@ fn overlapping_count_output_handles_each_small_frequency() {
         for (i, x) in data[..n].iter_mut().enumerate() {
             *x = ((i * 37) % 1025) as i64;
         }
-        sort_int_1g_1g(&mut data[..n], &mut scratch[..n * 8]);
+        sort_int_10m_10m(&mut data[..n], &mut scratch[..n * 8]);
         for (i, &x) in data[..n].iter().enumerate() {
             assert_eq!(x, (i / repeats) as i64);
         }
@@ -545,7 +673,7 @@ fn dense_permutation_validates_all_lanes_and_remainder() {
         for (i, x) in data.iter_mut().enumerate() {
             *x = base + ((i * 37) % 1024) as i64;
         }
-        sort_int_1g_1g(&mut data, &mut scratch);
+        sort_int_10m_10m(&mut data, &mut scratch);
         for (i, &x) in data.iter().enumerate() {
             assert_eq!(x, base + i as i64);
         }
@@ -553,7 +681,7 @@ fn dense_permutation_validates_all_lanes_and_remainder() {
     for (i, x) in data[..257].iter_mut().enumerate() {
         *x = 1023 + ((i * 37) % 257) as i64;
     }
-    sort_int_1g_1g(&mut data[..257], &mut scratch[..257 * 8]);
+    sort_int_10m_10m(&mut data[..257], &mut scratch[..257 * 8]);
     for (i, &x) in data[..257].iter().enumerate() {
         assert_eq!(x, 1023 + i as i64);
     }
@@ -569,7 +697,7 @@ fn dense_permutation_rejects_cross_lane_duplicates() {
     let duplicate = data[400];
     data[401] = duplicate;
     let mut scratch = [0u8; 1024 * 8];
-    sort_int_1g_1g(&mut data, &mut scratch);
+    sort_int_10m_10m(&mut data, &mut scratch);
     let mut out = 0;
     for value in 0..1024 {
         let copies = if value == missing {
