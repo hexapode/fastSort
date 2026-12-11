@@ -1,8 +1,8 @@
-//! In-place MSD string radix sort with common-prefix skipping.
-//! Fixed stack bookkeeping is independent of input length; no heap or scratch is used.
+//! MSD string radix sort with carried references and scratch-backed bucket indices.
+//! Fixed control stacks and caller scratch keep heap allocation at zero.
 
 #[inline(never)]
-pub fn sort_str_1m_1k(data: &mut [&str], _scratch: &mut [u8]) {
+pub fn sort_str_1m_1k(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() < 2 {
         return;
     }
@@ -13,8 +13,19 @@ pub fn sort_str_1m_1k(data: &mut [&str], _scratch: &mut [u8]) {
         data.reverse();
         return;
     }
+    if (1024..=16384).contains(&data.len()) && template_sort(data) {
+        return;
+    }
+    radix_sort(data, scratch);
+}
+
+// Keep the fallback's 192 KiB workspace out of the template sort's frame.
+#[inline(never)]
+fn radix_sort(data: &mut [&str], scratch: &mut [u8]) {
     // Pending buckets use a fixed stack. Overflow falls back to heapsort rather
     // than dropping work or recursing with data-dependent stack consumption.
+    // Fixed workspace independent of input length, within the 256 KiB stack cap.
+    let mut local_scratch = [0u8; 192 * 1024];
     let mut stack = [(0usize, 0usize, 0usize); 512];
     let mut used = 1;
     stack[0] = (0, data.len(), 0);
@@ -22,38 +33,38 @@ pub fn sort_str_1m_1k(data: &mut [&str], _scratch: &mut [u8]) {
         used -= 1;
         let (lo, hi, mut depth) = stack[used];
         let slice = &mut data[lo..hi];
+        if slice.len() > 32 && slice.len() <= local_scratch.len() / 5 {
+            buffered_sort_str_1m_1k(slice, &mut local_scratch, depth);
+            continue;
+        }
+        if slice.len() > 32 && slice.len() <= 65536 && scratch.len() / 5 >= slice.len() {
+            buffered_sort_str_1m_1k(slice, scratch, depth);
+            continue;
+        }
         if slice.len() <= 32 {
             insertion(slice, depth);
             continue;
         }
 
-        // Skip a common run of bytes in one scan instead of one radix pass per byte.
-        let first = slice[0].as_bytes();
-        let mut common = first.len();
-        for value in &slice[1..] {
-            let bytes = value.as_bytes();
-            common = common.min(bytes.len());
-            let mut offset = depth;
-            while offset + 8 <= common && first[offset..offset + 8] == bytes[offset..offset + 8] {
-                offset += 8;
-            }
-            while offset < common && first[offset] == bytes[offset] {
-                offset += 1;
-            }
-            common = offset;
-            if common == depth {
-                break;
-            }
-        }
-        depth = common;
+        let initial_depth = depth;
+        depth = common_prefix(&slice[..slice.len().min(16)], initial_depth);
         let mut ends = [0usize; 257];
         let mut minimum = 256;
         let mut maximum = 0;
-        for value in slice.iter() {
-            let bucket = digit(value, depth);
-            ends[bucket] += 1;
-            minimum = minimum.min(bucket);
-            maximum = maximum.max(bucket);
+        let mut extra = [[0usize; 257]; 3];
+        if !prefix_histogram(slice, initial_depth, depth, true, &mut ends, &mut extra) {
+            // A later string shortened the sampled prefix: recompute it exactly.
+            depth = common_prefix(slice, initial_depth);
+            ends.fill(0);
+            extra.fill([0; 257]);
+            prefix_histogram(slice, initial_depth, depth, false, &mut ends, &mut extra);
+        }
+        for bucket in 0..257 {
+            ends[bucket] += extra[0][bucket] + extra[1][bucket] + extra[2][bucket];
+            if ends[bucket] != 0 {
+                minimum = minimum.min(bucket);
+                maximum = maximum.max(bucket);
+            }
         }
         if ends[0] == slice.len() {
             continue;
@@ -66,6 +77,29 @@ pub fn sort_str_1m_1k(data: &mut [&str], _scratch: &mut [u8]) {
             ends[bucket] = sum;
         }
         for bucket in minimum..=maximum {
+            // Sixteen independent cycles overlap the pointer reads in large buckets.
+            // Reserve their source slots first; every returning value belongs to
+            // this bucket, while all other writes advance a destination cursor.
+            if slice.len() >= 4096 {
+                while ends[bucket] - next[bucket] >= 16 {
+                    let base = next[bucket];
+                    let mut values: [&str; 16] = core::array::from_fn(|lane| slice[base + lane]);
+                    let mut destinations = values.map(|value| digit(value, depth));
+                    next[bucket] += 16;
+                    while destinations.iter().any(|&d| d != bucket) {
+                        for lane in 0..16 {
+                            let dest = destinations[lane];
+                            if dest != bucket {
+                                values[lane] =
+                                    core::mem::replace(&mut slice[next[dest]], values[lane]);
+                                next[dest] += 1;
+                                destinations[lane] = digit(values[lane], depth);
+                            }
+                        }
+                    }
+                    slice[base..base + 16].copy_from_slice(&values);
+                }
+            }
             while next[bucket] < ends[bucket] {
                 let index = next[bucket];
                 let mut value = slice[index];
@@ -148,5 +182,622 @@ fn sift(data: &mut [&str], mut root: usize, end: usize) {
         }
         data.swap(root, child);
         root = child;
+    }
+}
+
+
+use core::cmp::Ordering;
+
+#[inline(never)]
+pub fn buffered_sort_str_1m_1k(data: &mut [&str], scratch: &mut [u8], initial_depth: usize) {
+    let n = data.len();
+    if n < 2 {
+        return;
+    }
+    if n > 65536 || scratch.len() / 5 < n {
+        buffered_introsort(data);
+        return;
+    }
+    // Two compact index buffers and cached digits require five scratch bytes per reference.
+    // Keeping the references untouched until the final permutation makes a
+    // whole-input fallback safe even after some index buckets are sorted.
+    let (indices, remaining) = scratch.split_at_mut(n * 2);
+    let (temporary, remaining) = remaining.split_at_mut(n * 2);
+    // Valid UTF-8 bytes are at most 244; byte+1 and the zero end marker fit u8.
+    let digits = &mut remaining[..n];
+    for i in 0..n {
+        buffered_set_index(indices, i, i);
+    }
+    let mut stack = [(0usize, 0usize, 0usize); 64];
+    stack[0] = (0, n, initial_depth);
+    let mut sp = 1;
+    while sp != 0 {
+        sp -= 1;
+        let (lo, hi, mut depth) = stack[sp];
+        if hi - lo <= 24 {
+            let mut keys = [0u64; 24];
+            for i in lo..hi {
+                let bytes = &data[buffered_get_index(indices, i)].as_bytes()[depth..];
+                let mut prefix = [0u8; 8];
+                let len = bytes.len().min(8);
+                prefix[..len].copy_from_slice(&bytes[..len]);
+                keys[i - lo] = u64::from_be_bytes(prefix);
+            }
+            for i in lo + 1..hi {
+                let value = buffered_get_index(indices, i);
+                let key = keys[i - lo];
+                let mut j = i;
+                while j > lo && (key < keys[j - lo - 1] ||
+                    (key == keys[j - lo - 1] && data[value].as_bytes()[depth..]
+                    < data[buffered_get_index(indices, j - 1)].as_bytes()[depth..])) {
+                    buffered_set_index(indices, j, buffered_get_index(indices, j - 1));
+                    keys[j - lo] = keys[j - lo - 1];
+                    j -= 1;
+                }
+                buffered_set_index(indices, j, value);
+                keys[j - lo] = key;
+            }
+            continue;
+        }
+        // Shrink the first string's common prefix against the entire bucket.
+        // Every string reaches `depth`, because end-of-string buckets stop.
+        let first = data[buffered_get_index(indices, lo)].as_bytes();
+        let mut common = first.len();
+        for i in lo + 1..hi {
+            let bytes = data[buffered_get_index(indices, i)].as_bytes();
+            common = common.min(bytes.len());
+            let mut p = depth;
+            while p + 8 <= common && first[p..p + 8] == bytes[p..p + 8] {
+                p += 8;
+            }
+            while p < common && first[p] == bytes[p] {
+                p += 1;
+            }
+            common = p;
+            if common == depth {
+                break;
+            }
+        }
+        depth = common;
+        let mut counts = [0usize; 257];
+        let mut min_bucket = 256;
+        let mut max_bucket = 0;
+        for i in lo..hi {
+            let bucket = buffered_digit(data[buffered_get_index(indices, i)], depth);
+            digits[i] = bucket as u8;
+            counts[bucket] += 1;
+            min_bucket = min_bucket.min(bucket);
+            max_bucket = max_bucket.max(bucket);
+        }
+        if max_bucket == 0 {
+            continue;
+        }
+        let mut ends = [0usize; 257];
+        let mut position = lo;
+        for bucket in min_bucket..=max_bucket {
+            ends[bucket] = position;
+            position += counts[bucket];
+        }
+        for i in lo..hi {
+            let value = buffered_get_index(indices, i);
+            let bucket = digits[i] as usize;
+            buffered_set_index(temporary, ends[bucket], value);
+            ends[bucket] += 1;
+        }
+        indices[lo * 2..hi * 2].copy_from_slice(&temporary[lo * 2..hi * 2]);
+        for bucket in min_bucket.max(1)..=max_bucket {
+            if counts[bucket] > 1 {
+                if sp == stack.len() {
+                    buffered_introsort(data);
+                    return;
+                }
+                stack[sp] = (ends[bucket] - counts[bucket], ends[bucket], depth + 1);
+                sp += 1;
+            }
+        }
+    }
+    // Each sorted position names its original source. Carry one reference
+    // through the cycle and mark each consumed source link in scratch.
+    for i in 0..n {
+        let mut next = buffered_get_index(indices, i);
+        if next == i {
+            continue;
+        }
+        let saved = data[i];
+        let mut current = i;
+        while next != i {
+            data[current] = data[next];
+            buffered_set_index(indices, current, current);
+            current = next;
+            next = buffered_get_index(indices, current);
+        }
+        data[current] = saved;
+        buffered_set_index(indices, current, current);
+    }
+}
+
+#[inline(always)]
+fn buffered_digit(value: &str, depth: usize) -> usize {
+    // Zero is the terminator; an embedded NUL occupies its own bucket (one).
+    value
+        .as_bytes()
+        .get(depth)
+        .map_or(0, |byte| *byte as usize + 1)
+}
+
+#[inline(always)]
+fn buffered_get_index(indices: &[u8], i: usize) -> usize {
+    u16::from_ne_bytes(indices[i * 2..i * 2 + 2].try_into().unwrap()) as usize
+}
+
+#[inline(always)]
+fn buffered_set_index(indices: &mut [u8], i: usize, value: usize) {
+    indices[i * 2..i * 2 + 2].copy_from_slice(&(value as u16).to_ne_bytes());
+}
+
+#[inline(always)]
+fn buffered_cmp_elem<'a>(a: &&'a str, b: &&'a str) -> Ordering {
+    a.cmp(b)
+}
+
+fn buffered_insertion_sort<'a>(data: &mut [&'a str]) {
+    for i in 1..data.len() {
+        let mut j = i;
+        while j > 0 && buffered_cmp_elem(&data[j], &data[j - 1]) == Ordering::Less {
+            data.swap(j, j - 1);
+            j -= 1;
+        }
+    }
+}
+
+fn buffered_heapsort<'a>(data: &mut [&'a str]) {
+    let len = data.len();
+    if len <= 1 {
+        return;
+    }
+    for start in (0..len / 2).rev() {
+        buffered_sift_down(data, start, len);
+    }
+    for end in (1..len).rev() {
+        data.swap(0, end);
+        buffered_sift_down(data, 0, end);
+    }
+}
+
+fn buffered_sift_down<'a>(data: &mut [&'a str], mut root: usize, end: usize) {
+    loop {
+        let left = 2 * root + 1;
+        if left >= end {
+            break;
+        }
+        let right = left + 1;
+        let mut swap_idx = root;
+        if buffered_cmp_elem(&data[swap_idx], &data[left]) == Ordering::Less {
+            swap_idx = left;
+        }
+        if right < end && buffered_cmp_elem(&data[swap_idx], &data[right]) == Ordering::Less {
+            swap_idx = right;
+        }
+        if swap_idx == root {
+            break;
+        }
+        data.swap(root, swap_idx);
+        root = swap_idx;
+    }
+}
+
+fn buffered_introsort<'a>(data: &mut [&'a str]) {
+    let len = data.len();
+    if len <= 1 {
+        return;
+    }
+    let max_depth = 2 * (usize::BITS - len.leading_zeros()) as usize;
+    let mut stack = [(0usize, 0usize, 0usize); 128];
+    let mut sp = 0usize;
+    stack[sp] = (0, len, max_depth);
+    sp += 1;
+
+    while sp > 0 {
+        sp -= 1;
+        let (mut lo, mut hi, mut depth) = stack[sp];
+        while hi - lo > 24 {
+            if depth == 0 {
+                buffered_heapsort(&mut data[lo..hi]);
+                lo = hi;
+                break;
+            }
+            depth -= 1;
+            let (lt, gt) = buffered_partition_3way(&mut data[lo..hi]);
+            let left_len = lt;
+            let right_lo = lo + gt;
+            let right_len = hi - right_lo;
+            if left_len > right_len {
+                if left_len > 1 && sp < stack.len() {
+                    stack[sp] = (lo, lo + lt, depth);
+                    sp += 1;
+                }
+                lo = right_lo;
+            } else {
+                if right_len > 1 && sp < stack.len() {
+                    stack[sp] = (right_lo, hi, depth);
+                    sp += 1;
+                }
+                hi = lo + lt;
+            }
+        }
+        if hi - lo > 1 {
+            buffered_insertion_sort(&mut data[lo..hi]);
+        }
+    }
+}
+
+fn buffered_partition_3way<'a>(slice: &mut [&'a str]) -> (usize, usize) {
+    let len = slice.len();
+    let mid = len / 2;
+    let last = len - 1;
+    if buffered_cmp_elem(&slice[mid], &slice[0]) == Ordering::Less {
+        slice.swap(0, mid);
+    }
+    if buffered_cmp_elem(&slice[last], &slice[0]) == Ordering::Less {
+        slice.swap(0, last);
+    }
+    if buffered_cmp_elem(&slice[last], &slice[mid]) == Ordering::Less {
+        slice.swap(mid, last);
+    }
+    slice.swap(0, mid);
+
+    let mut lt = 0usize;
+    let mut i = 1usize;
+    let mut gt = len;
+    while i < gt {
+        match buffered_cmp_elem(&slice[i], &slice[lt]) {
+            Ordering::Less => {
+                slice.swap(lt, i);
+                lt += 1;
+                i += 1;
+            }
+            Ordering::Greater => {
+                gt -= 1;
+                slice.swap(i, gt);
+            }
+            Ordering::Equal => {
+                i += 1;
+            }
+        }
+    }
+    (lt, gt)
+}
+#[inline(always)]
+fn common_prefix(data: &[&str], depth: usize) -> usize {
+    let first = data[0].as_bytes();
+    let mut common = first.len();
+    for value in &data[1..] {
+        let bytes = value.as_bytes();
+        common = common.min(bytes.len());
+        let mut at = depth;
+        while at + 8 <= common && first[at..at + 8] == bytes[at..at + 8] { at += 8; }
+        while at < common && first[at] == bytes[at] { at += 1; }
+        common = at;
+        if common == depth { break; }
+    }
+    common
+}
+
+#[inline(always)]
+fn prefix_histogram(data: &[&str], initial_depth: usize, depth: usize, verify: bool,
+    counts: &mut [usize; 257], extra: &mut [[usize; 257]; 3]) -> bool {
+    let prefix = &data[0].as_bytes()[initial_depth..depth];
+    let mut chunks = data.chunks_exact(4);
+    for values in &mut chunks {
+        if verify && depth > initial_depth && values.iter().any(|value| {
+            value.as_bytes().get(initial_depth..depth) != Some(prefix)
+        }) { return false; }
+        let buckets = [digit(values[0], depth), digit(values[1], depth),
+                       digit(values[2], depth), digit(values[3], depth)];
+        counts[buckets[0]] += 1;
+        extra[0][buckets[1]] += 1;
+        extra[1][buckets[2]] += 1;
+        extra[2][buckets[3]] += 1;
+    }
+    for value in chunks.remainder() {
+        if verify && depth > initial_depth && value.as_bytes().get(initial_depth..depth) != Some(prefix) {
+            return false;
+        }
+        counts[digit(value, depth)] += 1;
+    }
+    true
+}
+
+// Short templates describe disjoint lexicographic ranges. A sample chooses
+// the ranges, but only a full check can authorize the index permutation.
+#[derive(Clone, Copy, Default)]
+struct Template<'a> {
+    prefix: &'a [u8],
+    rank: u32,
+    tail: usize,
+}
+
+fn shorten<'a>(prefix: &'a [u8], bytes: &[u8]) -> &'a [u8] {
+    let n = prefix.len().min(bytes.len());
+    let mut i = 0;
+    while i + 8 <= n && prefix[i..i + 8] == bytes[i..i + 8] {
+        i += 8;
+    }
+    while i < n && prefix[i] == bytes[i] {
+        i += 1;
+    }
+    &prefix[..i]
+}
+
+#[inline(always)]
+fn tag(bytes: &[u8]) -> usize {
+    (bytes.len() ^ (bytes[0] as usize * 31)) & 255
+}
+
+#[inline(never)]
+fn template_sort(data: &mut [&str]) -> bool {
+    let mut lookup = [u8::MAX; 256];
+    let mut groups = [Template::default(); 16];
+    let mut count = 0;
+    let mut lengths = [0usize; 16];
+    // Hash hits are merely proposals. Equal lengths and disjoint, nonempty
+    // prefixes are checked below, so a collision cannot change the ordering.
+    for i in 0..256 {
+        let bytes = data[i * (data.len() - 1) / 255].as_bytes();
+        if bytes.len() < 6 {
+            return false;
+        }
+        let slot = &mut lookup[tag(bytes)];
+        if *slot == u8::MAX {
+            if count == groups.len() {
+                return false;
+            }
+            *slot = count as u8;
+            lengths[count] = bytes.len();
+            groups[count].prefix = &bytes[..bytes.len() - 5];
+            count += 1;
+        } else {
+            let g = *slot as usize;
+            if lengths[g] != bytes.len() {
+                return false;
+            }
+            groups[g].prefix = shorten(groups[g].prefix, bytes);
+        }
+    }
+    // Split a bimodal group when the two branches have long common runs
+    // of their own. At most one extra group is needed per initial range.
+    let mut split = [usize::MAX; 16];
+    let mut other = [0u8; 16];
+    let mut pivot = [0u8; 16];
+    let base_count = count;
+    for g in 0..base_count {
+        let at = groups[g].prefix.len();
+        if at == 0 {
+            return false;
+        }
+        if lengths[g] - at <= 5 || count == groups.len() {
+            continue;
+        }
+        let mut first = None;
+        let mut second = None;
+        let mut a = &[][..];
+        let mut b = &[][..];
+        let mut many = false;
+        for i in 0..256 {
+            let bytes = data[i * (data.len() - 1) / 255].as_bytes();
+            if lookup[tag(bytes)] as usize != g {
+                continue;
+            }
+            let head = &bytes[..bytes.len() - 5];
+            let d = bytes[at];
+            if first.is_none() {
+                first = Some(d);
+                a = head;
+            } else if first == Some(d) {
+                a = shorten(a, head);
+            } else if second.is_none() {
+                second = Some(d);
+                b = head;
+            } else if second == Some(d) {
+                b = shorten(b, head);
+            } else {
+                many = true;
+                break;
+            }
+        }
+        if !many && second.is_some() {
+            split[g] = at;
+            other[g] = count as u8;
+            pivot[g] = second.unwrap();
+            groups[g].prefix = a;
+            groups[count].prefix = b;
+            lengths[count] = lengths[g];
+            count += 1;
+        }
+    }
+    let mut seen = [0u16; 16];
+    for i in 0..256 {
+        let bytes = data[i * (data.len() - 1) / 255].as_bytes();
+        let mut g = lookup[tag(bytes)] as usize;
+        if split[g] != usize::MAX && bytes[split[g]] == pivot[g] {
+            g = other[g] as usize;
+        }
+        let pos = groups[g].prefix.len();
+        for &byte in &bytes[pos..pos + 5] {
+            seen[(byte >> 4) as usize] |= 1 << (byte & 15);
+        }
+    }
+    let mut codes = [16u8; 256];
+    let mut rank = 0;
+    for (high, &bits) in seen.iter().enumerate() {
+        if bits == 0 {
+            continue;
+        }
+        for low in bits.trailing_zeros()..(16 - bits.leading_zeros()) {
+            if rank == 16 {
+                return false;
+            }
+            codes[high * 16 + low as usize] = rank;
+            rank += 1;
+        }
+    }
+    let mut complete = true;
+    for i in 0..count {
+        let p = groups[i].prefix;
+        let mut rank = 0;
+        for j in 0..count {
+            if i == j {
+                continue;
+            }
+            let q = groups[j].prefix;
+            if p.starts_with(q) {
+                return false;
+            }
+            rank += u32::from(p > q);
+        }
+        groups[i].rank = rank << 20;
+        groups[i].tail = lengths[i] - p.len();
+        complete &= groups[i].tail == 5;
+    }
+    let mut keys = [0u32; 16384];
+    let mut hist = [[0u16; 256]; 3];
+    let encode = |value: &str| -> Option<u32> {
+        let bytes = value.as_bytes();
+        if bytes.is_empty() {
+            return None;
+        }
+        let mut g = lookup[tag(bytes)] as usize;
+        if g >= 16 {
+            return None;
+        }
+        if split[g] != usize::MAX && bytes.get(split[g]) == Some(&pivot[g]) {
+            g = other[g] as usize;
+        }
+        let group = &groups[g];
+        let pos = group.prefix.len();
+        if bytes.len() != pos + group.tail || !bytes.starts_with(group.prefix) {
+            return None;
+        }
+        let tail = &bytes[pos..pos + 5];
+        let a = codes[tail[0] as usize];
+        let b = codes[tail[1] as usize];
+        let c = codes[tail[2] as usize];
+        let d = codes[tail[3] as usize];
+        let e = codes[tail[4] as usize];
+        if (a | b | c | d | e) >= 16 {
+            return None;
+        }
+        let k = group.rank
+            | (a as u32) << 16
+            | (b as u32) << 12
+            | (c as u32) << 8
+            | (d as u32) << 4
+            | e as u32;
+        Some(k)
+    };
+    // Rare values outside the sampled ranges are sorted separately. Reserve
+    // the last radix key for them, or retry before moving anything if full.
+    let mut exceptions = 0;
+    for (value, key) in data.iter().zip(keys.iter_mut()) {
+        let k = match encode(value) {
+            Some(k) => k,
+            None if count < 16 && exceptions < 512 => {
+                exceptions += 1;
+                0xff_ffff
+            }
+            None => return false,
+        };
+        *key = k;
+        hist[0][(k & 255) as usize] += 1;
+        hist[1][((k >> 8) & 255) as usize] += 1;
+        hist[2][(k >> 16) as usize] += 1;
+    }
+    let mut a = [0u16; 16384];
+    let mut b = [0u16; 16384];
+    for row in &mut hist {
+        let mut start = 0;
+        for x in row {
+            let size = *x;
+            *x = start;
+            start += size;
+        }
+    }
+    let n = data.len();
+    for (i, &key) in keys[..n].iter().enumerate() {
+        let pos = &mut hist[0][(key & 255) as usize];
+        a[*pos as usize] = i as u16;
+        *pos += 1;
+    }
+    for &i in &a[..n] {
+        let pos = &mut hist[1][((keys[i as usize] >> 8) & 255) as usize];
+        b[*pos as usize] = i;
+        *pos += 1;
+    }
+    for &i in &b[..n] {
+        let pos = &mut hist[2][(keys[i as usize] >> 16) as usize];
+        a[*pos as usize] = i;
+        *pos += 1;
+    }
+    let regular = n - exceptions;
+    // Preserve the sorted source indices for resolving equal truncated keys.
+    if !complete {
+        b[..regular].copy_from_slice(&a[..regular]);
+    }
+    for i in 0..n {
+        if a[i] as usize == i {
+            continue;
+        }
+        let saved = data[i];
+        let mut at = i;
+        loop {
+            let src = a[at] as usize;
+            a[at] = at as u16;
+            if src == i {
+                break;
+            }
+            data[at] = data[src];
+            at = src;
+        }
+        data[at] = saved;
+    }
+    if !complete {
+        let mut lo = 0;
+        while lo < regular {
+            let key = keys[b[lo] as usize];
+            let mut hi = lo + 1;
+            while hi < regular && keys[b[hi] as usize] == key {
+                hi += 1;
+            }
+            if hi - lo > 1 {
+                if hi - lo <= 24 {
+                    insertion(&mut data[lo..hi], 0);
+                } else {
+                    heapsort(&mut data[lo..hi]);
+                }
+            }
+            lo = hi;
+        }
+    }
+    if exceptions > 0 {
+        merge_exceptions(data, regular);
+    }
+    true
+}
+
+#[inline(never)]
+fn merge_exceptions(data: &mut [&str], regular: usize) {
+    let mut buffer = [""; 512];
+    let extra = data.len() - regular;
+    let saved = &mut buffer[..extra];
+    saved.copy_from_slice(&data[regular..]);
+    heapsort(saved);
+    // Fill backwards. Binary search skips complete sorted runs between outliers.
+    let mut end = regular;
+    for i in (0..extra).rev() {
+        let value = saved[i];
+        let pos = data[..end].partition_point(|&s| s <= value);
+        data.copy_within(pos..end, pos + i + 1);
+        data[pos + i] = value;
+        end = pos;
     }
 }
