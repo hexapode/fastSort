@@ -34,13 +34,22 @@ pub fn sort_by_1k_1k<T, F>(data: &mut [T], _scratch: &mut [u8], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
-    if data.len() < 2 {
+    if data.len() < 2 || core::mem::size_of::<T>() == 0 {
         return;
     }
-    let prefix = data
-        .windows(2)
-        .position(|p| compare(&p[0], &p[1]) == Ordering::Greater)
-        .map_or(data.len(), |i| i + 1);
+    let mut prefix = 1;
+    while prefix + 3 < data.len() {
+        if compare(&data[prefix - 1], &data[prefix]) == Ordering::Greater { break; }
+        if compare(&data[prefix], &data[prefix + 1]) == Ordering::Greater { prefix += 1; break; }
+        if compare(&data[prefix + 1], &data[prefix + 2]) == Ordering::Greater { prefix += 2; break; }
+        if compare(&data[prefix + 2], &data[prefix + 3]) == Ordering::Greater { prefix += 3; break; }
+        prefix += 4;
+    }
+    if prefix + 3 >= data.len() {
+        while prefix < data.len() && compare(&data[prefix - 1], &data[prefix]) != Ordering::Greater {
+            prefix += 1;
+        }
+    }
     if prefix == data.len() {
         return;
     }
@@ -52,7 +61,13 @@ where
         data.reverse();
         return;
     }
-    if data.len() == 32 {
+    if let Ok(data) = <&mut [T; 32]>::try_from(&mut *data) {
+        if try_merge(data, compare, prefix) {
+            return;
+        }
+        if prefix < 24 && repair_pair(data, prefix, compare) {
+            return;
+        }
         // A short unsorted tail is cheaper to insert directly than to build
         // and apply a permutation for all 32 records.
         if prefix >= 24 {
@@ -343,17 +358,8 @@ fn reference_sort<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut
     } else {
         // 16-input schedules: https://bertdobbelaere.github.io/sorting_networks.html
         network_pairs!(refs, compare; (0, 13), (1, 12), (2, 15), (3, 14), (4, 8), (5, 6), (7, 11), (9, 10), (0, 5), (1, 7), (2, 9), (3, 4), (6, 13), (8, 14), (10, 15), (11, 12), (0, 1), (2, 3), (4, 5), (6, 8), (7, 9), (10, 11), (12, 13), (14, 15), (0, 2), (1, 3), (4, 10), (5, 11), (6, 7), (8, 9), (12, 14), (13, 15), (1, 2), (3, 12), (4, 6), (5, 7), (8, 10), (9, 11), (13, 14), (1, 4), (2, 6), (5, 8), (7, 10), (9, 13), (11, 14), (2, 4), (3, 6), (9, 12), (11, 13), (3, 5), (6, 8), (7, 9), (10, 12), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12), (6, 7), (8, 9), (16, 29), (17, 28), (18, 31), (19, 30), (20, 24), (21, 22), (23, 27), (25, 26), (16, 21), (17, 23), (18, 25), (19, 20), (22, 29), (24, 30), (26, 31), (27, 28), (16, 17), (18, 19), (20, 21), (22, 24), (23, 25), (26, 27), (28, 29), (30, 31), (16, 18), (17, 19), (20, 26), (21, 27), (22, 23), (24, 25), (28, 30), (29, 31), (17, 18), (19, 28), (20, 22), (21, 23), (24, 26), (25, 27), (29, 30), (17, 20), (18, 22), (21, 24), (23, 26), (25, 29), (27, 30), (18, 20), (19, 22), (25, 28), (27, 29), (19, 21), (22, 24), (23, 25), (26, 28), (19, 20), (21, 22), (23, 24), (25, 26), (27, 28), (22, 23), (24, 25));
-        // Preserve just the left run; the right tail is already in place.
-        let mut temp = [refs[0]; 16];
-        temp.copy_from_slice(&refs[..16]);
-        let (mut a, mut b, mut out) = (0, 16, 0);
-        while a < 16 && b < 32 {
-            if compare(refs[b], temp[a]) == Ordering::Less {
-                refs[out] = refs[b]; b += 1;
-            } else { refs[out] = temp[a]; a += 1; }
-            out += 1;
-        }
-        refs[out..out + 16 - a].copy_from_slice(&temp[a..]);
+        // Batcher odd-even merge of the two ordered 16-reference halves.
+        network_pairs!(refs, compare; (0, 16), (8, 24), (8, 16), (4, 20), (12, 28), (12, 20), (4, 8), (12, 16), (20, 24), (2, 18), (10, 26), (10, 18), (6, 22), (14, 30), (14, 22), (6, 10), (14, 18), (22, 26), (2, 4), (6, 8), (10, 12), (14, 16), (18, 20), (22, 24), (26, 28), (1, 17), (9, 25), (9, 17), (5, 21), (13, 29), (13, 21), (5, 9), (13, 17), (21, 25), (3, 19), (11, 27), (11, 19), (7, 23), (15, 31), (15, 23), (7, 11), (15, 19), (23, 27), (3, 5), (7, 9), (11, 13), (15, 17), (19, 21), (23, 25), (27, 29), (1, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12), (13, 14), (15, 16), (17, 18), (19, 20), (21, 22), (23, 24), (25, 26), (27, 28), (29, 30));
     }
     // References never leave this slice, and each reference sort preserves their
     // permutation. Recover source positions before mutating the underlying T's.
@@ -583,4 +589,92 @@ fn direct_network<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut
             record_pairs!(data,compare;(0,16),(8,24),(8,16),(4,20),(12,28),(12,20),(4,8),(12,16),(20,24),(2,18),(10,26),(10,18),(6,22),(14,30),(14,22),(6,10),(14,18),(22,26),(2,4),(6,8),(10,12),(14,16),(18,20),(22,24),(26,28),(1,17),(9,25),(9,17),(5,21),(13,29),(13,21),(5,9),(13,17),(21,25),(3,19),(11,27),(11,19),(7,23),(15,31),(15,23),(7,11),(15,19),(23,27),(3,5),(7,9),(11,13),(15,17),(19,21),(23,25),(27,29),(1,2),(3,4),(5,6),(7,8),(9,10),(11,12),(13,14),(15,16),(17,18),(19,20),(21,22),(23,24),(25,26),(27,28),(29,30));
         }
     }
+}
+
+// A transposition of two distinct ordered elements creates one or two
+// descents. The prefix scan already checked every edge before the first.
+// Verify the rest and all edges changed by the proposed swap.
+#[inline(always)]
+fn repair_pair<T, F: FnMut(&T, &T) -> Ordering>(v: &mut [T], prefix: usize, compare: &mut F) -> bool {
+    let left = prefix - 1;
+    let mut right = prefix;
+    for i in prefix + 1..32 {
+        if compare(&v[i - 1], &v[i]) == Ordering::Greater {
+            if right != prefix { return false; }
+            right = i;
+        }
+    }
+    if left > 0 && compare(&v[left - 1], &v[right]) == Ordering::Greater { return false; }
+    if right < 31 && compare(&v[left], &v[right + 1]) == Ordering::Greater { return false; }
+    if right != prefix && (compare(&v[right], &v[prefix]) == Ordering::Greater
+        || compare(&v[right - 1], &v[left]) == Ordering::Greater) { return false; }
+    v.swap(left, right);
+    true
+}
+
+// Precompute the swaps for a candidate merge of 32 records. A shift of
+// zero folds a descending tail between entries of the ascending run.
+// Other shifts transpose equal runs of length 2^shift.
+struct MergePlan {
+    source: [u8; 32],
+    swaps: [(u8, u8); 31],
+    count: usize,
+}
+
+const fn merge_plan(shift: usize) -> MergePlan {
+    let mut plan = MergePlan { source: [0; 32], swaps: [(0, 0); 31], count: 0 };
+    let mut i = 0;
+    while i < 32 {
+        plan.source[i] = if shift != 0 {
+            (((i << shift) & 31) | (i >> (5 - shift))) as u8
+        } else if i == 0 {
+            0
+        } else if i & 1 == 0 {
+            (32 - i / 2) as u8
+        } else {
+            (i / 2 + 1) as u8
+        };
+        i += 1;
+    }
+    let mut seen = 0u32;
+    let mut start = 0;
+    while start < 32 {
+        if seen & (1 << start) == 0 {
+            let mut at = start;
+            loop {
+                seen |= 1 << at;
+                let src = plan.source[at] as usize;
+                if src == start { break; }
+                plan.swaps[plan.count] = (at as u8, src as u8);
+                plan.count += 1;
+                at = src;
+            }
+        }
+        start += 1;
+    }
+    plan
+}
+
+#[inline(always)]
+fn try_merge<T, F: FnMut(&T, &T) -> Ordering>(v: &mut [T; 32], compare: &mut F, prefix: usize) -> bool {
+    const PLANS: [MergePlan; 4] = [merge_plan(2), merge_plan(3), merge_plan(4), merge_plan(0)];
+    let plan = match prefix {
+        4 => &PLANS[0],
+        8 => &PLANS[1],
+        16 => &PLANS[2],
+        17 => &PLANS[3],
+        _ => return false,
+    };
+    // A matching prefix only selects the proposed order. Check all its
+    // adjacencies before applying the first swap.
+    let mut prev = 0;
+    for &index in &plan.source[1..] {
+        let next = index as usize;
+        if compare(&v[prev], &v[next]) == Ordering::Greater { return false; }
+        prev = next;
+    }
+    for &(a, b) in &plan.swaps[..plan.count] {
+        v.swap(a as usize, b as usize);
+    }
+    true
 }
