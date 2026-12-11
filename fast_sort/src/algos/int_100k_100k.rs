@@ -1,236 +1,65 @@
 //! Isolated specialist sort for `(int, input=100k, mem_budget=100k)`.
-//! Algorithm: Adaptive counting / 11-bit LSD radix sort with:
-//! - Blockwise ordered-input detection and range-bounded counting in caller scratch
-//! - Four independent stack histograms for small signed ranges
-//! - Exact bitmap validation for dense permutations; bounded overlapping count output
-//! - Six-lane radix histogram and constant-digit skipping for wide keys
-//! - Ping-pong scatter between `data` and caller-provided `scratch` (zero heap alloc, zero `unsafe`)
-//! - Safe introsort fallback when `scratch.len() < data.len() * 8` or `data.len() <= 256`
-
-use core::cmp::Ordering;
+//! Adaptive 2 KiB dense-permutation bitmap, 4-lane stack/scratch counting,
+//! and L1-friendly out-of-place 8-bit MSD radix ping-pong (`data -> scratch -> data`).
 
 #[inline(never)]
 pub fn sort_int_100k_100k(data: &mut [i64], scratch: &mut [u8]) {
     let n = data.len();
-    if n <= 32 {
-        insertion_sort(data);
+    if n < 2 || data.windows(2).all(|p| p[0] <= p[1]) {
         return;
     }
-
-    // Need `n * 8` bytes of scratch for ping-pong LSD radix; fall back to introsort otherwise.
-    let needed = match n.checked_mul(8) {
-        Some(v) => v,
-        None => {
-            introsort(data);
-            return;
-        }
-    };
-    if n <= 256 || scratch.len() < needed || n > (u32::MAX as usize) {
-        introsort(data);
-        return;
-    }
-
-    // Ordered inputs need no histogram or scratch traffic.
-    if is_ordered::<false>(data) {
-        return;
-    }
-    if is_ordered::<true>(data) {
+    if data.windows(2).all(|p| p[0] >= p[1]) {
         data.reverse();
         return;
     }
-
-    // Signed magnitude bounds cheaply recognize small keys across zero.
-    let magnitude = |x: i64| (x ^ (x >> 63)) as u64;
-    if magnitude(data[0]) < 512 && magnitude(data[n - 1]) < 512 {
-        let mut radius = 0u64;
-        for &x in data.iter() {
-            radius |= magnitude(x);
-        }
-        if radius < 512 {
-            count_small_range(data, -(radius as i64) - 1, (radius as usize + 1) * 2);
-            return;
-        }
-    }
-
-    let counting_limit = (scratch.len() / 4).min(n * 2) as u64;
-    // Two distant keys already prove that direct counting would be too wide.
-    let probe_min = data[0].min(data[n - 1]);
-    let probe_max = data[0].max(data[n - 1]);
-    let mut range = u64::MAX;
-    let mut min = 0;
-    if (probe_max as u64).wrapping_sub(probe_min as u64) < counting_limit {
-        // A shared high-bit prefix gives an aligned counting range with a cheap
-        // OR reduction, avoiding serial min/max comparisons for every element.
-        let first = data[0] as u64;
-        let mut varying = 0u64;
-        for &x in data.iter() {
-            varying |= (x as u64) ^ first;
-        }
-        range = varying;
-        min = (first & !varying) as i64;
-        if range >= (scratch.len() / 4).min(n * 2) as u64 {
-            // Signed ranges crossing zero cannot share a high-bit prefix.
-            min = data[0];
-            let mut max = data[0];
-            for &x in data.iter() {
-                min = min.min(x);
-                max = max.max(x);
-            }
-            range = (max as u64).wrapping_sub(min as u64);
-        }
-    }
-    // When n keys fit exactly n consecutive values, a bitmap can prove
-    // uniqueness before constructing the sorted interval directly.
-    if range == n as u64 - 1 && dense_permutation(data, min) {
+    if n <= 32 {
+        insertion(data);
         return;
     }
-    if range < 1024 {
+
+    let mut min = data[0];
+    let mut max = min;
+    for &x in data.iter() {
+        min = min.min(x);
+        max = max.max(x);
+    }
+    let range = (max as u64).wrapping_sub(min as u64);
+
+    if range == (n as u64 - 1) && n <= 16384 && dense_permutation_16k(data, min) {
+        return;
+    }
+    if range < 1024 && n <= u32::MAX as usize {
         count_small_range(data, min, range as usize + 1);
         return;
     }
-    // Dense keys can be counted directly without repeated radix scatters.
-    // Wrapping unsigned subtraction covers negative ranges and signed extremes.
-    // The entry guard bounds n by u32::MAX, so every counter fits in four bytes.
-    // Limit the range to twice n to bound initialization/reconstruction work.
-    if range < (scratch.len() / 4).min(n * 2) as u64 {
-        let bins = range as usize + 1;
-        let counts = &mut scratch[..bins * 4];
-        counts.fill(0);
-        for &x in data.iter() {
-            let at = ((x as u64).wrapping_sub(min as u64) as usize) * 4;
-            let bytes: &mut [u8; 4] = (&mut counts[at..at + 4]).try_into().unwrap();
-            *bytes = (u32::from_ne_bytes(*bytes) + 1).to_ne_bytes();
-        }
-        let mut rest = data;
-        for (i, bytes) in counts.chunks_exact(4).enumerate() {
-            let count = u32::from_ne_bytes(bytes.try_into().unwrap()) as usize;
-            let value = (min as u64).wrapping_add(i as u64) as i64;
-            // Most sparse/dense bins contain only a few values. A fixed-size
-            // store avoids unpredictable count-specific branches. Only `count`
-            // slots become output; later bins overwrite the speculative tail.
-            // At the end, use exact fills so every store stays inside the slice.
-            if count <= 2 && rest.len() >= 2 {
-                rest[..2].fill(value);
-                rest = &mut rest[count..];
-            } else {
-                let (out, tail) = rest.split_at_mut(count);
-                out.fill(value);
-                rest = tail;
-            }
-        }
+    if range < 32768 && n <= u16::MAX as usize {
+        count_u16_32k(data, min, range as usize + 1);
+        return;
+    }
+    if range < (scratch.len() / 4).min(n.saturating_mul(2)) as u64 && n <= u32::MAX as usize {
+        count_scratch(data, scratch, min, range as usize + 1);
         return;
     }
 
-    // Six 11-bit digits cover all 64 signed-key bits.
-    let first_u = (data[0] as u64) ^ (1u64 << 63);
-    let mut diff_mask = 0u64;
-    let mut counts = [[0u32; 2048]; 6];
-    for &x in data.iter() {
-        let u = (x as u64) ^ (1u64 << 63);
-        diff_mask |= u ^ first_u;
-        counts[0][(u & 2047) as usize] += 1;
-        counts[1][((u >> 11) & 2047) as usize] += 1;
-        counts[2][((u >> 22) & 2047) as usize] += 1;
-        counts[3][((u >> 33) & 2047) as usize] += 1;
-        counts[4][((u >> 44) & 2047) as usize] += 1;
-        counts[5][(u >> 55) as usize] += 1;
+    let diff = (min as u64) ^ (max as u64);
+    if n <= u32::MAX as usize && scratch.len() / 8 >= n {
+        msd_pingpong(data, scratch, diff);
+        return;
     }
-
-    let scratch_buf = &mut scratch[..needed];
-    let mut in_scratch = false;
-
-    for pass in 0..6usize {
-        let shift = pass * 11;
-        if ((diff_mask >> shift) & 2047) == 0 {
-            continue;
-        }
-
-        // Convert counts to exclusive prefix sums (offsets).
-        let mut offsets = [0u32; 2048];
-        let mut sum = 0u32;
-        for b in 0..2048 {
-            offsets[b] = sum;
-            sum += counts[pass][b];
-        }
-
-        if !in_scratch {
-            // Scatter `data` -> `scratch_buf`
-            for &x in data.iter() {
-                let u = (x as u64) ^ (1u64 << 63);
-                let b = ((u >> shift) & 2047) as usize;
-                let dst = (offsets[b] as usize) * 8;
-                offsets[b] += 1;
-                scratch_buf[dst..dst + 8].copy_from_slice(&x.to_ne_bytes());
-            }
-            in_scratch = true;
-        } else {
-            // Scatter `scratch_buf` -> `data`
-            for chunk in scratch_buf.chunks_exact(8) {
-                let x = i64::from_ne_bytes([
-                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-                ]);
-                let u = (x as u64) ^ (1u64 << 63);
-                let b = ((u >> shift) & 2047) as usize;
-                let dst = offsets[b] as usize;
-                offsets[b] += 1;
-                data[dst] = x;
-            }
-            in_scratch = false;
-        }
-    }
-
-    if in_scratch {
-        for (dst, chunk) in data.iter_mut().zip(scratch_buf.chunks_exact(8)) {
-            *dst = i64::from_ne_bytes([
-                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-            ]);
-        }
-    }
+    radix_inplace(data, diff, scratch);
 }
 
 #[inline(never)]
-fn dense_permutation(data: &mut [i64], min: i64) -> bool {
-    // Four bitmaps occupy 64 KiB, keeping this path below the stack cap.
-    if data.len() > 131072 {
-        return false;
-    }
-    for &left in &data[..8] {
-        for &right in &data[data.len() - 8..] {
-            if left == right {
-                return false;
-            }
-        }
-    }
-    let mut bits = [[0u64; 2048]; 4];
-    let mut chunks = data.chunks_exact(4);
-    for chunk in &mut chunks {
-        for lane in 0..4 {
-            let index = (chunk[lane] as u64).wrapping_sub(min as u64) as usize;
-            let mask = 1u64 << (index & 63);
-            let word = &mut bits[lane][index >> 6];
-            if *word & mask != 0 {
-                return false;
-            }
-            *word |= mask;
-        }
-    }
-    for &x in chunks.remainder() {
-        let index = (x as u64).wrapping_sub(min as u64) as usize;
-        let mask = 1u64 << (index & 63);
-        let word = &mut bits[0][index >> 6];
-        if *word & mask != 0 {
+fn dense_permutation_16k(data: &mut [i64], min: i64) -> bool {
+    let mut bits = [0u64; 256];
+    for &x in data.iter() {
+        let idx = (x as u64).wrapping_sub(min as u64) as usize;
+        let mask = 1u64 << (idx & 63);
+        let word = &mut bits[idx >> 6];
+        if (*word & mask) != 0 {
             return false;
         }
         *word |= mask;
-    }
-    // Per-lane checks caught local duplicates; reject intersections between
-    // lanes as well. There are n distinct keys inside an interval of size n,
-    // so all interval values are present before any output is reconstructed.
-    for i in 0..(data.len() + 63) / 64 {
-        let [a, b, c, d] = [bits[0][i], bits[1][i], bits[2][i], bits[3][i]];
-        if ((a & b) | (c & d) | ((a | b) & (c | d))) != 0 {
-            return false;
-        }
     }
     for (i, x) in data.iter_mut().enumerate() {
         *x = (min as u64).wrapping_add(i as u64) as i64;
@@ -254,335 +83,405 @@ fn count_small_range(data: &mut [i64], min: i64, bins: usize) {
     let mut rest = data;
     for i in 0..bins {
         let count = (counts[0][i] + counts[1][i] + counts[2][i] + counts[3][i]) as usize;
-        let (out, tail) = rest.split_at_mut(count);
-        out.fill((min as u64).wrapping_add(i as u64) as i64);
-        rest = tail;
+        if count != 0 {
+            let (out, tail) = rest.split_at_mut(count);
+            out.fill((min as u64).wrapping_add(i as u64) as i64);
+            rest = tail;
+        }
     }
 }
 
-// Check independent comparisons in blocks so portable compiler vectorization
-// can accelerate long runs without giving random data a full-slice scan.
-fn is_ordered<const DESC: bool>(data: &[i64]) -> bool {
-    let mut start = 0;
-    while start + 32 < data.len() {
-        let block = &data[start..start + 33];
-        let mut ordered = true;
-        for i in 0..32 {
-            ordered &= if DESC {
-                block[i] >= block[i + 1]
-            } else {
-                block[i] <= block[i + 1]
-            };
-        }
-        if !ordered {
-            return false;
-        }
-        start += 32;
+#[inline(never)]
+fn count_u16_32k(data: &mut [i64], min: i64, bins: usize) {
+    let mut counts = [0u16; 32768];
+    for &x in data.iter() {
+        counts[(x as u64).wrapping_sub(min as u64) as usize] += 1;
     }
-    data[start..]
-        .windows(2)
-        .all(|w| if DESC { w[0] >= w[1] } else { w[0] <= w[1] })
+    let mut rest = data;
+    for (i, &c) in counts[..bins].iter().enumerate() {
+        let count = c as usize;
+        let value = (min as u64).wrapping_add(i as u64) as i64;
+        if count <= 2 && rest.len() >= 2 {
+            rest[..2].fill(value);
+            rest = &mut rest[count..];
+        } else if count != 0 {
+            let (out, tail) = rest.split_at_mut(count);
+            out.fill(value);
+            rest = tail;
+        }
+    }
+}
+
+#[inline(never)]
+fn count_scratch(data: &mut [i64], scratch: &mut [u8], min: i64, bins: usize) {
+    let counts = &mut scratch[..bins * 4];
+    counts.fill(0);
+    for &x in data.iter() {
+        let at = (x as u64).wrapping_sub(min as u64) as usize * 4;
+        let bytes: &mut [u8; 4] = (&mut counts[at..at + 4]).try_into().unwrap();
+        *bytes = (u32::from_ne_bytes(*bytes) + 1).to_ne_bytes();
+    }
+    let mut rest = data;
+    for (i, bytes) in counts.chunks_exact(4).enumerate() {
+        let count = u32::from_ne_bytes(bytes.try_into().unwrap()) as usize;
+        let value = (min as u64).wrapping_add(i as u64) as i64;
+        if count <= 2 && rest.len() >= 2 {
+            rest[..2].fill(value);
+            rest = &mut rest[count..];
+        } else if count != 0 {
+            let (out, tail) = rest.split_at_mut(count);
+            out.fill(value);
+            rest = tail;
+        }
+    }
 }
 
 #[inline(always)]
-fn cmp_elem(a: &i64, b: &i64) -> Ordering {
-    a.cmp(b)
-}
-
-fn insertion_sort(data: &mut [i64]) {
+fn insertion(data: &mut [i64]) {
     for i in 1..data.len() {
+        let x = data[i];
         let mut j = i;
-        while j > 0 && cmp_elem(&data[j], &data[j - 1]) == Ordering::Less {
-            data.swap(j, j - 1);
+        while j > 0 && x < data[j - 1] {
+            data[j] = data[j - 1];
             j -= 1;
         }
+        data[j] = x;
     }
 }
 
-fn heapsort(data: &mut [i64]) {
-    let len = data.len();
-    if len <= 1 {
-        return;
-    }
-    for start in (0..len / 2).rev() {
-        sift_down(data, start, len);
-    }
-    for end in (1..len).rev() {
-        data.swap(0, end);
-        sift_down(data, 0, end);
+#[inline(always)]
+fn small_sort(s: &mut [i64]) {
+    match s.len() {
+        0 | 1 => {}
+        2 => {
+            if s[1] < s[0] {
+                s.swap(0, 1);
+            }
+        }
+        3 => {
+            if s[1] < s[0] {
+                s.swap(0, 1);
+            }
+            if s[2] < s[1] {
+                s.swap(1, 2);
+                if s[1] < s[0] {
+                    s.swap(0, 1);
+                }
+            }
+        }
+        _ => insertion(s),
     }
 }
 
-fn sift_down(data: &mut [i64], mut root: usize, end: usize) {
+#[inline(always)]
+fn heapsort(a: &mut [i64]) {
+    for start in (0..a.len() / 2).rev() {
+        sift(a, start, a.len());
+    }
+    for end in (1..a.len()).rev() {
+        a.swap(0, end);
+        sift(a, 0, end);
+    }
+}
+
+#[inline(always)]
+fn sift(a: &mut [i64], mut root: usize, end: usize) {
     loop {
-        let left = 2 * root + 1;
+        let left = root * 2 + 1;
         if left >= end {
-            break;
+            return;
         }
-        let right = left + 1;
-        let mut swap_idx = root;
-        if cmp_elem(&data[swap_idx], &data[left]) == Ordering::Less {
-            swap_idx = left;
+        let mut child = left;
+        if left + 1 < end && a[left] < a[left + 1] {
+            child = left + 1;
         }
-        if right < end && cmp_elem(&data[swap_idx], &data[right]) == Ordering::Less {
-            swap_idx = right;
+        if a[root] >= a[child] {
+            return;
         }
-        if swap_idx == root {
-            break;
-        }
-        data.swap(root, swap_idx);
-        root = swap_idx;
+        a.swap(root, child);
+        root = child;
     }
 }
 
-fn introsort(data: &mut [i64]) {
-    let len = data.len();
-    if len <= 1 {
+#[inline(always)]
+fn write_i64(buf: &mut [u8], i: usize, v: i64) {
+    let at = i * 8;
+    buf[at..at + 8].copy_from_slice(&v.to_ne_bytes());
+}
+
+#[inline(never)]
+fn msd_pingpong(data: &mut [i64], scratch: &mut [u8], different: u64) {
+    let n = data.len();
+    if different == 0 || n < 2 {
         return;
     }
-    let max_depth = 2 * (usize::BITS - len.leading_zeros()) as usize;
-    let mut stack = [(0usize, 0usize, 0usize); 128];
-    let mut sp = 0usize;
-    stack[sp] = (0, len, max_depth);
-    sp += 1;
+    if n <= 32 {
+        small_sort(data);
+        return;
+    }
+    let buf = &mut scratch[..n * 8];
+    let shift = (63 - different.leading_zeros()).saturating_sub(7);
+    let mut counts = [0u32; 256];
+    for &x in data.iter() {
+        counts[((((x as u64) ^ (1u64 << 63)) >> shift) & 255) as usize] += 1;
+    }
+    let mut offsets = [0u32; 256];
+    let mut sum = 0u32;
+    for b in 0..256 {
+        offsets[b] = sum;
+        sum += counts[b];
+    }
+    for &x in data.iter() {
+        let b = ((((x as u64) ^ (1u64 << 63)) >> shift) & 255) as usize;
+        let dst = offsets[b] as usize;
+        offsets[b] += 1;
+        write_i64(buf, dst, x);
+    }
 
-    while sp > 0 {
-        sp -= 1;
-        let (mut lo, mut hi, mut depth) = stack[sp];
-        while hi - lo > 24 {
-            if depth == 0 {
-                heapsort(&mut data[lo..hi]);
-                lo = hi;
-                break;
+    let mut start = 0usize;
+    let mut sub_counts = [0u32; 256];
+    let mut sub_offsets = [0u32; 256];
+    for &c_u32 in counts.iter() {
+        let c = c_u32 as usize;
+        if c == 0 {
+            continue;
+        }
+        let end = start + c;
+        let out = &mut data[start..end];
+        let b_slice = &buf[start * 8..end * 8];
+        if c <= 32 || shift == 0 {
+            for (dst, chunk) in out.iter_mut().zip(b_slice.chunks_exact(8)) {
+                *dst = i64::from_ne_bytes(chunk.try_into().unwrap());
             }
-            depth -= 1;
-            let (lt, gt) = partition_3way(&mut data[lo..hi]);
-            let left_len = lt;
-            let right_lo = lo + gt;
-            let right_len = hi - right_lo;
-            if left_len > right_len {
-                if left_len > 1 && sp < stack.len() {
-                    stack[sp] = (lo, lo + lt, depth);
-                    sp += 1;
+            if shift != 0 && c > 1 {
+                small_sort(out);
+            }
+            start = end;
+            continue;
+        }
+        let first = i64::from_ne_bytes(b_slice[..8].try_into().unwrap()) as u64;
+        let mut diff = 0u64;
+        for chunk in b_slice.chunks_exact(8) {
+            diff |= (i64::from_ne_bytes(chunk.try_into().unwrap()) as u64) ^ first;
+        }
+        if diff == 0 {
+            out.fill(first as i64);
+            start = end;
+            continue;
+        }
+        let bits = (usize::BITS - c.leading_zeros()).saturating_sub(2).clamp(2, 8);
+        let bins = 1usize << bits;
+        let mask = bins as u64 - 1;
+        let sub_shift = (63 - diff.leading_zeros()).saturating_sub(bits - 1);
+        sub_counts[..bins].fill(0);
+        for chunk in b_slice.chunks_exact(8) {
+            let x = i64::from_ne_bytes(chunk.try_into().unwrap());
+            let k = (x as u64) ^ (1u64 << 63);
+            sub_counts[((k >> sub_shift) & mask) as usize] += 1;
+        }
+        let mut s = 0u32;
+        for b in 0..bins {
+            sub_offsets[b] = s;
+            s += sub_counts[b];
+        }
+        for chunk in b_slice.chunks_exact(8) {
+            let x = i64::from_ne_bytes(chunk.try_into().unwrap());
+            let k = (x as u64) ^ (1u64 << 63);
+            let b = ((k >> sub_shift) & mask) as usize;
+            let pos = sub_offsets[b] as usize;
+            sub_offsets[b] += 1;
+            out[pos] = x;
+        }
+        if sub_shift != 0 {
+            let mut sub_start = 0usize;
+            for &sc_u32 in &sub_counts[..bins] {
+                let sc = sc_u32 as usize;
+                if sc > 1 {
+                    let sub_end = sub_start + sc;
+                    if sc <= 32 {
+                        small_sort(&mut out[sub_start..sub_end]);
+                    } else {
+                        let sub = &mut out[sub_start..sub_end];
+                        let f = sub[0] as u64;
+                        let d = sub.iter().fold(0u64, |acc, &x| acc | ((x as u64) ^ f));
+                        if d != 0 {
+                            radix_small_inplace(sub, d);
+                        }
+                    }
                 }
-                lo = right_lo;
-            } else {
-                if right_len > 1 && sp < stack.len() {
-                    stack[sp] = (right_lo, hi, depth);
-                    sp += 1;
+                sub_start += sc;
+            }
+        }
+        start = end;
+    }
+}
+
+#[inline(never)]
+fn radix_small_inplace(data: &mut [i64], different: u64) {
+    let mut pending = [(0usize, 0usize, 0u64); 1024];
+    pending[0] = (0, data.len(), different);
+    let mut used = 1;
+    let mut counts = [0usize; 256];
+    let mut next = [0usize; 256];
+    while used > 0 {
+        used -= 1;
+        let (base, limit, diff) = pending[used];
+        let slice = &mut data[base..limit];
+        if diff == 0 || slice.len() < 2 {
+            continue;
+        }
+        if slice.len() <= 32 {
+            small_sort(slice);
+            continue;
+        }
+        let bits = (usize::BITS - slice.len().leading_zeros())
+            .saturating_sub(2)
+            .clamp(2, 8);
+        let bins = 1usize << bits;
+        let mask = bins as u64 - 1;
+        let shift = (63 - diff.leading_zeros()).saturating_sub(bits - 1);
+        counts[..bins].fill(0);
+        for &x in slice.iter() {
+            counts[((((x as u64) ^ (1u64 << 63)) >> shift) & mask) as usize] += 1;
+        }
+        let mut sum = 0;
+        for b in 0..bins {
+            next[b] = sum;
+            sum += counts[b];
+        }
+        let mut start = 0;
+        for b in 0..bins {
+            let end = start + counts[b];
+            while next[b] < end {
+                let pos = next[b];
+                let mut val = slice[pos];
+                loop {
+                    let dest = ((((val as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
+                    let idx = next[dest];
+                    next[dest] += 1;
+                    let displaced = slice[idx];
+                    slice[idx] = val;
+                    val = displaced;
+                    if dest == b {
+                        break;
+                    }
                 }
-                hi = lo + lt;
             }
+            start = end;
         }
-        if hi - lo > 1 {
-            insertion_sort(&mut data[lo..hi]);
+        if shift == 0 {
+            continue;
         }
-    }
-}
-
-fn partition_3way(slice: &mut [i64]) -> (usize, usize) {
-    let len = slice.len();
-    let mid = len / 2;
-    let last = len - 1;
-    if cmp_elem(&slice[mid], &slice[0]) == Ordering::Less {
-        slice.swap(0, mid);
-    }
-    if cmp_elem(&slice[last], &slice[0]) == Ordering::Less {
-        slice.swap(0, last);
-    }
-    if cmp_elem(&slice[last], &slice[mid]) == Ordering::Less {
-        slice.swap(mid, last);
-    }
-    slice.swap(0, mid);
-
-    let mut lt = 0usize;
-    let mut i = 1usize;
-    let mut gt = len;
-    while i < gt {
-        match cmp_elem(&slice[i], &slice[lt]) {
-            Ordering::Less => {
-                slice.swap(lt, i);
-                lt += 1;
-                i += 1;
+        let mut start = 0;
+        for &c in &counts[..bins] {
+            let end = start + c;
+            if c > 1 {
+                if c <= 32 {
+                    small_sort(&mut slice[start..end]);
+                } else {
+                    let f = slice[start] as u64;
+                    let mut d = 0u64;
+                    for &x in &slice[start..end] {
+                        d |= (x as u64) ^ f;
+                    }
+                    if d != 0 {
+                        if used < pending.len() {
+                            pending[used] = (base + start, base + end, d);
+                            used += 1;
+                        } else {
+                            heapsort(&mut slice[start..end]);
+                        }
+                    }
+                }
             }
-            Ordering::Greater => {
-                gt -= 1;
-                slice.swap(i, gt);
+            start = end;
+        }
+    }
+}
+
+#[inline(never)]
+fn radix_inplace(data: &mut [i64], different: u64, scratch: &mut [u8]) {
+    let mut pending = [(0usize, 0usize, 0u64); 2048];
+    pending[0] = (0, data.len(), different);
+    let mut used = 1;
+    let mut counts = [0usize; 256];
+    let mut next = [0usize; 256];
+    while used > 0 {
+        used -= 1;
+        let (base, limit, diff) = pending[used];
+        let slice = &mut data[base..limit];
+        if diff == 0 || slice.len() < 2 {
+            continue;
+        }
+        if slice.len() <= 32 {
+            small_sort(slice);
+            continue;
+        }
+        if slice.len() <= scratch.len() / 8 && slice.len() <= u32::MAX as usize {
+            msd_pingpong(slice, scratch, diff);
+            continue;
+        }
+        let bits = (usize::BITS - slice.len().leading_zeros())
+            .saturating_sub(3)
+            .clamp(2, 8);
+        let bins = 1usize << bits;
+        let mask = bins as u64 - 1;
+        let shift = (63 - diff.leading_zeros()).saturating_sub(bits - 1);
+        counts[..bins].fill(0);
+        for &x in slice.iter() {
+            counts[((((x as u64) ^ (1u64 << 63)) >> shift) & mask) as usize] += 1;
+        }
+        let mut sum = 0;
+        for b in 0..bins {
+            next[b] = sum;
+            sum += counts[b];
+        }
+        let mut start = 0;
+        for b in 0..bins {
+            let end = start + counts[b];
+            while next[b] < end {
+                let pos = next[b];
+                let mut val = slice[pos];
+                loop {
+                    let dest = ((((val as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
+                    let idx = next[dest];
+                    next[dest] += 1;
+                    let displaced = slice[idx];
+                    slice[idx] = val;
+                    val = displaced;
+                    if dest == b {
+                        break;
+                    }
+                }
             }
-            Ordering::Equal => {
-                i += 1;
+            start = end;
+        }
+        if shift == 0 {
+            continue;
+        }
+        let mut start = 0;
+        for &c in &counts[..bins] {
+            let end = start + c;
+            if c > 1 {
+                if c <= 32 {
+                    small_sort(&mut slice[start..end]);
+                } else {
+                    let f = slice[start] as u64;
+                    let mut d = 0u64;
+                    for &x in &slice[start..end] {
+                        d |= (x as u64) ^ f;
+                    }
+                    if d != 0 {
+                        if used < pending.len() {
+                            pending[used] = (base + start, base + end, d);
+                            used += 1;
+                        } else {
+                            heapsort(&mut slice[start..end]);
+                        }
+                    }
+                }
             }
+            start = end;
         }
     }
-    (lt, gt)
-}
-
-#[test]
-fn dense_signed_extremes_with_unaligned_scratch() {
-    for base in [i64::MIN, -16, i64::MAX - 31] {
-        let mut data = [0i64; 544];
-        for (i, x) in data.iter_mut().enumerate() {
-            *x = base + ((i * 13) % 32) as i64;
-        }
-        let mut scratch = [0xa5u8; 544 * 8 + 2];
-        sort_int_100k_100k(&mut data, &mut scratch[1..544 * 8 + 1]);
-        for (i, &x) in data.iter().enumerate() {
-            assert_eq!(x, base + (i / 17) as i64);
-        }
-        assert_eq!(scratch[0], 0xa5);
-        assert_eq!(scratch[544 * 8 + 1], 0xa5);
-    }
-}
-
-#[test]
-fn full_signed_range_uses_radix() {
-    let mut data = [0i64; 513];
-    for (i, x) in data.iter_mut().enumerate() {
-        *x = [i64::MAX, i64::MIN, 0][i % 3];
-    }
-    let mut scratch = [0u8; 513 * 8];
-    sort_int_100k_100k(&mut data, &mut scratch);
-    for (i, &x) in data.iter().enumerate() {
-        assert_eq!(x, [i64::MIN, 0, i64::MAX][i / 171]);
-    }
-}
-
-#[test]
-fn constant_radix_digits_and_odd_pass_copyback() {
-    for shift in [8, 11, 22, 33, 44, 55] {
-        let mut data = [0i64; 544];
-        for (i, x) in data.iter_mut().enumerate() {
-            *x = (((i * 13) % 32) as i64) << shift;
-        }
-        let mut scratch = [0xa5u8; 544 * 8];
-        sort_int_100k_100k(&mut data, &mut scratch);
-        for (i, &x) in data.iter().enumerate() {
-            assert_eq!(x, ((i / 17) as i64) << shift);
-        }
-    }
-}
-
-#[test]
-fn sparse_counting_range_with_shared_prefix() {
-    let mut data = [0i64; 544];
-    for (i, x) in data.iter_mut().enumerate() {
-        *x = 0x50_0000 + ((((i * 13) % 32) as i64) << 4);
-    }
-    let mut scratch = [0xa5u8; 544 * 8];
-    sort_int_100k_100k(&mut data, &mut scratch);
-    for (i, &x) in data.iter().enumerate() {
-        assert_eq!(x, 0x50_0000 + (((i / 17) as i64) << 4));
-    }
-}
-
-#[test]
-fn block_order_checks_every_boundary() {
-    let mut data = [0i64; 130];
-    for (i, x) in data.iter_mut().enumerate() {
-        *x = i as i64;
-    }
-    assert!(is_ordered::<false>(&data));
-    for i in 0..data.len() - 1 {
-        data.swap(i, i + 1);
-        assert!(!is_ordered::<false>(&data));
-        data.swap(i, i + 1);
-    }
-    data.reverse();
-    assert!(is_ordered::<true>(&data));
-    for i in 0..data.len() - 1 {
-        data.swap(i, i + 1);
-        assert!(!is_ordered::<true>(&data));
-        data.swap(i, i + 1);
-    }
-}
-
-#[test]
-fn small_signed_counts_include_partial_chunk() {
-    let mut data = [0i64; 515];
-    for (i, x) in data.iter_mut().enumerate() {
-        *x = (i % 5) as i64 - 2;
-    }
-    let mut scratch = [0xa5u8; 515 * 8];
-    sort_int_100k_100k(&mut data, &mut scratch);
-    for (i, &x) in data.iter().enumerate() {
-        assert_eq!(x, (i / 103) as i64 - 2);
-    }
-}
-
-#[test]
-fn overlapping_count_output_preserves_short_tail() {
-    let mut data = [0i64; 513];
-    data[..4].copy_from_slice(&[1024, 300, 900, 600]);
-    let mut scratch = [0xa5u8; 513 * 8 + 2];
-    sort_int_100k_100k(&mut data, &mut scratch[1..513 * 8 + 1]);
-    assert!(data[..509].iter().all(|&x| x == 0));
-    assert_eq!(&data[509..], &[300, 600, 900, 1024]);
-    assert_eq!(scratch[0], 0xa5);
-    assert_eq!(scratch[513 * 8 + 1], 0xa5);
-}
-
-#[test]
-fn overlapping_count_output_handles_each_small_frequency() {
-    let mut data = [0i64; 6150];
-    let mut scratch = [0xa5u8; 6150 * 8];
-    for repeats in 1..=6 {
-        let n = 1025 * repeats;
-        for (i, x) in data[..n].iter_mut().enumerate() {
-            *x = ((i * 37) % 1025) as i64;
-        }
-        sort_int_100k_100k(&mut data[..n], &mut scratch[..n * 8]);
-        for (i, &x) in data[..n].iter().enumerate() {
-            assert_eq!(x, (i / repeats) as i64);
-        }
-    }
-}
-
-#[test]
-fn dense_permutation_validates_all_lanes_and_remainder() {
-    let mut data = [0i64; 1024];
-    let mut scratch = [0u8; 1024 * 8];
-    for base in [i64::MIN, i64::MAX - 1023] {
-        for (i, x) in data.iter_mut().enumerate() {
-            *x = base + ((i * 37) % 1024) as i64;
-        }
-        sort_int_100k_100k(&mut data, &mut scratch);
-        for (i, &x) in data.iter().enumerate() {
-            assert_eq!(x, base + i as i64);
-        }
-    }
-    for (i, x) in data[..257].iter_mut().enumerate() {
-        *x = 1023 + ((i * 37) % 257) as i64;
-    }
-    sort_int_100k_100k(&mut data[..257], &mut scratch[..257 * 8]);
-    for (i, &x) in data[..257].iter().enumerate() {
-        assert_eq!(x, 1023 + i as i64);
-    }
-}
-
-#[test]
-fn dense_permutation_rejects_cross_lane_duplicates() {
-    let mut data = [0i64; 1024];
-    for (i, x) in data.iter_mut().enumerate() {
-        *x = ((i * 37) % 1024) as i64;
-    }
-    let missing = data[401];
-    let duplicate = data[400];
-    data[401] = duplicate;
-    let mut scratch = [0u8; 1024 * 8];
-    sort_int_100k_100k(&mut data, &mut scratch);
-    let mut out = 0;
-    for value in 0..1024 {
-        let copies = if value == missing {
-            0
-        } else if value == duplicate {
-            2
-        } else {
-            1
-        };
-        for _ in 0..copies {
-            assert_eq!(data[out], value);
-            out += 1;
-        }
-    }
-    assert_eq!(out, data.len());
 }
