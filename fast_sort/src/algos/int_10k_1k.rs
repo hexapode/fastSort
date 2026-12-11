@@ -1,3 +1,5 @@
+//! n <= 1280 with range >= 256: 2048-bucket counting scatter on (x - min) top bits into a stack
+//! buffer (splat-initialised, no memset), prefix over occupied range only, offset insertion pass.
 //! Isolated integer specialist: adaptive counting and bounded buffered MSD radix sorting.
 //! No allocation, no scratch requirement, and bounded stack independent of input length.
 
@@ -14,15 +16,18 @@ pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8]) {
         insertion(data);
         return;
     }
-    let mut min = data[0];
-    let mut max = min;
-    for &x in data.iter() {
-        min = min.min(x);
-        max = max.max(x);
-    }
+    let (min, max) = min_max(data);
     // Unsigned subtraction represents even the full signed span without overflow.
     let range = (max as u64).wrapping_sub(min as u64);
     if range == (data.len() as u64 - 1) && data.len() <= 2048 && dense_perm_2k(data, min) {
+        return;
+    }
+    if range >= 64 && range < 256 && data.len() <= 1280 {
+        count_compact::<256>(data, min, range as usize + 1);
+        return;
+    }
+    if range >= 64 && data.len() <= 1280 {
+        bucket_sort(data, min, range);
         return;
     }
     if range < 16384 && data.len() <= u32::MAX as usize {
@@ -244,4 +249,82 @@ fn dense_perm_2k(data: &mut [i64], min: i64) -> bool {
         *x = (min as u64).wrapping_add(i as u64) as i64;
     }
     true
+}
+
+/// Range-relative bucket scatter (top 10 bits of x - min) into a stack buffer of offsets,
+/// SWAR u16 prefix sum, insertion pass over offsets (skipped when buckets are exact), and
+/// a vectorizable add-back of min.
+#[inline(never)]
+fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
+    const BITS: u32 = 11;
+    const B: usize = 1 << BITS;
+    const CAP: usize = 1280;
+    let n = data.len();
+    let bits = 64 - range.leading_zeros();
+    let shift = bits.saturating_sub(BITS);
+    let mn = min as u64;
+    // Opaque splat base avoids a rep-stosb memset; counts are stored offset by z.
+    let z = data[0] as u16;
+    let mut counts = [z; B];
+    for &x in data.iter() {
+        let k = ((x as u64).wrapping_sub(mn) >> shift) as usize & (B - 1);
+        counts[k] = counts[k].wrapping_add(1);
+    }
+    let top = (range >> shift) as usize & (B - 1);
+    let mut sum = 0u16;
+    for c in counts[..=top].iter_mut() {
+        let cnt = c.wrapping_sub(z);
+        *c = sum;
+        sum = sum.wrapping_add(cnt);
+    }
+    let mut buf = [range; CAP];
+    for &x in data.iter() {
+        let v = (x as u64).wrapping_sub(mn);
+        let k = (v >> shift) as usize & (B - 1);
+        let d = counts[k];
+        counts[k] = d.wrapping_add(1);
+        buf[d as usize] = v;
+    }
+    let buf = &mut buf[..n];
+    if shift != 0 {
+        let mut last = 0u64;
+        for i in 0..n {
+            let x = buf[i];
+            if x >= last {
+                last = x;
+            } else {
+                let mut j = i;
+                while j > 0 && x < buf[j - 1] {
+                    buf[j] = buf[j - 1];
+                    j -= 1;
+                }
+                buf[j] = x;
+            }
+        }
+    }
+    for (d, &v) in data.iter_mut().zip(buf.iter()) {
+        *d = v.wrapping_add(mn) as i64;
+    }
+}
+
+#[inline(always)]
+fn min_max(data: &[i64]) -> (i64, i64) {
+    let mut mn0 = data[0];
+    let mut mx0 = mn0;
+    let mut mn1 = mn0;
+    let mut mx1 = mn0;
+    let mut it = data.chunks_exact(2);
+    for c in &mut it {
+        let a = c[0];
+        let b = c[1];
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+        if b < mn1 { mn1 = b; }
+        if b > mx1 { mx1 = b; }
+    }
+    for &a in it.remainder() {
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+    }
+    (mn0.min(mn1), mx0.max(mx1))
 }
