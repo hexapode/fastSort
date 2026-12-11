@@ -4,6 +4,8 @@
 
 #[inline(never)]
 pub fn sort_float_10g_1g(data: &mut [f64], scratch: &mut [u8]) {
+    let cap = scratch.len().min(10485760);
+    let scratch = &mut scratch[..cap];
     if data.len() < 2 {
         return;
     }
@@ -14,7 +16,13 @@ pub fn sort_float_10g_1g(data: &mut [f64], scratch: &mut [u8]) {
         data.reverse();
         return;
     }
-    if data.len() >= 4096 && data.len() <= u32::MAX as usize && count_small_alphabet(data) {
+    if data.len() >= 4096 && data.len() <= u32::MAX as usize
+        && if scratch.len() >= 65536 * 12 {
+            count_scratch_alphabet(data, scratch)
+        } else {
+            count_small_alphabet(data)
+        }
+    {
         return;
     }
     let rough_tail = rough_tail(data);
@@ -74,7 +82,7 @@ fn encode(bits: u64) -> u64 {
     bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
 }
 
-#[inline(never)]
+#[inline(always)]
 fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
     // Overflow falls back to bounded-space heapsort for that bucket.
     let mut pending = [(0usize, 0usize, 0u64); 4096];
@@ -171,16 +179,16 @@ fn unsortable(key: u64) -> u64 {
 
 #[inline(always)]
 fn hash(key: u64) -> usize {
-    ((key ^ (key >> 32)).wrapping_mul(0x9e3779b97f4a7c15) >> 50) as usize
+    ((key ^ (key >> 32)).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize
 }
 
 #[inline(never)]
 fn count_small_alphabet(data: &mut [f64]) -> bool {
     // The caller bounds n by u32::MAX. Exceeding either dictionary capacity or
     // the probe limit aborts before any input is changed.
-    let mut keys = [0u64; 16384];
-    let mut counts = [0u32; 16384];
-    let mut ordered = [0u16; 12288];
+    let mut keys = [0u64; 8192];
+    let mut counts = [0u32; 8192];
+    let mut ordered = [0u64; 2048];
     let mut distinct = 0;
     for value in data.iter() {
         let key = sortable(value.to_bits());
@@ -188,17 +196,17 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
         let mut probes = 0;
         while counts[slot] != 0 && keys[slot] != key {
             probes += 1;
-            if probes > 256 {
+            if probes > 16 {
                 return false;
             }
-            slot = (slot + 1) & 16383;
+            slot = (slot + 1) & 8191;
         }
         if counts[slot] == 0 {
             if distinct == ordered.len() {
                 return false;
             }
             keys[slot] = key;
-            ordered[distinct] = slot as u16;
+            ordered[distinct] = key;
             distinct += 1;
         }
         counts[slot] += 1;
@@ -206,16 +214,18 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
     for i in 1..distinct {
         let key = ordered[i];
         let mut j = i;
-        while j > 0 && keys[key as usize] < keys[ordered[j - 1] as usize] {
+        while j > 0 && key < ordered[j - 1] {
             ordered[j] = ordered[j - 1];
             j -= 1;
         }
         ordered[j] = key;
     }
     let mut offset = 0;
-    for &slot in &ordered[..distinct] {
-        let slot = slot as usize;
-        let key = keys[slot];
+    for &key in &ordered[..distinct] {
+        let mut slot = hash(key);
+        while keys[slot] != key {
+            slot = (slot + 1) & 8191;
+        }
         let end = offset + counts[slot] as usize;
         data[offset..end].fill(f64::from_bits(unsortable(key)));
         offset = end;
@@ -662,4 +672,61 @@ fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
             *x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
         }
     }
+}
+
+// A large caller-owned dictionary covers sqrt(n) alphabets without increasing
+// stack use. Input is unchanged until the entire counting pass succeeds.
+#[inline(never)]
+fn count_scratch_alphabet(data: &mut [f64], scratch: &mut [u8]) -> bool {
+    let (keys, rest) = scratch.split_at_mut(65536 * 8);
+    let counts = &mut rest[..65536 * 4];
+    counts.fill(0);
+    let mut distinct = 0usize;
+    for value in data.iter() {
+        let key = encode(value.to_bits());
+        let mut slot = large_hash(key);
+        let mut probes = 0;
+        loop {
+            let count = u32::from_ne_bytes(counts[slot*4..slot*4+4].try_into().unwrap());
+            if count == 0 {
+                if distinct == 16384 { return false; }
+                distinct += 1;
+                keys[slot*8..slot*8+8].copy_from_slice(&key.to_ne_bytes());
+                counts[slot*4..slot*4+4].copy_from_slice(&1u32.to_ne_bytes());
+                break;
+            }
+            if read_key(keys, slot) == key {
+                counts[slot*4..slot*4+4].copy_from_slice(&(count+1).to_ne_bytes());
+                break;
+            }
+            probes += 1;
+            if probes > 32 { return false; }
+            slot = (slot+1) & 65535;
+        }
+    }
+    let mut used = 0;
+    for slot in 0..65536 {
+        if u32::from_ne_bytes(counts[slot*4..slot*4+4].try_into().unwrap()) != 0 {
+            data[used] = f64::from_bits(read_key(keys, slot));
+            used += 1;
+        }
+    }
+    heap_keys(&mut data[..used]);
+    // Expanding from the end cannot overwrite an unread distinct key: each
+    // remaining key contributes at least one element to the remaining output.
+    let mut end = data.len();
+    for i in (0..used).rev() {
+        let key = data[i].to_bits();
+        let mut slot = large_hash(key);
+        while read_key(keys, slot) != key { slot = (slot+1) & 65535; }
+        let count = u32::from_ne_bytes(counts[slot*4..slot*4+4].try_into().unwrap()) as usize;
+        let start = end-count;
+        data[start..end].fill(f64::from_bits(unsortable(key)));
+        end = start;
+    }
+    true
+}
+#[inline(always)]
+fn large_hash(key: u64) -> usize {
+    ((key ^ (key >> 32)).wrapping_mul(0x9e3779b97f4a7c15) >> 48) as usize
 }
