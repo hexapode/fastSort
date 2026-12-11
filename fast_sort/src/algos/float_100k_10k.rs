@@ -104,10 +104,8 @@ fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
             small_sort(data);
             continue;
         }
-        if data.len() >= 128 && data.len() <= scratch.len() / 8
-            && data.len() <= u32::MAX as usize
-        {
-            buffered_radix(data, scratch, different);
+        if data.len() >= 128 && data.len() <= 1280 {
+            buffered_radix_stack(data, different);
             continue;
         }
         let bits = (usize::BITS - data.len().leading_zeros())
@@ -675,6 +673,54 @@ fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
     if in_scratch {
         for (x, bytes) in data.iter_mut().zip(scratch.chunks_exact(8)) {
             *x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
+        }
+    }
+}
+
+#[inline(never)]
+fn buffered_radix_stack(data: &mut [f64], different: u64) {
+    let n = data.len();
+    let mut counts = [[0u16; 256]; 8];
+    for &x in data.iter() {
+        let key = x.to_bits();
+        for pass in 0..8 {
+            counts[pass][((key >> (pass * 8)) & 255) as usize] += 1;
+        }
+    }
+    let mut buf = [0u64; 1280];
+    let mut in_buf = false;
+    for pass in 0..8 {
+        let shift = pass * 8;
+        if (different >> shift) & 255 == 0 {
+            continue;
+        }
+        let mut sum = 0u16;
+        for count in &mut counts[pass] {
+            let old = *count;
+            *count = sum;
+            sum += old;
+        }
+        if !in_buf {
+            for &x in data.iter() {
+                let key = x.to_bits();
+                let bucket = ((key >> shift) & 255) as usize;
+                let dst = counts[pass][bucket] as usize;
+                counts[pass][bucket] += 1;
+                buf[dst] = key;
+            }
+        } else {
+            for &key in &buf[..n] {
+                let bucket = ((key >> shift) & 255) as usize;
+                let dst = counts[pass][bucket] as usize;
+                counts[pass][bucket] += 1;
+                data[dst] = f64::from_bits(key);
+            }
+        }
+        in_buf = !in_buf;
+    }
+    if in_buf {
+        for (x, &key) in data.iter_mut().zip(&buf[..n]) {
+            *x = f64::from_bits(key);
         }
     }
 }
