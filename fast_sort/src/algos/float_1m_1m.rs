@@ -1,3 +1,5 @@
+//! When scratch holds n keys: 32768-bucket linear-interpolation scatter into scratch with a
+//! skew gate (sum of squared bucket sizes), decode, run-skipping key insertion pass.
 //! In-place MSD radix sort over reversible IEEE-754 total-order keys.
 //! Bounded counting/insertion probes, run merging through caller scratch,
 //! and allocation-free radix partitioning with bounded task storage.
@@ -7,14 +9,17 @@ pub fn sort_float_1m_1m(data: &mut [f64], scratch: &mut [u8]) {
     if data.len() < 2 {
         return;
     }
-    if data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt()) {
-        return;
-    }
-    if data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_lt()) {
-        data.reverse();
+    if ordered_check(data) {
         return;
     }
     if data.len() >= 4096 && data.len() <= u32::MAX as usize && count_small_alphabet(data) {
+        return;
+    }
+    if data.len() > 32
+        && data.len() <= u32::MAX as usize
+        && scratch.len() / 8 >= data.len()
+        && bucket_sort(data, scratch)
+    {
         return;
     }
     let rough_tail = rough_tail(data);
@@ -27,9 +32,6 @@ pub fn sort_float_1m_1m(data: &mut [f64], scratch: &mut [u8]) {
             .windows(2)
             .all(|p| !p[0].total_cmp(&p[1]).is_gt());
     if !rough_tail && !descending_tail && prefix_sorted && partial_insertion(data, data.len() / 2) {
-        return;
-    }
-    if data.len() >= 4096 && sampled_ascending(data) && place_interpolated(data) {
         return;
     }
     let mut different = 0u64;
@@ -670,58 +672,111 @@ fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
 }
 
 #[inline(always)]
-fn sampled_ascending(data: &[f64]) -> bool {
-    let last = data.len() - 1;
-    let mut prev = data[0];
-    let mut ascending = 0;
-    for j in 1..64 {
-        let v = data[j * last / 63];
-        ascending += (prev < v) as usize;
-        prev = v;
-    }
-    ascending >= 44
+fn fkey(bits: u64) -> i64 {
+    let s = bits as i64;
+    s ^ (((s >> 63) as u64) >> 1) as i64
 }
 
-#[inline(never)]
-fn place_interpolated(data: &mut [f64]) -> bool {
-    let n = data.len();
-    let mut min = data[0];
-    let mut max = data[0];
-    for &x in data.iter() {
-        if x.is_nan() {
+#[inline(always)]
+fn ordered_check(data: &mut [f64]) -> bool {
+    let mut prev = fkey(data[0].to_bits());
+    let mut asc = true;
+    for x in data[1..].iter() {
+        let k = fkey(x.to_bits());
+        if k < prev {
+            asc = false;
+            break;
+        }
+        prev = k;
+    }
+    if asc {
+        return true;
+    }
+    let mut prev = fkey(data[0].to_bits());
+    for x in data[1..].iter() {
+        let k = fkey(x.to_bits());
+        if k > prev {
             return false;
         }
-        min = if x < min { x } else { min };
-        max = if x > max { x } else { max };
+        prev = k;
     }
-    if !(max > min) || !min.is_finite() || !max.is_finite() {
+    data.reverse();
+    true
+}
+
+/// Linear-interpolation bucket scatter of total-order keys into caller scratch, decode
+/// back, then a run-skipping key insertion pass (correct for any input: buckets only
+/// need to be roughly monotone).
+#[inline(never)]
+fn bucket_sort(data: &mut [f64], sb: &mut [u8]) -> bool {
+    const B: usize = 32768;
+    let n = data.len();
+    let sb = &mut sb[..n * 8];
+    let mut mn0 = data[0];
+    let mut mx0 = mn0;
+    let mut mn1 = mn0;
+    let mut mx1 = mn0;
+    let mut it = data.chunks_exact(2);
+    for c in &mut it {
+        let a = c[0];
+        let b = c[1];
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+        if b < mn1 { mn1 = b; }
+        if b > mx1 { mx1 = b; }
+    }
+    for &a in it.remainder() {
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+    }
+    let mn = if mn1 < mn0 { mn1 } else { mn0 };
+    let mx = if mx1 > mx0 { mx1 } else { mx0 };
+    let mut scale = (B - 1) as f64 / (mx - mn);
+    if !(scale < 1e300) {
+        scale = 0.0;
+    }
+    let off = 4503599627370496.0 - mn * scale;
+    let z = data[0].to_bits() as u32;
+    let mut counts = [z; B];
+    for &x in data.iter() {
+        let k = (x * scale + off).to_bits() as usize & (B - 1);
+        counts[k] = counts[k].wrapping_add(1);
+    }
+    let mut sum = 0u32;
+    let mut sq = 0u64;
+    for c in counts.iter_mut() {
+        let cnt = c.wrapping_sub(z);
+        *c = sum;
+        sum = sum.wrapping_add(cnt);
+        sq += cnt as u64 * cnt as u64;
+    }
+    // Skewed keys (clustered buckets) would make the insertion pass quadratic-ish.
+    if sq > 8 * n as u64 {
         return false;
     }
-    let top = (n - 1) as f64;
-    let scale = top / (max - min);
-    if !scale.is_finite() {
-        return false;
+    for &x in data.iter() {
+        let k = (x * scale + off).to_bits() as usize & (B - 1);
+        let d = counts[k] as usize * 8;
+        counts[k] = counts[k].wrapping_add(1);
+        sb[d..d + 8].copy_from_slice(&x.to_bits().to_le_bytes());
     }
-    let rank = |v: f64| -> usize {
-        let t = (v - min) * scale;
-        let r = (t + 0.5) as usize;
-        if t >= -0.25 && t < top + 0.25 && (t - r as f64).abs() < 0.001 {
-            r
-        } else {
-            usize::MAX
-        }
-    };
+    for (d, c) in data.iter_mut().zip(sb.chunks_exact(8)) {
+        *d = f64::from_bits(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+    }
+    let mut lastk = i64::MIN;
     for i in 0..n {
-        loop {
-            let at = rank(data[i]);
-            if at == i {
-                break;
+        let x = data[i];
+        let xk = fkey(x.to_bits());
+        if xk >= lastk {
+            lastk = xk;
+        } else {
+            let mut j = i;
+            while j > 0 && xk < fkey(data[j - 1].to_bits()) {
+                data[j] = data[j - 1];
+                j -= 1;
             }
-            if at >= n || rank(data[at]) == at {
-                return false;
-            }
-            data.swap(i, at);
+            data[j] = x;
         }
     }
-    data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt())
+    true
 }
