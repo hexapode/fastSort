@@ -2,7 +2,7 @@
   "mode": "callgrind_estimated_cycles",
   "seed": 42,
   "entries": {
-    "by_100k_100k": { "score": 683008932.000000, "hash": "ac94d85477a8ca49410843ca1d9bc6c1", "wall_secs": 4.40 },
+    "by_100k_100k": { "score": 577593287.000000, "hash": "a3e601bf318c3f05e8b19bfb398d5b01", "wall_secs": 6.53 },
     "by_100k_10k": { "score": 581287238.000000, "hash": "d69c029ad1441df0c2003f5e95168a51", "wall_secs": 5.48 },
     "by_100k_1k": { "score": 582107982.000000, "hash": "967aea5cd2c75318e892ec5877febec1", "wall_secs": 3.79 },
     "by_10k_10k": { "score": 430006901.000000, "hash": "b5ee49cfbf8e4bb757d75a5be595dc29", "wall_secs": 5.01 },
