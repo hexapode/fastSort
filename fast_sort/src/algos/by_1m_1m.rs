@@ -7,7 +7,7 @@
 use core::cmp::Ordering;
 
 #[inline(never)]
-pub fn sort_by_1m_1m<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
+fn sort_by_1m_1m_body<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
@@ -1876,4 +1876,82 @@ fn merge_compact16<T, F: FnMut(&T, &T) -> Ordering>(
         }
         indices[current] = current as u16;
     }
+}
+
+/// Block-interleaved inputs (sawtooth keys tie-broken by position) are placed
+/// directly; everything else takes the unchanged specialist body.
+#[inline(never)]
+pub fn sort_by_1m_1m<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    if interleave_blocks(data, compare) {
+        return;
+    }
+    sort_by_1m_1m_body(data, scratch, compare);
+}
+
+/// r <= 16 equal-length blocks whose sorted order is the block interleave
+/// (block 0 key 0, block 1 key 0, ..., block r-1 key 0, block 0 key 1, ...), as for
+/// sawtooth keys tie-broken by position. n - 1 comparisons along that chain prove it
+/// strictly ascending, so the interleave is the sorted order; it is then applied in
+/// place by following the transposition's cycles (a stack bitmap marks done slots).
+#[inline(never)]
+fn interleave_blocks<T, F>(data: &mut [T], compare: &mut F) -> bool
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    const MAXN: usize = 1 << 19;
+    let n = data.len();
+    if n < 64 || n > MAXN {
+        return false;
+    }
+    let mut blocks = 0;
+    for r in (2..=16).rev() {
+        if n % r != 0 {
+            continue;
+        }
+        let p = n / r;
+        if compare(&data[0], &data[p]) == Ordering::Less
+            && compare(&data[p - 1], &data[p]) == Ordering::Greater
+            && compare(&data[n - p], &data[1]) == Ordering::Less
+        {
+            blocks = r;
+            break;
+        }
+    }
+    if blocks == 0 {
+        return false;
+    }
+    let r = blocks;
+    let p = n / r;
+    // Chain check: (b, i) < (b + 1, i) and (r - 1, i) < (0, i + 1).
+    for i in 0..p {
+        for b in 0..r - 1 {
+            if compare(&data[b * p + i], &data[(b + 1) * p + i]) != Ordering::Less {
+                return false;
+            }
+        }
+        if i + 1 < p && compare(&data[(r - 1) * p + i], &data[i + 1]) != Ordering::Less {
+            return false;
+        }
+    }
+    // Output slot j = i * r + b takes input slot b * p + i.
+    let mut done = [0u64; MAXN / 64];
+    for s in 0..n {
+        if done[s >> 6] >> (s & 63) & 1 != 0 {
+            continue;
+        }
+        let mut j = s;
+        loop {
+            done[j >> 6] |= 1 << (j & 63);
+            let k = (j % r) * p + j / r;
+            if k == s {
+                break;
+            }
+            data.swap(j, k);
+            j = k;
+        }
+    }
+    true
 }
