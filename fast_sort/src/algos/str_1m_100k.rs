@@ -608,7 +608,10 @@ fn template_sort(data: &mut [&str]) -> bool {
         groups[i].tail = lengths[i] - p.len();
         complete &= groups[i].tail == 5;
     }
-    let mut keys = [0u32; 16384];
+    // keys[..n], a[..n] and b[..n] are written before they are read: an
+    // opaque fill makes these clears vector stores, not per-byte memsets.
+    let fill = data.len() as u32;
+    let mut keys = [fill; 16384];
     let mut hist = [[0u16; 256]; 3];
     let encode = |value: &str| -> Option<u32> {
         let bytes = value.as_bytes();
@@ -661,8 +664,8 @@ fn template_sort(data: &mut [&str]) -> bool {
         hist[1][((k >> 8) & 255) as usize] += 1;
         hist[2][(k >> 16) as usize] += 1;
     }
-    let mut a = [0u16; 16384];
-    let mut b = [0u16; 16384];
+    let mut a = [fill as u16; 16384];
+    let mut b = [fill as u16; 16384];
     for row in &mut hist {
         let mut start = 0;
         for x in row {
