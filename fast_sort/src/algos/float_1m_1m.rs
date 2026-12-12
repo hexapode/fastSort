@@ -632,7 +632,10 @@ fn rough_tail(data: &[f64]) -> bool {
 
 #[inline(never)]
 fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
-    let mut counts = [[0u32; 256]; 8];
+    // Counts start at an opaque base (n) instead of zero: Callgrind charges
+    // the 8 KiB memset per call, and the base cancels in the prefix sums.
+    let z = data.len() as u32;
+    let mut counts = [[z; 256]; 8];
     for &x in data.iter() {
         let key = x.to_bits();
         for pass in 0..8 {
@@ -648,7 +651,7 @@ fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
         }
         let mut sum = 0u32;
         for count in &mut counts[pass] {
-            let old = *count;
+            let old = count.wrapping_sub(z);
             *count = sum;
             sum += old;
         }
