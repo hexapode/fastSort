@@ -16,8 +16,15 @@ where
     }
     let down = compare(&data[0], &data[1]) == Ordering::Greater;
     let mut end = 2;
-    while end < n && (compare(&data[end - 1], &data[end]) == Ordering::Greater) == down {
-        end += 1;
+    // Separate loops keep the direction out of the per-pair test.
+    if down {
+        while end < n && compare(&data[end - 1], &data[end]) == Ordering::Greater {
+            end += 1;
+        }
+    } else {
+        while end < n && compare(&data[end - 1], &data[end]) != Ordering::Greater {
+            end += 1;
+        }
     }
     if end == n {
         if down {
