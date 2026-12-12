@@ -15,13 +15,6 @@ pub fn sort_float_1m_1m(data: &mut [f64], scratch: &mut [u8]) {
     if data.len() >= 4096 && data.len() <= u32::MAX as usize && count_small_alphabet(data) {
         return;
     }
-    if data.len() > 32
-        && data.len() <= u32::MAX as usize
-        && scratch.len() / 8 >= data.len()
-        && bucket_sort(data, scratch)
-    {
-        return;
-    }
     let rough_tail = rough_tail(data);
     let descending_tail = data.len() >= 32
         && data[data.len() - 32..]
@@ -31,7 +24,14 @@ pub fn sort_float_1m_1m(data: &mut [f64], scratch: &mut [u8]) {
         && data[..32]
             .windows(2)
             .all(|p| !p[0].total_cmp(&p[1]).is_gt());
-    if !rough_tail && !descending_tail && prefix_sorted && partial_insertion(data, data.len() / 2) {
+    if !rough_tail && !descending_tail && prefix_sorted && far_ordered(data) && partial_insertion(data, data.len() / 4) {
+        return;
+    }
+    if data.len() > 32
+        && data.len() <= u32::MAX as usize
+        && scratch.len() / 8 >= data.len()
+        && bucket_sort(data, scratch)
+    {
         return;
     }
     let mut different = 0u64;
@@ -802,4 +802,22 @@ fn fo_ordered(data: &mut [f64]) -> bool {
         return true;
     }
     false
+}
+
+/// Nearly sorted inputs keep far-apart samples ordered; concatenated runs
+/// (sawtooth, sorted runs) show descents across their boundaries.
+#[inline(never)]
+fn far_ordered(data: &[f64]) -> bool {
+    let n = data.len();
+    let gap = n / 64;
+    if gap == 0 {
+        return true;
+    }
+    let step = (n - gap) / 32;
+    let mut ok = true;
+    for q in 0..32 {
+        let p = q * step;
+        ok &= !data[p].total_cmp(&data[p + gap]).is_gt();
+    }
+    ok
 }
