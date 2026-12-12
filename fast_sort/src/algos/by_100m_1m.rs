@@ -16,13 +16,26 @@ where
     }
     let down = compare(&data[0], &data[1]) == Ordering::Greater;
     let mut end = 2;
-    // Separate loops keep the direction out of the per-pair test.
-    if down {
-        while end < n && compare(&data[end - 1], &data[end]) == Ordering::Greater {
+    if !down {
+        while end + 4 <= n {
+            if compare(&data[end - 1], &data[end]) == Ordering::Greater { break; }
+            if compare(&data[end], &data[end + 1]) == Ordering::Greater { end += 1; break; }
+            if compare(&data[end + 1], &data[end + 2]) == Ordering::Greater { end += 2; break; }
+            if compare(&data[end + 2], &data[end + 3]) == Ordering::Greater { end += 3; break; }
+            end += 4;
+        }
+        while end < n && compare(&data[end - 1], &data[end]) != Ordering::Greater {
             end += 1;
         }
     } else {
-        while end < n && compare(&data[end - 1], &data[end]) != Ordering::Greater {
+        while end + 4 <= n {
+            if compare(&data[end - 1], &data[end]) != Ordering::Greater { break; }
+            if compare(&data[end], &data[end + 1]) != Ordering::Greater { end += 1; break; }
+            if compare(&data[end + 1], &data[end + 2]) != Ordering::Greater { end += 2; break; }
+            if compare(&data[end + 2], &data[end + 3]) != Ordering::Greater { end += 3; break; }
+            end += 4;
+        }
+        while end < n && compare(&data[end - 1], &data[end]) == Ordering::Greater {
             end += 1;
         }
     }
@@ -32,7 +45,7 @@ where
         }
         return;
     }
-    if !down && n >= 4096 && n <= 134217728 && n % end == 0
+    if !down && n >= 4096 && n <= u32::MAX as usize && n % end == 0
         && (2..=16).contains(&(n / end)) && end % 256 == 0
         && interleave_blocked(data, end, n / end, compare)
     {
@@ -58,7 +71,7 @@ where
                 pdqsort_by(tail, compare);
             }
         }
-        let buffer_len = 32768.min(end / 2);
+        let buffer_len = (n / 64).clamp(4096, 32768).min(end / 2);
         let (buffer, rest) = data.split_at_mut(buffer_len);
         merge_buffered(rest, end - buffer_len, buffer, compare);
         pdqsort_by(buffer, compare);
@@ -69,7 +82,7 @@ where
     // A buffered merge permutes those placeholders but restores their multiset
     // to the prefix. Sort and merge that prefix only after the remaining runs.
     if n > 1024 {
-        let buffer_len = 32768.min(n / 2);
+        let buffer_len = (n / 64).clamp(4096, 32768).min(n / 2);
         let mut ends = [buffer_len; 17];
         let mut descending = 0u16;
         let mut runs = 0;
@@ -138,7 +151,7 @@ where
             }
         }
         partly_ordered = inversions <= 64;
-        if inversions <= 8 {
+        if inversions <= 16 {
             let mut remaining = n / 2;
             let mut repaired = true;
             'repair: for i in 1..n {
@@ -847,8 +860,23 @@ where
     let start = l;
     let len = r - l;
     let mut mask = 0u64;
-    for i in 0..len {
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let c: &[T; 8] = (&tail[start + i..start + i + 8]).try_into().unwrap();
+        let bits = (((compare(&c[0], pivot) == Ordering::Less) as u64) << 0)
+            | (((compare(&c[1], pivot) == Ordering::Less) as u64) << 1)
+            | (((compare(&c[2], pivot) == Ordering::Less) as u64) << 2)
+            | (((compare(&c[3], pivot) == Ordering::Less) as u64) << 3)
+            | (((compare(&c[4], pivot) == Ordering::Less) as u64) << 4)
+            | (((compare(&c[5], pivot) == Ordering::Less) as u64) << 5)
+            | (((compare(&c[6], pivot) == Ordering::Less) as u64) << 6)
+            | (((compare(&c[7], pivot) == Ordering::Less) as u64) << 7);
+        mask |= bits << i;
+        i += 8;
+    }
+    while i < len {
         mask |= ((compare(&tail[start + i], pivot) == Ordering::Less) as u64) << i;
+        i += 1;
     }
     let count = mask.count_ones() as usize;
     let low = (1u64 << count) - 1;
