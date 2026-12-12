@@ -1,17 +1,38 @@
 //! In-place MSD radix sort over reversible IEEE-754 total-order keys.
-//! Bounded counting/insertion probes, run merging through caller scratch,
+//! Bounded counting/insertion probes, run merging through 1 KiB caller scratch,
 //! and allocation-free radix partitioning with bounded task storage.
 
 #[inline(never)]
 pub fn sort_float_1m_100k(data: &mut [f64], scratch: &mut [u8]) {
+    if data.len() < 2 || fo_ordered(data) {
+        return;
+    }
+    // Runs first, in a small frame: the general path's frame is large.
+    if seq_runs_f::<16384>(data) {
+        return;
+    }
+    if arith_place_big(data) {
+        return;
+    }
+    // Scattered displaced values (nearly sorted with far swaps): keep an
+    // ordered subsequence in place, sort the extracted rest as a tail.
+    let k = extract_ordered_f::<16384>(data);
+    if k != 0 {
+        for x in data[..k].iter_mut() {
+            *x = f64::from_bits(sq_key(*x));
+        }
+        seq_tail_f::<16384>(data, k);
+        for x in data.iter_mut() {
+            *x = sq_dec(x.to_bits());
+        }
+        return;
+    }
+    sort_body(data, scratch);
+}
+
+#[inline(never)]
+fn sort_body(data: &mut [f64], scratch: &mut [u8]) {
     if data.len() < 2 {
-        return;
-    }
-    if data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt()) {
-        return;
-    }
-    if data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_lt()) {
-        data.reverse();
         return;
     }
     if data.len() >= 4096 && data.len() <= u32::MAX as usize && count_small_alphabet(data) {
@@ -47,8 +68,10 @@ pub fn sort_float_1m_100k(data: &mut [f64], scratch: &mut [u8]) {
             split = end;
         }
     }
-    let merged =
-        split == 0 && !rough_tail && scratch.len() >= 1024 && natural_merge_keys(data, scratch);
+    let merged = split == 0
+        && !rough_tail
+        && scratch.len() >= 1024
+        && natural_merge_keys(data, &mut scratch[..1024]);
     if !merged {
         let diff = if split == 0 {
             different
@@ -58,9 +81,9 @@ pub fn sort_float_1m_100k(data: &mut [f64], scratch: &mut [u8]) {
                 .iter()
                 .fold(0, |diff, x| diff | (x.to_bits() ^ first))
         };
-        radix(&mut data[split..], diff, scratch);
+        radix(&mut data[split..], diff);
         if split != 0 {
-            merge_keys(data, split, scratch);
+            merge_keys(data, split, &mut scratch[..1024]);
         }
     }
     for value in data.iter_mut() {
@@ -74,14 +97,17 @@ fn encode(bits: u64) -> u64 {
     bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
 }
 
-#[inline(never)]
-fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
+#[inline(always)]
+fn radix(data: &mut [f64], different: u64) {
     // Overflow falls back to bounded-space heapsort for that bucket.
-    let mut pending = [(0usize, 0usize, 0u64); 4096];
+    // Entries are written before they are read: a runtime fill value turns
+    // these clears into vector stores instead of per-byte memsets.
+    let z = data.len();
+    let mut pending = [(z, z, different); 4096];
     pending[0] = (0, data.len(), different);
     let mut used = 1;
-    let mut counts = [0usize; 2048];
-    let mut next = [0usize; 2048];
+    let mut counts = [z; 2048];
+    let mut next = [z; 2048];
     while used > 0 {
         used -= 1;
         let (base, limit, different) = pending[used];
@@ -91,10 +117,6 @@ fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
         }
         if data.len() <= 32 {
             small_sort(data);
-            continue;
-        }
-        if data.len() <= scratch.len() / 8 && data.len() <= u32::MAX as usize {
-            buffered_radix(data, scratch, different);
             continue;
         }
         let bits = (usize::BITS - data.len().leading_zeros())
@@ -171,16 +193,19 @@ fn unsortable(key: u64) -> u64 {
 
 #[inline(always)]
 fn hash(key: u64) -> usize {
-    ((key ^ (key >> 32)).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize
+    ((key ^ (key >> 32)).wrapping_mul(0x9e3779b97f4a7c15) >> 53) as usize
 }
 
-#[inline(never)]
+#[inline(always)]
 fn count_small_alphabet(data: &mut [f64]) -> bool {
     // The caller bounds n by u32::MAX. Exceeding either dictionary capacity or
     // the probe limit aborts before any input is changed.
-    let mut keys = [0u64; 8192];
-    let mut counts = [0u32; 8192];
-    let mut ordered = [0u64; 2048];
+    // Slots are read only once counted and `ordered` only once written: an
+    // opaque fill makes these clears vector stores, not per-byte memsets.
+    let z = data.len() as u64;
+    let mut keys = [z; 2048];
+    let mut counts = [0u32; 2048];
+    let mut ordered = [z; 512];
     let mut distinct = 0;
     for value in data.iter() {
         let key = sortable(value.to_bits());
@@ -191,7 +216,7 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
             if probes > 16 {
                 return false;
             }
-            slot = (slot + 1) & 8191;
+            slot = (slot + 1) & 2047;
         }
         if counts[slot] == 0 {
             if distinct == ordered.len() {
@@ -216,7 +241,7 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
     for &key in &ordered[..distinct] {
         let mut slot = hash(key);
         while keys[slot] != key {
-            slot = (slot + 1) & 8191;
+            slot = (slot + 1) & 2047;
         }
         let end = offset + counts[slot] as usize;
         data[offset..end].fill(f64::from_bits(unsortable(key)));
@@ -492,7 +517,7 @@ fn read_key(scratch: &[u8], index: usize) -> u64 {
     u64::from_ne_bytes(scratch[index * 8..index * 8 + 8].try_into().unwrap())
 }
 #[inline(always)]
-// Callers supply at least 1024 bytes; positive capacity terminates tiny merges.
+// Both callers supply exactly 1024 bytes; positive capacity terminates tiny merges.
 fn merge_keys(data: &mut [f64], mid: usize, scratch: &mut [u8]) {
     let capacity = scratch.len() / 8;
     // Process the smaller child first: each outstanding sibling costs one
@@ -619,49 +644,429 @@ fn rough_tail(data: &[f64]) -> bool {
     turns > 32
 }
 
-#[inline(never)]
-fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
-    let mut counts = [[0u32; 256]; 8];
-    for &x in data.iter() {
-        let key = x.to_bits();
-        for pass in 0..8 {
-            counts[pass][((key >> (pass * 8)) & 255) as usize] += 1;
+// Blocked plain-f64 comparisons vectorize; the sign-bit OR rejects the one
+// pair plain comparison accepts but total order does not (+0.0 then -0.0
+// ascending, or -0.0 then +0.0 descending). NaNs fail and take the slow path.
+#[inline(always)]
+fn fo_pair<const DESC: bool>(x: f64, y: f64) -> (bool, u64) {
+    if DESC {
+        (x >= y, x.to_bits() & !y.to_bits())
+    } else {
+        (x <= y, y.to_bits() & !x.to_bits())
+    }
+}
+
+fn fo_run<const DESC: bool>(data: &[f64]) -> bool {
+    let mut start = 0;
+    while start + 32 < data.len() {
+        let block = &data[start..start + 33];
+        let mut ok = true;
+        let mut sign = 0u64;
+        for i in 0..32 {
+            let (o, s) = fo_pair::<DESC>(block[i], block[i + 1]);
+            ok &= o;
+            sign |= s;
+        }
+        if !ok || sign >> 63 != 0 {
+            return false;
+        }
+        start += 32;
+    }
+    data[start..].windows(2).all(|w| {
+        let (o, s) = fo_pair::<DESC>(w[0], w[1]);
+        o && s >> 63 == 0
+    })
+}
+
+fn fo_ordered(data: &mut [f64]) -> bool {
+    if fo_run::<false>(data) {
+        return true;
+    }
+    if fo_run::<true>(data) {
+        data.reverse();
+        return true;
+    }
+    false
+}
+
+#[inline(always)]
+fn sq_key(x: f64) -> u64 {
+    let bits = x.to_bits();
+    bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn sq_dec(k: u64) -> f64 {
+    f64::from_bits(k ^ ((((k as i64) >> 63) as u64 ^ u64::MAX) | (1u64 << 63)))
+}
+
+/// Backward merge of encoded data[..i0] with buf[..t] into data[..i0 + t].
+#[inline(always)]
+fn sq_merge_back(data: &mut [f64], buf: &[f64], i0: usize, t: usize) {
+    let mut i = i0;
+    let mut j = t;
+    loop {
+        // Each step consumes one key, so this many steps exhaust neither side.
+        let steps = i.min(j);
+        if steps == 0 {
+            break;
+        }
+        // Reads stay below i and the next `steps` writes land in
+        // [i + j - steps, i + j), at or above i: split there so the writes
+        // go through an iterator instead of a checked index.
+        let (left, right) = data.split_at_mut(i);
+        for out in right[j - steps..j].iter_mut().rev() {
+            let a = left[i - 1].to_bits();
+            let b = buf[j - 1].to_bits();
+            let ta = a > b;
+            let v = if ta { a } else { b };
+            *out = f64::from_bits(v);
+            i -= ta as usize;
+            j -= 1 - ta as usize;
         }
     }
-    let scratch = &mut scratch[..data.len() * 8];
-    let mut in_scratch = false;
-    for pass in 0..8 {
-        let shift = pass * 8;
-        if (different >> shift) & 255 == 0 {
-            continue;
+    for q in 0..j {
+        data[q] = buf[q];
+    }
+}
+
+/// A few ascending runs whose later runs fit a stack buffer (sawtooth,
+/// sorted runs), or a long sorted prefix with a short tail (append): merge
+/// each later run into the growing prefix from the back.
+#[inline(never)]
+fn seq_runs_f<const CAP: usize>(data: &mut [f64]) -> bool {
+    let n = data.len();
+    if n < 4096 {
+        return false;
+    }
+    // Sampled adjacent pairs: random-like inputs show many descents.
+    let step = (n - 1) / 64;
+    let mut desc = 0;
+    for q in 0..64 {
+        let p = q * step;
+        desc += (sq_key(data[p + 1]) < sq_key(data[p])) as usize;
+    }
+    if desc > 8 {
+        return false;
+    }
+    const MAXR: usize = 16;
+    let mut bounds = [0usize; MAXR + 1];
+    let mut runs = 0;
+    let mut s = 0;
+    let mut tail = false;
+    while s < n {
+        if runs == MAXR {
+            if n - bounds[1] <= CAP && bounds[1] * 4 >= n * 3 {
+                tail = true;
+                break;
+            }
+            return false;
+        }
+        let mut e = s + 1;
+        let mut prev = sq_key(data[s]);
+        while e < n {
+            let k = sq_key(data[e]);
+            if k < prev {
+                break;
+            }
+            prev = k;
+            e += 1;
+        }
+        if runs > 0 && e - s > CAP {
+            return false;
+        }
+        bounds[runs] = s;
+        runs += 1;
+        s = e;
+    }
+    if tail {
+        let i0 = bounds[1];
+        for x in data[..i0].iter_mut() {
+            *x = f64::from_bits(sq_key(*x));
+        }
+        seq_tail_f::<CAP>(data, i0);
+    } else {
+        bounds[runs] = n;
+        if runs == 1 {
+            return true;
+        }
+        if repeated_runs_f(data, &bounds[..runs + 1]) {
+            return true;
+        }
+        for x in data[..bounds[1]].iter_mut() {
+            *x = f64::from_bits(sq_key(*x));
+        }
+        seq_merge_f::<CAP>(data, &bounds[..runs + 1]);
+    }
+    for x in data.iter_mut() {
+        *x = sq_dec(x.to_bits());
+    }
+    true
+}
+
+#[inline(never)]
+fn seq_merge_f<const CAP: usize>(data: &mut [f64], bounds: &[usize]) {
+    let z = data[0];
+    let mut buf = [z; CAP];
+    for r in 1..bounds.len() - 1 {
+        let (lo, hi) = (bounds[r], bounds[r + 1]);
+        let t = hi - lo;
+        // Encoding on the copy keeps it a transform, not a byte memcpy.
+        for (d, &x) in buf[..t].iter_mut().zip(data[lo..hi].iter()) {
+            *d = f64::from_bits(sq_key(x));
+        }
+        sq_merge_back(data, &buf, lo, t);
+    }
+}
+
+/// Raw (unencoded) tail data[i0..]: LSD-radix its keys into `buf` using the
+/// tail region as the other buffer, then merge it in from the back.
+#[inline(never)]
+fn seq_tail_f<const CAP: usize>(data: &mut [f64], i0: usize) {
+    let n = data.len();
+    let t = n - i0;
+    for x in data[i0..].iter_mut() {
+        *x = f64::from_bits(sq_key(*x));
+    }
+    let mut tmin = u64::MAX;
+    let mut tmax = 0u64;
+    for x in &data[i0..] {
+        let k = x.to_bits();
+        tmin = tmin.min(k);
+        tmax = tmax.max(k);
+    }
+    let span = tmax - tmin;
+    let bits = 64 - span.leading_zeros() as usize;
+    let mut passes = ((bits + 10) / 11).max(1);
+    if passes % 2 == 0 {
+        passes += 1;
+    }
+    let w = (bits + passes - 1) / passes;
+    let mask = (1u64 << w) - 1;
+    let z = data[0];
+    let mut buf = [z; CAP];
+    let mut in_buf = false;
+    for p in 0..passes {
+        let shift = p * w;
+        let mut cnt = [0u32; 2048];
+        let (_, tl) = data.split_at_mut(i0);
+        {
+            let src: &[f64] = if in_buf { &buf[..t] } else { tl };
+            for x in src {
+                cnt[((x.to_bits() - tmin) >> shift & mask) as usize] += 1;
+            }
         }
         let mut sum = 0u32;
-        for count in &mut counts[pass] {
-            let old = *count;
-            *count = sum;
-            sum += old;
+        for c in cnt[..(mask as usize + 1)].iter_mut() {
+            let v = *c;
+            *c = sum;
+            sum += v;
         }
-        if !in_scratch {
-            for &x in data.iter() {
-                let bucket = (((x.to_bits()) >> shift) & 255) as usize;
-                let dst = counts[pass][bucket] as usize * 8;
-                counts[pass][bucket] += 1;
-                scratch[dst..dst + 8].copy_from_slice(&x.to_bits().to_ne_bytes());
+        if in_buf {
+            for &x in &buf[..t] {
+                let d = ((x.to_bits() - tmin) >> shift & mask) as usize;
+                tl[cnt[d] as usize] = x;
+                cnt[d] += 1;
             }
         } else {
-            for bytes in scratch.chunks_exact(8) {
-                let x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
-                let bucket = (((x.to_bits()) >> shift) & 255) as usize;
-                let dst = counts[pass][bucket] as usize;
-                counts[pass][bucket] += 1;
-                data[dst] = x;
+            for &x in tl.iter() {
+                let d = ((x.to_bits() - tmin) >> shift & mask) as usize;
+                buf[cnt[d] as usize] = x;
+                cnt[d] += 1;
             }
         }
-        in_scratch = !in_scratch;
+        in_buf = !in_buf;
     }
-    if in_scratch {
-        for (x, bytes) in data.iter_mut().zip(scratch.chunks_exact(8)) {
-            *x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
+    sq_merge_back(data, &buf, i0, t);
+}
+
+/// Compacts a nondecreasing subsequence to the front and moves the values
+/// that break it (early-moved large ones or late-moved small ones) behind it.
+/// Returns the kept length, or 0 with the input order restored when more than
+/// CAP values would be extracted or the sampled descent rate looks random.
+#[inline(never)]
+fn extract_ordered_f<const CAP: usize>(data: &mut [f64]) -> usize {
+    let n = data.len();
+    if n < 4096 || n - CAP < n / 2 {
+        return 0;
+    }
+    let step = (n - 1) / 64;
+    let mut desc = 0;
+    for q in 0..64 {
+        let p = q * step;
+        desc += (sq_key(data[p + 1]) < sq_key(data[p])) as usize;
+    }
+    if !(4..=24).contains(&desc) {
+        return 0;
+    }
+    let z = data[0];
+    let mut ext = [z; CAP];
+    let mut e = 0;
+    let mut k = 1;
+    let mut last = sq_key(data[0]);
+    for i in 1..n {
+        let x = data[i];
+        let kx = sq_key(x);
+        if kx >= last {
+            data[k] = x;
+            k += 1;
+            last = kx;
+            continue;
+        }
+        // Up to 4 trailing kept values above x are early-moved outliers if
+        // dropping them lets x extend the subsequence; otherwise x itself
+        // moved late.
+        let mut j = 1;
+        while j <= 4 && j < k && kx < sq_key(data[k - 1 - j]) {
+            j += 1;
+        }
+        let drop = j <= 4;
+        let take = if drop { j } else { 1 };
+        if e + take > CAP {
+            // data[k..i] is the gap left by the e extracted values.
+            data[k..k + e].copy_from_slice(&ext[..e]);
+            return 0;
+        }
+        if drop {
+            ext[e..e + j].copy_from_slice(&data[k - j..k]);
+            k -= j;
+            data[k] = x;
+            k += 1;
+            last = kx;
+        } else {
+            ext[e] = x;
+        }
+        e += take;
+    }
+    data[k..].copy_from_slice(&ext[..e]);
+    k
+}
+
+/// Keys forming a permutation of evenly spaced values map to distinct integer slots.
+/// Gate: the smallest gap among the first 64 keys (all distinct) as the step, sampled
+/// keys at integer multiples of it spanning at least half the slots. Then one validating
+/// pass (offset range, collision bitmap, min/max offset) that moves nothing, and an
+/// in-place cycle placement. Monotone multiply-add + n distinct slots spanning exactly
+/// n values = sorted.
+#[inline(never)]
+fn arith_place_big(data: &mut [f64]) -> bool {
+    const M: f64 = 4503599627370496.0;
+    const M15: f64 = 6755399441055744.0;
+    let n = data.len();
+    if n < 4096 || n > 131072 {
+        return false;
+    }
+    let mut c = f64::INFINITY;
+    for w in data[..64].windows(2) {
+        let d = w[1] - w[0];
+        if !(d != 0.0) {
+            return false;
+        }
+        if d > 0.0 && d < c {
+            c = d;
         }
     }
+    if !(c < f64::INFINITY) {
+        return false;
+    }
+    let inv = 1.0 / c;
+    let b0 = data[0];
+    let step = n / 16;
+    let mut lo = 0.0f64;
+    let mut hi = 0.0f64;
+    let mut i = 1;
+    while i < 16 {
+        let t = (data[i * step] - b0) * inv;
+        let d = t - ((t + M) - M);
+        if !(d < 1e-3 && d > -1e-3) {
+            return false;
+        }
+        if t < lo { lo = t; }
+        if t > hi { hi = t; }
+        i += 1;
+    }
+    if !(hi - lo > (n - n / 4) as f64) {
+        return false;
+    }
+    let off = M15 + n as f64 - b0 * inv;
+    let base = M15.to_bits();
+    let lim = 2 * n as u64;
+    let mut bits = [0u64; 4096];
+    let mut kmin = u64::MAX;
+    let mut kmax = 0u64;
+    for &x in data.iter() {
+        let k = (x * inv + off).to_bits().wrapping_sub(base);
+        if k >= lim {
+            return false;
+        }
+        let m = 1u64 << (k & 63);
+        let w = &mut bits[(k >> 6) as usize];
+        if *w & m != 0 {
+            return false;
+        }
+        *w |= m;
+        if k < kmin { kmin = k; }
+        if k > kmax { kmax = k; }
+    }
+    if kmax - kmin != (n - 1) as u64 {
+        return false;
+    }
+    let base = base + kmin;
+    for i in 0..n {
+        loop {
+            let x = data[i];
+            let k = (x * inv + off).to_bits().wrapping_sub(base) as usize;
+            if k == i {
+                break;
+            }
+            data[i] = data[k];
+            data[k] = x;
+        }
+    }
+    true
+}
+
+/// Ascending runs that all repeat the first run (the last may be a prefix of it):
+/// the merge writes each first-run key once per run that contains it. Verified
+/// bitwise, then expanded in place from the back (output start of key p is at least
+/// p, so unread keys are never overwritten).
+#[inline(never)]
+fn repeated_runs_f(data: &mut [f64], bounds: &[usize]) -> bool {
+    let runs = bounds.len() - 1;
+    let n = data.len();
+    let len = bounds[1];
+    if runs < 2 || len == 0 {
+        return false;
+    }
+    for r in 1..runs {
+        if bounds[r] != r * len {
+            return false;
+        }
+    }
+    let last = n - bounds[runs - 1];
+    if last > len {
+        return false;
+    }
+    let (head, rest) = data.split_at(len);
+    for c in rest.chunks(len) {
+        if c.iter().zip(head.iter()).any(|(a, b)| a.to_bits() != b.to_bits()) {
+            return false;
+        }
+    }
+    // Keys p < last appear `runs` times, the rest `runs - 1` times.
+    let full = runs;
+    let mut p = len;
+    while p > 0 {
+        p -= 1;
+        let v = data[p];
+        let (start, cnt) = if p < last {
+            (p * full, full)
+        } else {
+            (last * full + (p - last) * (full - 1), full - 1)
+        };
+        for o in data[start..start + cnt].iter_mut() {
+            *o = v;
+        }
+    }
+    true
 }
