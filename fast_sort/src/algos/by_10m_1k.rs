@@ -151,7 +151,7 @@ where
             }
         }
         partly_ordered = inversions <= 64;
-        if inversions <= 8 {
+        if inversions <= 16 {
             let mut remaining = n / 2;
             let mut repaired = true;
             'repair: for i in 1..n {
