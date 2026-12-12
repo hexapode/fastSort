@@ -695,11 +695,11 @@ fn fo_pair<const DESC: bool>(x: f64, y: f64) -> (bool, u64) {
 
 fn fo_run<const DESC: bool>(data: &[f64]) -> bool {
     let mut start = 0;
-    while start + 32 < data.len() {
-        let block = &data[start..start + 33];
+    while start + 16 < data.len() {
+        let block = &data[start..start + 17];
         let mut ok = true;
         let mut sign = 0u64;
-        for i in 0..32 {
+        for i in 0..16 {
             let (o, s) = fo_pair::<DESC>(block[i], block[i + 1]);
             ok &= o;
             sign |= s;
@@ -707,7 +707,7 @@ fn fo_run<const DESC: bool>(data: &[f64]) -> bool {
         if !ok || sign >> 63 != 0 {
             return false;
         }
-        start += 32;
+        start += 16;
     }
     data[start..].windows(2).all(|w| {
         let (o, s) = fo_pair::<DESC>(w[0], w[1]);
