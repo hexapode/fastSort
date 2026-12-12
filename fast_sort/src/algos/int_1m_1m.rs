@@ -63,6 +63,17 @@ pub fn sort_int_1m_1m(data: &mut [i64], scratch: &mut [u8]) {
     if range == (n as u64 - 1) && n <= 131072 && dense_permutation(data, min) {
         return;
     }
+    // An OR-span of exactly n - 1 that is not a permutation (organ pipes over
+    // 0..=n/2) halves its counting table with the true range.
+    if range == (n as u64 - 1) && diff_hint == range && sampled_span(data) <= 65536 {
+        min = data[0];
+        let mut max = data[0];
+        for &x in data.iter() {
+            min = min.min(x);
+            max = max.max(x);
+        }
+        range = (max as u64).wrapping_sub(min as u64);
+    }
     if range < 1024 && n <= u32::MAX as usize {
         count_small_range(data, min, range as usize + 1);
         return;
@@ -564,4 +575,17 @@ fn append_tail<const CAP: usize>(data: &mut [i64]) -> bool {
     }
     data[..j].copy_from_slice(&buf[..j]);
     true
+}
+
+/// Span of 64 evenly spaced samples: a cheap lower bound on the key range.
+#[inline(never)]
+fn sampled_span(data: &[i64]) -> u64 {
+    let step = data.len() / 64;
+    let (mut lo, mut hi) = (data[0], data[0]);
+    for q in 1..64 {
+        let x = data[q * step];
+        lo = lo.min(x);
+        hi = hi.max(x);
+    }
+    (hi as u64).wrapping_sub(lo as u64)
 }
