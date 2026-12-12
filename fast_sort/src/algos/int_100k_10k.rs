@@ -492,7 +492,7 @@ fn radix_inplace(data: &mut [i64], different: u64, scratch: &mut [u8]) {
 /// a vectorizable add-back of min.
 #[inline(never)]
 fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
-    const BITS: u32 = 14;
+    const BITS: u32 = 13;
     const B: usize = 1 << BITS;
     const CAP: usize = 12800;
     let n = data.len();
