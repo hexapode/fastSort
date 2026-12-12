@@ -6,10 +6,10 @@
 #[inline(never)]
 pub fn sort_int_1k_1k(data: &mut [i64], scratch: &mut [u8]) {
     let n = data.len();
-    if n < 2 || data.windows(2).all(|p| p[0] <= p[1]) {
+    if n < 2 || ordered::<false>(data) {
         return;
     }
-    if data.windows(2).all(|p| p[0] >= p[1]) {
+    if ordered::<true>(data) {
         data.reverse();
         return;
     }
@@ -323,21 +323,41 @@ fn scatter_scratch(data: &mut [i64], min: i64, range: u64, sb: &mut [u8]) {
         let o = ((d & 127) as usize) * 8;
         sb[o..o + 8].copy_from_slice(&x.to_le_bytes());
     }
-    let n = data.len();
-    if shift == 0 {
-        for (x, c) in data.iter_mut().zip(sb.chunks_exact(8)) {
-            *x = i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
-        }
-    } else {
-        for i in 0..n {
-            let c = &sb[i * 8..i * 8 + 8];
-            let x = i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
-            let mut j = i;
-            while j > 0 && x < data[j - 1] {
-                data[j] = data[j - 1];
-                j -= 1;
+    for (x, c) in data.iter_mut().zip(sb.chunks_exact(8)) {
+        *x = i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+    }
+    if shift > 0 {
+        let mut last = i64::MIN;
+        for i in 0..data.len() {
+            let x = data[i];
+            if x >= last {
+                last = x;
+            } else {
+                let mut j = i;
+                while j > 0 && x < data[j - 1] {
+                    data[j] = data[j - 1];
+                    j -= 1;
+                }
+                data[j] = x;
             }
-            data[j] = x;
         }
     }
+}
+
+/// Blocked order check: one branch per 8 adjacent pairs.
+#[inline(always)]
+fn ordered<const DESC: bool>(data: &[i64]) -> bool {
+    let mut it = data.windows(9).step_by(8);
+    let mut last = 0;
+    for w in &mut it {
+        let mut bad = false;
+        for k in 0..8 {
+            bad |= if DESC { w[k] < w[k + 1] } else { w[k] > w[k + 1] };
+        }
+        if bad {
+            return false;
+        }
+        last += 8;
+    }
+    data[last..].windows(2).all(|p| if DESC { p[0] >= p[1] } else { p[0] <= p[1] })
 }
