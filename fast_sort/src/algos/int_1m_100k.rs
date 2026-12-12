@@ -78,6 +78,10 @@ pub fn sort_int_1m_100k(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
 
+    // Few strictly ascending runs over a moderate range: 4-bit stack counts.
+    if nibble_runs(data) {
+        return;
+    }
     // Natural runs (OrganPipe, Sawtooth, SortedRuns) when scratch is available.
     if scratch.len() >= 1024 && natural_merge(data, scratch) {
         return;
@@ -609,4 +613,79 @@ fn is_ordered_blk<const DESC: bool>(data: &[i64]) -> bool {
         start += 32;
     }
     data[start..].windows(2).all(|w| if DESC { w[0] >= w[1] } else { w[0] <= w[1] })
+}
+
+// A few strictly ascending runs (at most 15) mean each key occurs at most 15
+// times, so 4-bit counts over the key range fit in half a byte per key.
+// Counting then rebuilds the output in two linear passes. Anything else
+// (a repeated key inside a run, too many runs, too wide a range) returns
+// false before the slice is modified.
+#[inline(never)]
+fn nibble_runs(data: &mut [i64]) -> bool {
+    let n = data.len();
+    if n < 4096 {
+        return false;
+    }
+    // Run-structured inputs have almost no descents: one sampled descent
+    // rejects organ pipes, appended tails and random data without a scan.
+    let step = n / 129;
+    for s in 1..129 {
+        let i = s * step;
+        if data[i + 1] <= data[i] {
+            return false;
+        }
+    }
+    let mut descents = 0usize;
+    let mut min = data[0];
+    let mut max = data[0];
+    for i in 1..n {
+        let (a, b) = (data[i - 1], data[i]);
+        if b == a {
+            return false;
+        }
+        if b < a {
+            descents += 1;
+            if descents >= 15 {
+                return false;
+            }
+        }
+        min = min.min(b);
+        max = max.max(b);
+    }
+    let range = (max as u64).wrapping_sub(min as u64);
+    const NB: usize = 98304;
+    // Narrower ranges are cheaper for the 16-bit counting path.
+    if range < 65536 || range >= 2 * NB as u64 - 2 || range >= 4 * n as u64 {
+        return false;
+    }
+    let bytes = (range as usize) / 2 + 1;
+    // 96 KiB of stack nibbles: no caller scratch is needed for the counts.
+    let mut table = [0u8; NB];
+    let counts = &mut table[..bytes];
+    for &x in data.iter() {
+        let at = (x as u64).wrapping_sub(min as u64) as usize;
+        counts[at >> 1] += 1 << ((at & 1) * 4);
+    }
+    let mut out = 0usize;
+    for (i, &c) in counts.iter().enumerate() {
+        if c == 0 {
+            continue;
+        }
+        let v = (min as u64).wrapping_add(2 * i as u64) as i64;
+        let lo = (c & 15) as usize;
+        let hi = (c >> 4) as usize;
+        // Speculative fixed-width stores: later keys overwrite the excess.
+        if out + 16 <= n && lo <= 8 && hi <= 8 {
+            data[out..out + 8].fill(v);
+            out += lo;
+            data[out..out + 8].fill(v.wrapping_add(1));
+            out += hi;
+        } else {
+            data[out..out + lo].fill(v);
+            out += lo;
+            data[out..out + hi].fill(v.wrapping_add(1));
+            out += hi;
+        }
+    }
+    true
 }
