@@ -2,7 +2,7 @@
 //! Fixed control stacks and caller scratch keep heap allocation at zero.
 
 #[inline(never)]
-pub fn sort_str_10m_10m(data: &mut [&str], scratch: &mut [u8]) {
+fn sort_str_10m_10m_body(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() >= 4 * FEW_CAP {
         if data.windows(2).all(|p| p[0] <= p[1]) {
             return;
@@ -1759,4 +1759,58 @@ fn few_distinct_mid(data: &mut [&str], scratch: &mut [u8]) -> bool {
         end -= c;
     }
     end == 0
+}
+
+/// Inputs that are several copies of one block sort only the first block, then
+/// expand it; everything else takes the unchanged specialist body.
+#[inline(never)]
+pub fn sort_str_10m_10m(data: &mut [&str], scratch: &mut [u8]) {
+    let len = repeated_period_s(data);
+    if len != 0 {
+        sort_str_10m_10m_body(&mut data[..len], scratch);
+        expand_repeated_s(data, len);
+        return;
+    }
+    sort_str_10m_10m_body(data, scratch);
+}
+
+/// Inputs made of r <= 16 equal blocks: probe the exact periods n / r, r = 16..2,
+/// for a copy of the first string, then verify every later string equals its
+/// counterpart in the first block. Returns the period, or 0.
+#[inline(never)]
+fn repeated_period_s(data: &[&str]) -> usize {
+    let n = data.len();
+    if n < 64 {
+        return 0;
+    }
+    for r in (2..=16).rev() {
+        if n % r != 0 {
+            continue;
+        }
+        let l = n / r;
+        if data[l] != data[0] {
+            continue;
+        }
+        let (head, rest) = data.split_at(l);
+        if rest.chunks(l).all(|c| c.iter().zip(head.iter()).all(|(a, b)| a == b)) {
+            return l;
+        }
+    }
+    0
+}
+
+/// data[..len] is sorted and the input was n / len copies of one block: the sorted
+/// whole is each first-block string repeated n / len times. Expanded in place from
+/// the back (output start p * r is never below p, so unread strings survive).
+#[inline(never)]
+fn expand_repeated_s(data: &mut [&str], len: usize) {
+    let r = data.len() / len;
+    let mut p = len;
+    while p > 0 {
+        p -= 1;
+        let v = data[p];
+        for o in data[p * r..p * r + r].iter_mut() {
+            *o = v;
+        }
+    }
 }
