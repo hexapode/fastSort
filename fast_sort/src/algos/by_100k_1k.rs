@@ -573,8 +573,13 @@ fn merge_indices<T, F: FnMut(&T, &T) -> Ordering>(
     compare: &mut F,
 ) {
     let n = data.len();
+    // Index tables sized to n: clearing them is charged per byte.
+    if n <= 4096 {
+        merge_indices_u16::<T, F, 4096>(data, ends, runs, compare);
+        return;
+    }
     if n <= 8192 {
-        merge_indices_u16(data, ends, runs, compare);
+        merge_indices_u16::<T, F, 8192>(data, ends, runs, compare);
         return;
     }
     let (indices, spare) = scratch[..n * 8].split_at_mut(n * 4);
@@ -622,8 +627,12 @@ fn sample_sort<T, F: FnMut(&T, &T) -> Ordering>(
     scratch: &mut [u8],
     compare: &mut F,
 ) {
+    if all.len() <= 4096 {
+        sample_sort_u16::<T, F, 4096>(all, compare);
+        return;
+    }
     if all.len() <= 8192 {
-        sample_sort_u16(all, compare);
+        sample_sort_u16::<T, F, 8192>(all, compare);
         return;
     }
     // Each level can leave at most 31 siblings pending; six levels fit here.
@@ -925,15 +934,15 @@ fn merge_buffered<T, F: FnMut(&T, &T) -> Ordering>(
 }
 
 #[inline(never)]
-fn merge_indices_u16<T, F: FnMut(&T, &T) -> Ordering>(
+fn merge_indices_u16<T, F: FnMut(&T, &T) -> Ordering, const N: usize>(
     data: &mut [T],
     ends: &mut [usize; 17],
     mut runs: usize,
     compare: &mut F,
 ) {
     let n = data.len();
-    let mut indices = [0u16; 8192];
-    let mut spare = [0u16; 8192];
+    let mut indices = [0u16; N];
+    let mut spare = [0u16; N];
     runs = merge_pass_u16::<T, F, true>(data, &indices[..n], &mut spare[..n], ends, runs, compare);
     let mut flipped = true;
     while runs > 1 {
@@ -1024,9 +1033,9 @@ fn merge_pass_u16<T, F: FnMut(&T, &T) -> Ordering, const INITIAL: bool>(
 }
 
 #[inline(never)]
-fn sample_sort_u16<T, F: FnMut(&T, &T) -> Ordering>(all: &mut [T], compare: &mut F) {
-    let mut indices = [0u16; 8192];
-    let mut buckets = [0u8; 8192];
+fn sample_sort_u16<T, F: FnMut(&T, &T) -> Ordering, const N: usize>(all: &mut [T], compare: &mut F) {
+    let mut indices = [0u16; N];
+    let mut buckets = [0u8; N];
     let mut stack = [(0usize, 0usize, 0usize); 256];
     stack[0] = (0, all.len(), 6);
     let mut sp = 1;
