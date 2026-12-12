@@ -90,6 +90,10 @@ pub fn sort_int_1m_10k(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
 
+    // Ranges up to 2^17 (e.g. Zipf keys over 0..n): byte counts on the stack.
+    if range < 131072 && n >= 4096 && count_u8_spill(data, min, range as usize + 1) {
+        return;
+    }
     if append_tail::<16384>(data) {
         return;
     }
@@ -830,4 +834,73 @@ fn sampled_span(data: &[i64]) -> u64 {
         hi = hi.max(x);
     }
     (hi as u64).wrapping_sub(lo as u64)
+}
+
+
+/// Counting for ranges up to 131072 keys without scratch: one byte per key,
+/// with keys that pass 255 occurrences spilled (in steps of 256) into a small
+/// hash. Returns false, before the slice is modified, if too many keys spill.
+#[inline(never)]
+fn count_u8_spill(data: &mut [i64], min: i64, bins: usize) -> bool {
+    const BINS: usize = 131072;
+    const H: usize = 1024;
+    if bins > BINS || data.len() > u32::MAX as usize {
+        return false;
+    }
+    let mut c8 = [0u8; BINS];
+    let mut heavy = [0u64; BINS / 64];
+    let z = data.len() as u32;
+    let mut hk = [z; H];
+    let mut hv = [0u32; H];
+    let mut spilled = 0;
+    for &x in data.iter() {
+        let at = (x as u64).wrapping_sub(min as u64) as usize & (BINS - 1);
+        let c = c8[at];
+        if c == 255 {
+            // Spill 256 occurrences into the hash and restart the byte.
+            let word = &mut heavy[at >> 6];
+            let bit = 1u64 << (at & 63);
+            let mut h = (at.wrapping_mul(0x9E37_79B9) >> 7) & (H - 1);
+            if *word & bit == 0 {
+                if spilled == H / 2 {
+                    return false;
+                }
+                spilled += 1;
+                *word |= bit;
+                while hv[h] != 0 {
+                    h = (h + 1) & (H - 1);
+                }
+                hk[h] = at as u32;
+            } else {
+                while hk[h] != at as u32 || hv[h] == 0 {
+                    h = (h + 1) & (H - 1);
+                }
+            }
+            hv[h] += 256;
+            c8[at] = 0;
+        } else {
+            c8[at] = c + 1;
+        }
+    }
+    let mut rest = data;
+    for i in 0..bins {
+        let mut count = c8[i] as usize;
+        if heavy[i >> 6] >> (i & 63) & 1 != 0 {
+            let mut h = (i.wrapping_mul(0x9E37_79B9) >> 7) & (H - 1);
+            while hk[h] != i as u32 || hv[h] == 0 {
+                h = (h + 1) & (H - 1);
+            }
+            count += hv[h] as usize;
+        }
+        let value = (min as u64).wrapping_add(i as u64) as i64;
+        if count <= 2 && rest.len() >= 2 {
+            rest[..2].fill(value);
+            rest = &mut rest[count..];
+        } else if count != 0 {
+            let (out, tail) = rest.split_at_mut(count);
+            out.fill(value);
+            rest = tail;
+        }
+    }
+    true
 }
