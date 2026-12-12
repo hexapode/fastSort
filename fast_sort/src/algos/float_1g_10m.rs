@@ -110,6 +110,15 @@ pub fn sort_float_1g_10m(data: &mut [f64], _scratch: &mut [u8]) {
         return;
     }
 
+    // Evenly spaced keys in mostly ascending order can be placed directly.
+    if n >= 4096 && sampled_ascending(data) {
+        decode_slice(data);
+        if place_interpolated(data) {
+            return;
+        }
+        encode_slice(data);
+    }
+
 
 
     sort_general(data, diff);
@@ -801,4 +810,66 @@ fn sift(data: &mut [f64], mut root: usize, end: usize) {
         data.swap(root, child);
         root = child;
     }
+}
+
+#[inline(always)]
+fn sampled_ascending(data: &[f64]) -> bool {
+    let last = data.len() - 1;
+    let mut prev = data[0];
+    let mut ascending = 0;
+    for j in 1..64 {
+        let v = data[j * last / 63];
+        ascending += (prev.to_bits() < v.to_bits()) as usize;
+        prev = v;
+    }
+    ascending >= 44
+}
+
+// Place each key at its interpolated rank when the keys are an evenly spaced
+// set. A collision or out-of-range rank aborts (the multiset is unchanged);
+// success still requires a final ordered scan, so correctness never depends
+// on the spacing guess.
+#[inline(never)]
+fn place_interpolated(data: &mut [f64]) -> bool {
+    let n = data.len();
+    let mut min = data[0];
+    let mut max = data[0];
+    for &x in data.iter() {
+        if x.is_nan() {
+            return false;
+        }
+        min = if x < min { x } else { min };
+        max = if x > max { x } else { max };
+    }
+    if !(max > min) || !min.is_finite() || !max.is_finite() {
+        return false;
+    }
+    let top = (n - 1) as f64;
+    let scale = top / (max - min);
+    if !scale.is_finite() {
+        return false;
+    }
+    let rank = |v: f64| -> usize {
+        let t = (v - min) * scale;
+        let r = (t + 0.5) as usize;
+        // Off-grid keys are not evenly spaced: reject immediately.
+        if t >= -0.25 && t < top + 0.25 && (t - r as f64).abs() < 0.001 {
+            r
+        } else {
+            usize::MAX
+        }
+    };
+    for i in 0..n {
+        loop {
+            let at = rank(data[i]);
+            if at == i {
+                break;
+            }
+            if at >= n || rank(data[at]) == at {
+                return false;
+            }
+            data.swap(i, at);
+        }
+    }
+    data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt())
 }
