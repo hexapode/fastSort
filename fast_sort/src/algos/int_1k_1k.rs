@@ -347,17 +347,17 @@ fn scatter_scratch(data: &mut [i64], min: i64, range: u64, sb: &mut [u8]) {
 /// Blocked order check: one branch per 8 adjacent pairs.
 #[inline(always)]
 fn ordered<const DESC: bool>(data: &[i64]) -> bool {
-    let mut it = data.windows(9).step_by(8);
-    let mut last = 0;
-    for w in &mut it {
-        let mut bad = false;
-        for k in 0..8 {
-            bad |= if DESC { w[k] < w[k + 1] } else { w[k] > w[k + 1] };
+    let mut start = 0;
+    while start + 16 < data.len() {
+        let block = &data[start..start + 17];
+        let mut ok = true;
+        for k in 0..16 {
+            ok &= if DESC { block[k] >= block[k + 1] } else { block[k] <= block[k + 1] };
         }
-        if bad {
+        if !ok {
             return false;
         }
-        last += 8;
+        start += 16;
     }
-    data[last..].windows(2).all(|p| if DESC { p[0] >= p[1] } else { p[0] <= p[1] })
+    data[start..].windows(2).all(|p| if DESC { p[0] >= p[1] } else { p[0] <= p[1] })
 }
