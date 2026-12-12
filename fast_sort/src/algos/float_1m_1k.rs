@@ -695,12 +695,16 @@ fn sq_merge_back(data: &mut [f64], buf: &[f64], i0: usize, t: usize) {
         if steps == 0 {
             break;
         }
-        for _ in 0..steps {
-            let a = data[i - 1].to_bits();
+        // Reads stay below i and the next `steps` writes land in
+        // [i + j - steps, i + j), at or above i: split there so the writes
+        // go through an iterator instead of a checked index.
+        let (left, right) = data.split_at_mut(i);
+        for out in right[j - steps..j].iter_mut().rev() {
+            let a = left[i - 1].to_bits();
             let b = buf[j - 1].to_bits();
             let ta = a > b;
             let v = if ta { a } else { b };
-            data[i + j - 1] = f64::from_bits(v);
+            *out = f64::from_bits(v);
             i -= ta as usize;
             j -= 1 - ta as usize;
         }
