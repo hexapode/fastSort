@@ -86,7 +86,7 @@ _Deterministic Callgrind (`Estimated Cycles`, 0.00% host-load noise) for `1k`–
 | :--- | ---: | ---: | ---: | :--- | :--- | :--- |
 | [`int_1k_1k`](fast_sort/src/algos/int_1k_1k.rs) | `339,255,686 cyc` | `808,582,418 cyc` | **2.38x** | [@hexapode](https://github.com/hexapode) | [#729](https://github.com/hexapode/fastSort/pull/729) | 2026-12-12 |
 | [`int_10k_1k`](fast_sort/src/algos/int_10k_1k.rs) | `355,155,900 cyc` | `1,112,528,288 cyc` | **3.13x** | [@hexapode](https://github.com/hexapode) | [#808](https://github.com/hexapode/fastSort/pull/808) | 2026-12-12 |
-| [`int_10k_10k`](fast_sort/src/algos/int_10k_10k.rs) | `358,312,832 cyc` | `1,112,528,288 cyc` | **3.10x** | [@hexapode](https://github.com/hexapode) | [#612](https://github.com/hexapode/fastSort/pull/612) | 2026-12-12 |
+| [`int_10k_10k`](fast_sort/src/algos/int_10k_10k.rs) | `354,929,178 cyc` | `1,112,528,288 cyc` | **3.13x** | [@hexapode](https://github.com/hexapode) | [#809](https://github.com/hexapode/fastSort/pull/809) | 2026-12-12 |
 | [`int_100k_1k`](fast_sort/src/algos/int_100k_1k.rs) | `440,295,657 cyc` | `1,476,162,554 cyc` | **3.35x** | [@hexapode](https://github.com/hexapode) | [#737](https://github.com/hexapode/fastSort/pull/737) | 2026-12-12 |
 | [`int_100k_10k`](fast_sort/src/algos/int_100k_10k.rs) | `440,298,657 cyc` | `1,476,162,554 cyc` | **3.35x** | [@hexapode](https://github.com/hexapode) | [#738](https://github.com/hexapode/fastSort/pull/738) | 2026-12-12 |
 | [`int_100k_100k`](fast_sort/src/algos/int_100k_100k.rs) | `525,121,814 cyc` | `1,476,162,554 cyc` | **2.81x** | [@hexapode](https://github.com/hexapode) | [#644](https://github.com/hexapode/fastSort/pull/644) | 2026-12-12 |
