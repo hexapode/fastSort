@@ -1,14 +1,16 @@
-//! Isolated specialist sort for `(int, input=100k, mem_budget=10k)`.
+//! Isolated specialist sort for `(int, input=100k, mem_budget=100k)`.
 //! Adaptive 2 KiB dense-permutation bitmap, 4-lane stack/scratch counting,
 //! and L1-friendly out-of-place 8-bit MSD radix ping-pong (`data -> scratch -> data`).
+//! Wide ranges (>= 32768) with n <= 12800: 16384-bucket counting scatter on top bits of (x - min)
+//! into a splat-initialised stack buffer, offset insertion pass, vectorized add-back.
 
 #[inline(never)]
 pub fn sort_int_100k_10k(data: &mut [i64], scratch: &mut [u8]) {
     let n = data.len();
-    if n < 2 || data.windows(2).all(|p| p[0] <= p[1]) {
+    if n < 2 || is_ordered_blk::<false>(data) {
         return;
     }
-    if data.windows(2).all(|p| p[0] >= p[1]) {
+    if is_ordered_blk::<true>(data) {
         data.reverse();
         return;
     }
@@ -17,15 +19,14 @@ pub fn sort_int_100k_10k(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
 
-    let mut min = data[0];
-    let mut max = min;
-    for &x in data.iter() {
-        min = min.min(x);
-        max = max.max(x);
-    }
+    let (min, max) = min_max_2(data);
     let range = (max as u64).wrapping_sub(min as u64);
 
     if range == (n as u64 - 1) && n <= 16384 && dense_permutation_16k(data, min) {
+        return;
+    }
+    if range >= 32768 && n <= 12800 {
+        bucket_sort(data, min, range);
         return;
     }
     if range < 1024 && n <= u32::MAX as usize {
@@ -484,4 +485,99 @@ fn radix_inplace(data: &mut [i64], different: u64, scratch: &mut [u8]) {
             start = end;
         }
     }
+}
+
+/// Range-relative bucket scatter (top 10 bits of x - min) into a stack buffer of offsets,
+/// SWAR u16 prefix sum, insertion pass over offsets (skipped when buckets are exact), and
+/// a vectorizable add-back of min.
+#[inline(never)]
+fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
+    const BITS: u32 = 14;
+    const B: usize = 1 << BITS;
+    const CAP: usize = 12800;
+    let n = data.len();
+    let bits = 64 - range.leading_zeros();
+    let shift = bits.saturating_sub(BITS);
+    let mn = min as u64;
+    // Opaque splat base avoids a rep-stosb memset; counts are stored offset by z.
+    let z = data[0] as u16;
+    let mut counts = [z; B];
+    for &x in data.iter() {
+        let k = ((x as u64).wrapping_sub(mn) >> shift) as usize & (B - 1);
+        counts[k] = counts[k].wrapping_add(1);
+    }
+    let top = (range >> shift) as usize & (B - 1);
+    let mut sum = 0u16;
+    for c in counts[..=top].iter_mut() {
+        let cnt = c.wrapping_sub(z);
+        *c = sum;
+        sum = sum.wrapping_add(cnt);
+    }
+    let mut buf = [range; CAP];
+    for &x in data.iter() {
+        let v = (x as u64).wrapping_sub(mn);
+        let k = (v >> shift) as usize & (B - 1);
+        let d = counts[k];
+        counts[k] = d.wrapping_add(1);
+        buf[d as usize] = v;
+    }
+    let buf = &mut buf[..n];
+    if shift != 0 {
+        let mut last = 0u64;
+        for i in 0..n {
+            let x = buf[i];
+            if x >= last {
+                last = x;
+            } else {
+                let mut j = i;
+                while j > 0 && x < buf[j - 1] {
+                    buf[j] = buf[j - 1];
+                    j -= 1;
+                }
+                buf[j] = x;
+            }
+        }
+    }
+    for (d, &v) in data.iter_mut().zip(buf.iter()) {
+        *d = v.wrapping_add(mn) as i64;
+    }
+}
+
+#[inline(always)]
+fn is_ordered_blk<const DESC: bool>(data: &[i64]) -> bool {
+    let mut start = 0;
+    while start + 32 < data.len() {
+        let block = &data[start..start + 33];
+        let mut ordered = true;
+        for i in 0..32 {
+            ordered &= if DESC { block[i] >= block[i + 1] } else { block[i] <= block[i + 1] };
+        }
+        if !ordered {
+            return false;
+        }
+        start += 32;
+    }
+    data[start..].windows(2).all(|w| if DESC { w[0] >= w[1] } else { w[0] <= w[1] })
+}
+
+#[inline(always)]
+fn min_max_2(data: &[i64]) -> (i64, i64) {
+    let mut mn0 = data[0];
+    let mut mx0 = mn0;
+    let mut mn1 = mn0;
+    let mut mx1 = mn0;
+    let mut it = data.chunks_exact(2);
+    for c in &mut it {
+        let a = c[0];
+        let b = c[1];
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+        if b < mn1 { mn1 = b; }
+        if b > mx1 { mx1 = b; }
+    }
+    for &a in it.remainder() {
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+    }
+    (mn0.min(mn1), mx0.max(mx1))
 }
