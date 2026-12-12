@@ -741,7 +741,7 @@ fn bucket_sort(data: &mut [f64]) {
         let k = (x * scale + off).to_bits() as usize & (B - 1);
         let d = counts[k];
         counts[k] = d.wrapping_add(1);
-        buf[d as usize % CAP] = fkey(x.to_bits());
+        buf[d as usize] = fkey(x.to_bits());
     }
     let buf = &mut buf[..n];
     let mut lastk = i64::MIN;
