@@ -256,7 +256,7 @@ fn dense_perm_2k(data: &mut [i64], min: i64) -> bool {
 /// a vectorizable add-back of min.
 #[inline(never)]
 fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
-    const BITS: u32 = 11;
+    const BITS: u32 = 12;
     const B: usize = 1 << BITS;
     const CAP: usize = 1280;
     let n = data.len();
