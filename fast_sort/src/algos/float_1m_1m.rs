@@ -29,6 +29,9 @@ pub fn sort_float_1m_1m(data: &mut [f64], scratch: &mut [u8]) {
     if !rough_tail && !descending_tail && prefix_sorted && partial_insertion(data, data.len() / 2) {
         return;
     }
+    if data.len() >= 4096 && sampled_ascending(data) && place_interpolated(data) {
+        return;
+    }
     let mut different = 0u64;
     let first = encode(data[0].to_bits());
     for value in data.iter_mut() {
@@ -664,4 +667,61 @@ fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
             *x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
         }
     }
+}
+
+#[inline(always)]
+fn sampled_ascending(data: &[f64]) -> bool {
+    let last = data.len() - 1;
+    let mut prev = data[0];
+    let mut ascending = 0;
+    for j in 1..64 {
+        let v = data[j * last / 63];
+        ascending += (prev < v) as usize;
+        prev = v;
+    }
+    ascending >= 44
+}
+
+#[inline(never)]
+fn place_interpolated(data: &mut [f64]) -> bool {
+    let n = data.len();
+    let mut min = data[0];
+    let mut max = data[0];
+    for &x in data.iter() {
+        if x.is_nan() {
+            return false;
+        }
+        min = if x < min { x } else { min };
+        max = if x > max { x } else { max };
+    }
+    if !(max > min) || !min.is_finite() || !max.is_finite() {
+        return false;
+    }
+    let top = (n - 1) as f64;
+    let scale = top / (max - min);
+    if !scale.is_finite() {
+        return false;
+    }
+    let rank = |v: f64| -> usize {
+        let t = (v - min) * scale;
+        let r = (t + 0.5) as usize;
+        if t >= -0.25 && t < top + 0.25 && (t - r as f64).abs() < 0.001 {
+            r
+        } else {
+            usize::MAX
+        }
+    };
+    for i in 0..n {
+        loop {
+            let at = rank(data[i]);
+            if at == i {
+                break;
+            }
+            if at >= n || rank(data[at]) == at {
+                return false;
+            }
+            data.swap(i, at);
+        }
+    }
+    data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt())
 }
