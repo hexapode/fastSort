@@ -19,6 +19,9 @@ pub fn sort_int_100k_1k(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
 
+    if append_tail::<2048>(data) {
+        return;
+    }
     let (min, max) = min_max_2(data);
     let range = (max as u64).wrapping_sub(min as u64);
 
@@ -580,4 +583,98 @@ fn min_max_2(data: &[i64]) -> (i64, i64) {
         if a > mx0 { mx0 = a; }
     }
     (mn0.min(mn1), mx0.max(mx1))
+}
+
+/// Long sorted prefix followed by a short unsorted tail (append pattern):
+/// radix-sort the tail through a stack buffer, then merge it in from the back.
+#[inline(never)]
+fn append_tail<const CAP: usize>(data: &mut [i64]) -> bool {
+    let n = data.len();
+    let mut i0 = 1;
+    while i0 + 16 <= n {
+        let w = &data[i0 - 1..i0 + 16];
+        let mut ok = true;
+        for q in 0..16 {
+            ok &= w[q] <= w[q + 1];
+        }
+        if !ok {
+            break;
+        }
+        i0 += 16;
+    }
+    while i0 < n && data[i0 - 1] <= data[i0] {
+        i0 += 1;
+    }
+    let t = n - i0;
+    if t > CAP || t * 4 > n || t < 2 {
+        return false;
+    }
+    let mut tmin = data[i0];
+    let mut tmax = tmin;
+    for &x in &data[i0..] {
+        tmin = tmin.min(x);
+        tmax = tmax.max(x);
+    }
+    let span = (tmax as u64).wrapping_sub(tmin as u64);
+    let bits = 64 - span.leading_zeros() as usize;
+    // An odd number of passes leaves the sorted tail in `buf` (no copy back).
+    let mut passes = (bits + 7) / 8;
+    if passes % 2 == 0 {
+        passes += 1;
+    }
+    let w = (bits + passes - 1) / passes;
+    let mask = (1u64 << w) - 1;
+    let z = data[0];
+    let mut buf = [z; CAP];
+    let mut in_buf = false;
+    for p in 0..passes {
+        let shift = p * w;
+        let mut cnt = [0usize; 256];
+        {
+            let src: &[i64] = if in_buf { &buf[..t] } else { &data[i0..] };
+            for &x in src {
+                cnt[(((x as u64).wrapping_sub(tmin as u64) >> shift) & mask) as usize] += 1;
+            }
+        }
+        let mut sum = 0;
+        for c in cnt.iter_mut() {
+            let v = *c;
+            *c = sum;
+            sum += v;
+        }
+        let (head, tail) = data.split_at_mut(i0);
+        let _ = head;
+        if in_buf {
+            for &x in &buf[..t] {
+                let d = (((x as u64).wrapping_sub(tmin as u64) >> shift) & mask) as usize;
+                tail[cnt[d]] = x;
+                cnt[d] += 1;
+            }
+        } else {
+            for &x in tail.iter() {
+                let d = (((x as u64).wrapping_sub(tmin as u64) >> shift) & mask) as usize;
+                buf[cnt[d]] = x;
+                cnt[d] += 1;
+            }
+        }
+        in_buf = !in_buf;
+    }
+    // Backward merge: prefix data[..i0] with buf[..t]; prefix keys shift up
+    // in runs between consecutive tail keys (k == i + j throughout).
+    let mut i = i0;
+    let mut j = t;
+    while j > 0 {
+        let b = buf[j - 1];
+        while i > 0 && data[i - 1] > b {
+            data[i + j - 1] = data[i - 1];
+            i -= 1;
+        }
+        data[i + j - 1] = b;
+        j -= 1;
+        if i == 0 {
+            break;
+        }
+    }
+    data[..j].copy_from_slice(&buf[..j]);
+    true
 }
