@@ -1,4 +1,4 @@
-//! Isolated specialist sort for `(int, input=1g, mem_budget=1g)`.
+//! Isolated specialist sort for `(int, input=10m, mem_budget=10m)`.
 //! Algorithm: Adaptive counting / 11-bit LSD radix sort with:
 //! - Blockwise ordered-input detection and range-bounded counting in caller scratch
 //! - Four independent stack histograms for small signed ranges
@@ -119,6 +119,23 @@ pub fn sort_int_1g_1g(data: &mut [i64], scratch: &mut [u8]) {
             }
         }
         return;
+    }
+
+    // Keys spread over most of the 64-bit space need six scattered 11-bit
+    // passes over the whole array. Instead split once in place by the top
+    // byte and finish each cache-sized bucket with buffered byte passes.
+    if n >= 65536 {
+        let mut spread = 0u64;
+        let step = n / 64;
+        let first = data[0] as u64;
+        for i in 1..64 {
+            spread |= (data[i * step] as u64) ^ first;
+        }
+        if spread >> 48 != 0 {
+            let cap = scratch.len().min(1 << 20);
+            radix(data, &mut scratch[..cap]);
+            return;
+        }
     }
 
     // Six 11-bit digits cover all 64 signed-key bits.
@@ -586,3 +603,204 @@ fn dense_permutation_rejects_cross_lane_duplicates() {
     }
     assert_eq!(out, data.len());
 }
+
+#[inline(always)]
+fn radix(data: &mut [i64], scratch: &mut [u8]) {
+    // Each partition fixes a byte, so depth is at most eight. There can be at
+    // most 255 pending siblings per level; 2048 entries bound the work stack.
+    let mut pending = [(0usize, 0usize); 2048];
+    pending[0] = (0, data.len());
+    let mut used = 1;
+    while used > 0 {
+        used -= 1;
+        let (lo, hi) = pending[used];
+        let slice = &mut data[lo..hi];
+        if slice.len() <= 32 {
+            insertion(slice);
+            continue;
+        }
+        let first = (slice[0] as u64) ^ (1 << 63);
+        let mut different = 0;
+        for &x in slice.iter() {
+            different |= ((x as u64) ^ (1 << 63)) ^ first;
+        }
+        if different == 0 {
+            continue;
+        }
+        if slice.len() >= 1024 && different < 65536 && count_low16(slice, first & !65535) {
+            continue;
+        }
+        if slice.len() <= scratch.len() / 8 && slice.len() <= u32::MAX as usize {
+            buffered_radix(slice, scratch, different);
+            continue;
+        }
+        let shift = (63 - different.leading_zeros()) & !7;
+        let mut ends = [0usize; 256];
+        for &x in slice.iter() {
+            ends[((((x as u64) ^ (1 << 63)) >> shift) & 255) as usize] += 1;
+        }
+        let mut next = [0usize; 256];
+        let mut sum = 0;
+        for i in 0..256 {
+            next[i] = sum;
+            sum += ends[i];
+            ends[i] = sum;
+        }
+        for bucket in 0..256 {
+            let digit = |value: i64| ((((value as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+            while next[bucket] < ends[bucket] && digit(slice[next[bucket]]) == bucket {
+                next[bucket] += 1;
+            }
+            if ends[bucket] - next[bucket] >= 16 {
+                // Reserve source slots before starting independent carried
+                // cycles. Refill a finished lane from the unclaimed suffix.
+                let start = next[bucket];
+                let mut values = [0i64; 16];
+                values.copy_from_slice(&slice[start..start + 16]);
+                let mut holes: [usize; 16] = core::array::from_fn(|lane| start + lane);
+                let digit = |value: i64| ((((value as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+                let mut destinations = values.map(digit);
+                next[bucket] += 16;
+                let mut active = 16;
+                while active != 0 {
+                    for lane in 0..16 {
+                        if holes[lane] == usize::MAX {
+                            continue;
+                        }
+                        let dest = destinations[lane];
+                        if dest == bucket {
+                            slice[holes[lane]] = values[lane];
+                            while next[bucket] < ends[bucket]
+                                && digit(slice[next[bucket]]) == bucket
+                            {
+                                next[bucket] += 1;
+                            }
+                            if next[bucket] < ends[bucket] {
+                                holes[lane] = next[bucket];
+                                values[lane] = slice[next[bucket]];
+                                next[bucket] += 1;
+                                destinations[lane] = digit(values[lane]);
+                            } else {
+                                holes[lane] = usize::MAX;
+                                active -= 1;
+                            }
+                        } else {
+                            let slot = next[dest];
+                            values[lane] = core::mem::replace(&mut slice[slot], values[lane]);
+                            destinations[lane] = digit(values[lane]);
+                            next[dest] += 1;
+                        }
+                    }
+                }
+            }
+            while next[bucket] < ends[bucket] {
+                let pos = next[bucket];
+                let dest = ((((slice[pos] as u64) ^ (1 << 63)) >> shift) & 255) as usize;
+                if dest == bucket {
+                    next[bucket] += 1;
+                } else {
+                    slice.swap(pos, next[dest]);
+                    next[dest] += 1;
+                }
+            }
+        }
+        if shift == 0 {
+            continue;
+        }
+        let mut start = 0;
+        for end in ends {
+            if end - start > 1 {
+                pending[used] = (lo + start, lo + end);
+                used += 1;
+            }
+            start = end;
+        }
+    }
+}
+
+#[inline(always)]
+// The caller bounds the partition by scratch capacity and u32 counter range.
+// Histogram offsets use signed-order keys; inactive bytes need no scatter pass.
+fn buffered_radix(data: &mut [i64], scratch: &mut [u8], different: u64) {
+    let mut counts = [[0u32; 256]; 8];
+    for &x in data.iter() {
+        let key = (x as u64) ^ (1u64 << 63);
+        for pass in 0..8 {
+            counts[pass][((key >> (pass * 8)) & 255) as usize] += 1;
+        }
+    }
+    let scratch = &mut scratch[..data.len() * 8];
+    let mut in_scratch = false;
+    for pass in 0..8 {
+        let shift = pass * 8;
+        if (different >> shift) & 255 == 0 {
+            continue;
+        }
+        let mut sum = 0u32;
+        for count in &mut counts[pass] {
+            let old = *count;
+            *count = sum;
+            sum += old;
+        }
+        if !in_scratch {
+            for &x in data.iter() {
+                let bucket = ((((x as u64) ^ (1u64 << 63)) >> shift) & 255) as usize;
+                let dst = counts[pass][bucket] as usize * 8;
+                counts[pass][bucket] += 1;
+                scratch[dst..dst + 8].copy_from_slice(&x.to_ne_bytes());
+            }
+        } else {
+            for bytes in scratch.chunks_exact(8) {
+                let x = i64::from_ne_bytes(bytes.try_into().unwrap());
+                let bucket = ((((x as u64) ^ (1u64 << 63)) >> shift) & 255) as usize;
+                let dst = counts[pass][bucket] as usize;
+                counts[pass][bucket] += 1;
+                data[dst] = x;
+            }
+        }
+        in_scratch = !in_scratch;
+    }
+    if in_scratch {
+        for (x, bytes) in data.iter_mut().zip(scratch.chunks_exact(8)) {
+            *x = i64::from_ne_bytes(bytes.try_into().unwrap());
+        }
+    }
+}
+
+#[inline(always)]
+fn count_low16(data: &mut [i64], prefix: u64) -> bool {
+    // Large buckets with a shared high prefix need only a low-word histogram.
+    // Overflow aborts before any data is changed, leaving radix as the fallback.
+    let mut counts = [0u16; 65536];
+    for &value in data.iter() {
+        let bucket = value as u64 as u16 as usize;
+        if counts[bucket] == u16::MAX {
+            return false;
+        }
+        counts[bucket] += 1;
+    }
+    let mut output = 0;
+    for (bucket, &count) in counts.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        let end = output + count as usize;
+        data[output..end].fill(((prefix | bucket as u64) ^ (1u64 << 63)) as i64);
+        output = end;
+    }
+    true
+}
+
+#[inline(always)]
+fn insertion(data: &mut [i64]) {
+    for i in 1..data.len() {
+        let x = data[i];
+        let mut j = i;
+        while j > 0 && x < data[j - 1] {
+            data[j] = data[j - 1];
+            j -= 1;
+        }
+        data[j] = x;
+    }
+}
+
