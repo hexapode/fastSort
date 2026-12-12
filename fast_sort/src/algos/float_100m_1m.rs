@@ -21,6 +21,9 @@ pub fn sort_float_100m_1m(data: &mut [f64], scratch: &mut [u8]) {
     if repeated_scan_f(data) {
         return;
     }
+    if few_unique_f(data) {
+        return;
+    }
     if arith_place_scale(data) {
         return;
     }
@@ -1192,4 +1195,168 @@ fn repeated_scan_f(data: &mut [f64]) -> bool {
     }
     bounds[runs] = n;
     repeated_runs_f(data, &bounds[..runs + 1])
+}
+
+/// Inputs with at most FEW_MAX distinct bit patterns are counted in a stack
+/// hash table, the distinct keys are ordered by `total_cmp`, and the slice is
+/// rewritten from the counts. Equal keys are bitwise identical, so the result
+/// is exactly the sorted input. Returns false (input untouched) as soon as
+/// the table would exceed its load limit.
+#[inline(never)]
+fn few_unique_f(data: &mut [f64]) -> bool {
+    const BITS: u32 = 14;
+    const CAP: usize = 1 << BITS;
+    const FEW_MAX: usize = CAP * 3 / 4;
+    const FEW_DEFER: usize = 0;
+    let n = data.len();
+    if n < (1 << 20) {
+        return false;
+    }
+    if !few_prefix_f(&data[..2048]) {
+        return false;
+    }
+    let mut keys = [0u64; CAP];
+    let mut counts = [0u32; CAP];
+    let mut distinct = 0usize;
+    let warm = 1 << 16;
+    for &x in data[..warm].iter() {
+        let b = x.to_bits();
+        let mut h = (b.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - BITS)) as usize;
+        loop {
+            let c = counts[h];
+            if c == 0 {
+                if distinct == FEW_MAX {
+                    return false;
+                }
+                distinct += 1;
+                keys[h] = b;
+                counts[h] = 1;
+                break;
+            }
+            if keys[h] == b {
+                if c == u32::MAX {
+                    return false;
+                }
+                counts[h] = c + 1;
+                break;
+            }
+            h = (h + 1) & (CAP - 1);
+        }
+    }
+    if distinct <= FEW_DEFER {
+        return false;
+    }
+    for &x in data[warm..].iter() {
+        let b = x.to_bits();
+        let mut h = (b.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - BITS)) as usize;
+        loop {
+            let c = counts[h];
+            if c == 0 {
+                if distinct == FEW_MAX {
+                    return false;
+                }
+                distinct += 1;
+                keys[h] = b;
+                counts[h] = 1;
+                break;
+            }
+            if keys[h] == b {
+                if c == u32::MAX {
+                    return false;
+                }
+                counts[h] = c + 1;
+                break;
+            }
+            h = (h + 1) & (CAP - 1);
+        }
+    }
+    finish_few_f(data, &mut keys, &mut counts);
+    true
+}
+
+/// Orders the distinct keys (unused slots have count 0 and are dropped) and
+/// rewrites `data` from the counts.
+fn finish_few_f(data: &mut [f64], keys: &mut [u64], counts: &mut [u32]) {
+    let cap = keys.len();
+    // Compact occupied slots to the front.
+    let mut m = 0;
+    for i in 0..cap {
+        if counts[i] != 0 {
+            keys[m] = keys[i];
+            counts[m] = counts[i];
+            m += 1;
+        }
+    }
+    // Heapsort the m distinct keys (with their counts) by total order.
+    #[inline(always)]
+    fn ord(b: u64) -> u64 {
+        // Monotone map of total_cmp order onto unsigned order.
+        if b >> 63 == 1 { !b } else { b | (1 << 63) }
+    }
+    for i in 0..m {
+        keys[i] = ord(keys[i]);
+    }
+    let (k, c) = (&mut keys[..m], &mut counts[..m]);
+    let sift = |k: &mut [u64], c: &mut [u32], mut root: usize, end: usize| loop {
+        let mut child = 2 * root + 1;
+        if child >= end {
+            break;
+        }
+        if child + 1 < end && k[child] < k[child + 1] {
+            child += 1;
+        }
+        if k[root] >= k[child] {
+            break;
+        }
+        k.swap(root, child);
+        c.swap(root, child);
+        root = child;
+    };
+    for i in (0..m / 2).rev() {
+        sift(k, c, i, m);
+    }
+    for end in (1..m).rev() {
+        k.swap(0, end);
+        c.swap(0, end);
+        sift(k, c, 0, end);
+    }
+    let mut pos = 0;
+    for i in 0..m {
+        let o = k[i];
+        let b = if o >> 63 == 1 { o & !(1 << 63) } else { !o };
+        let v = f64::from_bits(b);
+        let cnt = c[i] as usize;
+        for slot in &mut data[pos..pos + cnt] {
+            *slot = v;
+        }
+        pos += cnt;
+    }
+}
+
+/// Cheap pre-check: a sample with almost no repeated keys cannot come from an
+/// input with at most a few thousand distinct values.
+#[inline(never)]
+fn few_prefix_f(sample: &[f64]) -> bool {
+    const PB: u32 = 12;
+    const PC: usize = 1 << PB;
+    let mut keys = [0u64; PC];
+    let mut used = [false; PC];
+    let mut distinct = 0usize;
+    for &x in sample {
+        let b = x.to_bits();
+        let mut h = (b.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - PB)) as usize;
+        loop {
+            if !used[h] {
+                used[h] = true;
+                keys[h] = b;
+                distinct += 1;
+                break;
+            }
+            if keys[h] == b {
+                break;
+            }
+            h = (h + 1) & (PC - 1);
+        }
+    }
+    distinct * 40 <= sample.len() * 39
 }
