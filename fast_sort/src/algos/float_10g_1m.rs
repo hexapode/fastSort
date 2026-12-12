@@ -1,18 +1,9 @@
-//! Isolated specialist for `(float, input=10g, mem_budget=1m)`.
 //! In-place MSD radix sort over reversible IEEE-754 total-order keys.
-//! Bounded counting/insertion probes, run merging through caller scratch,
+//! Bounded counting/insertion probes, run merging through 1 KiB caller scratch,
 //! and allocation-free radix partitioning with bounded task storage.
 
 #[inline(never)]
 pub fn sort_float_10g_1m(data: &mut [f64], scratch: &mut [u8]) {
-    if data.len() >= 65536 && rm_runs(data, scratch) {
-        return;
-    }
-    sort_float_10g_1m_inner(data, scratch);
-}
-
-#[inline(never)]
-fn sort_float_10g_1m_inner(data: &mut [f64], scratch: &mut [u8]) {
     if data.len() < 2 {
         return;
     }
@@ -41,10 +32,6 @@ fn sort_float_10g_1m_inner(data: &mut [f64], scratch: &mut [u8]) {
     {
         return;
     }
-    // Evenly spaced keys in nearly ascending order can be placed directly.
-    if data.len() >= 4096 && sampled_ascending(data) && place_interpolated(data) {
-        return;
-    }
     let mut different = 0u64;
     let first = encode(data[0].to_bits());
     for value in data.iter_mut() {
@@ -63,8 +50,10 @@ fn sort_float_10g_1m_inner(data: &mut [f64], scratch: &mut [u8]) {
             split = end;
         }
     }
-    let merged =
-        split == 0 && !rough_tail && scratch.len() >= 1024 && natural_merge_keys(data, scratch);
+    let merged = split == 0
+        && !rough_tail
+        && scratch.len() >= 1024
+        && natural_merge_keys(data, &mut scratch[..1024]);
     if !merged {
         let diff = if split == 0 {
             different
@@ -74,9 +63,9 @@ fn sort_float_10g_1m_inner(data: &mut [f64], scratch: &mut [u8]) {
                 .iter()
                 .fold(0, |diff, x| diff | (x.to_bits() ^ first))
         };
-        radix(&mut data[split..], diff, scratch);
+        radix(&mut data[split..], diff);
         if split != 0 {
-            merge_keys(data, split, scratch);
+            merge_keys(data, split, &mut scratch[..1024]);
         }
     }
     for value in data.iter_mut() {
@@ -90,9 +79,8 @@ fn encode(bits: u64) -> u64 {
     bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
 }
 
-// Keep radix control storage separate from the bounded dictionary frame.
 #[inline(never)]
-fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
+fn radix(data: &mut [f64], different: u64) {
     // Overflow falls back to bounded-space heapsort for that bucket.
     let mut pending = [(0usize, 0usize, 0u64); 4096];
     pending[0] = (0, data.len(), different);
@@ -108,10 +96,6 @@ fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
         }
         if data.len() <= 32 {
             small_sort(data);
-            continue;
-        }
-        if data.len() <= scratch.len() / 8 && data.len() <= u32::MAX as usize {
-            buffered_radix(data, scratch, different);
             continue;
         }
         let bits = (usize::BITS - data.len().leading_zeros())
@@ -240,7 +224,6 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
     // the probe limit aborts before any input is changed.
     let mut keys = [0u64; 8192];
     let mut counts = [0u32; 8192];
-    // Covers the square-root alphabet at the 100 MiB input scale.
     let mut ordered = [0u64; 4096];
     let mut distinct = 0;
     for value in data.iter() {
@@ -294,7 +277,6 @@ fn partial_insertion(data: &mut [f64], budget: usize) -> bool {
     for i in 1..data.len() {
         let value = data[i];
         let key = sortable(value.to_bits());
-        if sortable(data[i - 1].to_bits()) <= key { continue; }
         let mut j = i;
         while j > 0 && key < sortable(data[j - 1].to_bits()) {
             data[j] = data[j - 1];
@@ -554,7 +536,7 @@ fn read_key(scratch: &[u8], index: usize) -> u64 {
     u64::from_ne_bytes(scratch[index * 8..index * 8 + 8].try_into().unwrap())
 }
 #[inline(always)]
-// Callers supply at least 1024 bytes; positive capacity terminates tiny merges.
+// Both callers supply exactly 1024 bytes; positive capacity terminates tiny merges.
 fn merge_keys(data: &mut [f64], mid: usize, scratch: &mut [u8]) {
     let capacity = scratch.len() / 8;
     // Process the smaller child first: each outstanding sibling costs one
@@ -681,54 +663,7 @@ fn rough_tail(data: &[f64]) -> bool {
     turns > 32
 }
 
-#[inline(never)]
-fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
-    let mut counts = [[0u32; 2048]; 6];
-    for &x in data.iter() {
-        let key = x.to_bits();
-        for pass in 0..6 {
-            counts[pass][((key >> (pass * 11)) & 2047) as usize] += 1;
-        }
-    }
-    let scratch = &mut scratch[..data.len() * 8];
-    let mut in_scratch = false;
-    for pass in 0..6 {
-        let shift = pass * 11;
-        if (different >> shift) & 2047 == 0 {
-            continue;
-        }
-        let mut sum = 0u32;
-        for count in &mut counts[pass] {
-            let old = *count;
-            *count = sum;
-            sum += old;
-        }
-        if !in_scratch {
-            for &x in data.iter() {
-                let bucket = (((x.to_bits()) >> shift) & 2047) as usize;
-                let dst = counts[pass][bucket] as usize * 8;
-                counts[pass][bucket] += 1;
-                scratch[dst..dst + 8].copy_from_slice(&x.to_bits().to_ne_bytes());
-            }
-        } else {
-            for bytes in scratch.chunks_exact(8) {
-                let x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
-                let bucket = (((x.to_bits()) >> shift) & 2047) as usize;
-                let dst = counts[pass][bucket] as usize;
-                counts[pass][bucket] += 1;
-                data[dst] = x;
-            }
-        }
-        in_scratch = !in_scratch;
-    }
-    if in_scratch {
-        for (x, bytes) in data.iter_mut().zip(scratch.chunks_exact(8)) {
-            *x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
-        }
-    }
-}
-
-#[inline(never)]
+#[inline(always)]
 fn sampled_nearly_sorted(data: &[f64]) -> bool {
     // Sampling only selects the bounded repair pass. Spaced decreases or ties
     // reject repeated runs; partial_insertion still checks every input value.
@@ -748,350 +683,4 @@ fn sampled_nearly_sorted(data: &[f64]) -> bool {
         }
     }
     true
-}
-
-#[inline(always)]
-fn sampled_ascending(data: &[f64]) -> bool {
-    let last = data.len() - 1;
-    let mut prev = data[0];
-    let mut ascending = 0;
-    for j in 1..64 {
-        let v = data[j * last / 63];
-        ascending += (prev < v) as usize;
-        prev = v;
-    }
-    ascending >= 44
-}
-
-// Place each key at its interpolated rank when the keys are an evenly spaced
-// set. A collision or out-of-range rank aborts (the multiset is unchanged);
-// success still requires a final ordered scan, so correctness never depends
-// on the spacing guess.
-#[inline(never)]
-fn place_interpolated(data: &mut [f64]) -> bool {
-    let n = data.len();
-    let mut min = data[0];
-    let mut max = data[0];
-    for &x in data.iter() {
-        if x.is_nan() {
-            return false;
-        }
-        min = if x < min { x } else { min };
-        max = if x > max { x } else { max };
-    }
-    if !(max > min) || !min.is_finite() || !max.is_finite() {
-        return false;
-    }
-    let top = (n - 1) as f64;
-    let scale = top / (max - min);
-    if !scale.is_finite() {
-        return false;
-    }
-    let rank = |v: f64| -> usize {
-        let t = (v - min) * scale;
-        let r = (t + 0.5) as usize;
-        // Off-grid keys are not evenly spaced: reject immediately.
-        if t >= -0.25 && t < top + 0.25 && (t - r as f64).abs() < 0.001 {
-            r
-        } else {
-            usize::MAX
-        }
-    };
-    for i in 0..n {
-        loop {
-            let at = rank(data[i]);
-            if at == i {
-                break;
-            }
-            if at >= n || rank(data[at]) == at {
-                return false;
-            }
-            data.swap(i, at);
-        }
-    }
-    data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt())
-}
-
-#[inline(always)]
-fn rm_key(x: f64) -> u64 {
-    let b = x.to_bits();
-    if b >> 63 == 1 { !b } else { b | (1u64 << 63) }
-}
-
-#[inline(always)]
-fn rm_unkey(k: u64) -> f64 {
-    f64::from_bits(if k >> 63 == 1 { k & !(1u64 << 63) } else { !k })
-}
-
-trait RmBuf {
-    fn cap(&self) -> usize;
-    fn put(&mut self, i: usize, v: u64);
-    fn get(&self, i: usize) -> u64;
-}
-
-impl RmBuf for [u64] {
-    #[inline(always)]
-    fn cap(&self) -> usize { self.len() }
-    #[inline(always)]
-    fn put(&mut self, i: usize, v: u64) { self[i] = v; }
-    #[inline(always)]
-    fn get(&self, i: usize) -> u64 { self[i] }
-}
-
-struct RmBytes<'s>(&'s mut [u8]);
-
-impl RmBuf for RmBytes<'_> {
-    #[inline(always)]
-    fn cap(&self) -> usize { self.0.len() / 8 }
-    #[inline(always)]
-    fn put(&mut self, i: usize, v: u64) { self.0[i * 8..i * 8 + 8].copy_from_slice(&v.to_ne_bytes()); }
-    #[inline(always)]
-    fn get(&self, i: usize) -> u64 { u64::from_ne_bytes(self.0[i * 8..i * 8 + 8].try_into().unwrap()) }
-}
-
-/// Inputs made of at most 16 ascending runs (sorted_runs, sawtooth) are merged
-/// directly over total-order keys; anything else bails within a short prefix.
-#[inline(never)]
-fn rm_runs(data: &mut [f64], scratch: &mut [u8]) -> bool {
-    let n = data.len();
-    // Run-structured inputs have almost no descents: any sampled descent
-    // rejects organ pipes, appended tails and random data without a scan.
-    let step = n / 257;
-    for s in 1..257 {
-        let i = s * step;
-        if rm_key(data[i + 1]) < rm_key(data[i]) {
-            return false;
-        }
-    }
-    let mut ends = [0usize; 18];
-    let mut runs = 0usize;
-    let mut prev = rm_key(data[0]);
-    for i in 1..n {
-        let k = rm_key(data[i]);
-        if k < prev {
-            runs += 1;
-            if runs > 16 {
-                return false;
-            }
-            ends[runs] = i;
-        }
-        prev = k;
-    }
-    if runs == 0 {
-        return true;
-    }
-    runs += 1;
-    ends[runs] = n;
-    let small = scratch.len() / 8 < 16384;
-    if small && (1..runs).all(|r| data[ends[r]].to_bits() == data[0].to_bits()) {
-        // Repeated identical runs are cheaper for the dense paths below.
-        return false;
-    }
-    for v in data.iter_mut() {
-        *v = f64::from_bits(rm_key(*v));
-    }
-    if !small {
-        let mut buf = RmBytes(scratch);
-        rm_merge_all(data, &mut ends, runs, &mut buf);
-    } else {
-        let mut buf = [0u64; 16384];
-        rm_merge_all(data, &mut ends, runs, &mut buf[..]);
-    }
-    for v in data.iter_mut() {
-        *v = rm_unkey(v.to_bits());
-    }
-    true
-}
-
-fn rm_merge_all<B: RmBuf + ?Sized>(data: &mut [f64], ends: &mut [usize; 18], mut runs: usize, buf: &mut B) {
-    while runs > 1 {
-        let mut next = 0;
-        let mut r = 0;
-        let mut lo = 0;
-        while r + 1 < runs {
-            let mid = ends[r + 1];
-            let hi = ends[r + 2];
-            rm_merge(&mut data[lo..hi], mid - lo, buf);
-            next += 1;
-            ends[next] = hi;
-            lo = hi;
-            r += 2;
-        }
-        if r < runs {
-            next += 1;
-            ends[next] = data.len();
-        }
-        runs = next;
-    }
-}
-
-fn rm_merge<B: RmBuf + ?Sized>(data: &mut [f64], mid: usize, buf: &mut B) {
-    let cap = buf.cap();
-    let mut stack = [(0usize, 0usize, 0usize); 128];
-    stack[0] = (0, mid, data.len());
-    let mut sp = 1;
-    while sp > 0 {
-        sp -= 1;
-        let (lo, mid, hi) = stack[sp];
-        if lo == mid || mid == hi || data[mid - 1].to_bits() <= data[mid].to_bits() {
-            continue;
-        }
-        let left_len = mid - lo;
-        let right_len = hi - mid;
-        if left_len <= right_len && left_len <= cap {
-            for i in 0..left_len {
-                buf.put(i, data[lo + i].to_bits());
-            }
-            let mut a = 0;
-            let mut b = mid;
-            let mut out = lo;
-            if rm_irregular(buf, left_len, data, mid, hi) {
-                while a < left_len && b < hi {
-                    let x = buf.get(a);
-                    let y = data[b].to_bits();
-                    let right = y < x;
-                    data[out] = f64::from_bits(if right { y } else { x });
-                    b += right as usize;
-                    a += (!right) as usize;
-                    out += 1;
-                }
-            } else {
-                while a < left_len && b < hi {
-                    let x = buf.get(a);
-                    let y = data[b].to_bits();
-                    if y < x {
-                        data[out] = f64::from_bits(y);
-                        b += 1;
-                    } else {
-                        data[out] = f64::from_bits(x);
-                        a += 1;
-                    }
-                    out += 1;
-                }
-            }
-            while a < left_len {
-                data[out] = f64::from_bits(buf.get(a));
-                a += 1;
-                out += 1;
-            }
-            continue;
-        }
-        if right_len <= cap {
-            for i in 0..right_len {
-                buf.put(i, data[mid + i].to_bits());
-            }
-            let mut a = mid;
-            let mut b = right_len;
-            let mut out = hi;
-            if rm_irregular_rev(buf, right_len, data, lo, mid) {
-                while a > lo && b > 0 {
-                    out -= 1;
-                    let x = data[a - 1].to_bits();
-                    let y = buf.get(b - 1);
-                    let left = x > y;
-                    data[out] = f64::from_bits(if left { x } else { y });
-                    a -= left as usize;
-                    b -= (!left) as usize;
-                }
-            } else {
-                while a > lo && b > 0 {
-                    out -= 1;
-                    let x = data[a - 1].to_bits();
-                    let y = buf.get(b - 1);
-                    if x > y {
-                        a -= 1;
-                        data[out] = f64::from_bits(x);
-                    } else {
-                        b -= 1;
-                        data[out] = f64::from_bits(y);
-                    }
-                }
-            }
-            while b > 0 {
-                out -= 1;
-                b -= 1;
-                data[out] = f64::from_bits(buf.get(b));
-            }
-            continue;
-        }
-        let (first, second);
-        if left_len > right_len {
-            first = lo + left_len / 2;
-            let pivot = data[first].to_bits();
-            let mut a = mid;
-            let mut b = hi;
-            while a < b {
-                let m = a + (b - a) / 2;
-                if data[m].to_bits() < pivot { a = m + 1; } else { b = m; }
-            }
-            second = a;
-        } else {
-            second = mid + right_len / 2;
-            let pivot = data[second].to_bits();
-            let mut a = lo;
-            let mut b = mid;
-            while a < b {
-                let m = a + (b - a) / 2;
-                if data[m].to_bits() <= pivot { a = m + 1; } else { b = m; }
-            }
-            first = a;
-        }
-        data[first..second].rotate_left(mid - first);
-        let new_mid = first + (second - mid);
-        if second > new_mid && hi > second {
-            stack[sp] = (new_mid, second, hi);
-            sp += 1;
-        }
-        if first > lo && new_mid > first {
-            stack[sp] = (lo, first, new_mid);
-            sp += 1;
-        }
-    }
-}
-
-/// Simulates the first merge steps: periodic take patterns (identical or
-/// interleaved runs at any merge level) suit a branchy loop, irregular ones
-/// a branchless loop.
-#[inline(always)]
-fn rm_verdict(f: &[usize; 4], steps: usize) -> bool {
-    steps >= 64 && !f.iter().any(|&x| x * 8 <= steps || x * 8 >= steps * 7)
-}
-
-fn rm_irregular<B: RmBuf + ?Sized>(buf: &B, al: usize, data: &[f64], mut b: usize, hi: usize) -> bool {
-    let mut a = 0;
-    let mut hist = 0u32;
-    let mut f = [0usize; 4];
-    let mut steps = 0;
-    while steps < 2048 && a < al && b < hi {
-        let right = data[b].to_bits() < buf.get(a);
-        let r = right as u32;
-        f[0] += (r ^ (hist & 1)) as usize;
-        f[1] += (r ^ ((hist >> 1) & 1)) as usize;
-        f[2] += (r ^ ((hist >> 3) & 1)) as usize;
-        f[3] += (r ^ ((hist >> 7) & 1)) as usize;
-        hist = (hist << 1) | r;
-        b += right as usize;
-        a += (!right) as usize;
-        steps += 1;
-    }
-    rm_verdict(&f, steps)
-}
-
-fn rm_irregular_rev<B: RmBuf + ?Sized>(buf: &B, mut b: usize, data: &[f64], lo: usize, mut a: usize) -> bool {
-    let mut hist = 0u32;
-    let mut f = [0usize; 4];
-    let mut steps = 0;
-    while steps < 2048 && a > lo && b > 0 {
-        let left = data[a - 1].to_bits() > buf.get(b - 1);
-        let r = left as u32;
-        f[0] += (r ^ (hist & 1)) as usize;
-        f[1] += (r ^ ((hist >> 1) & 1)) as usize;
-        f[2] += (r ^ ((hist >> 3) & 1)) as usize;
-        f[3] += (r ^ ((hist >> 7) & 1)) as usize;
-        hist = (hist << 1) | r;
-        a -= left as usize;
-        b -= (!left) as usize;
-        steps += 1;
-    }
-    rm_verdict(&f, steps)
 }
