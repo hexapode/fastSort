@@ -4,10 +4,19 @@
 
 #[inline(never)]
 pub fn sort_float_1m_1k(data: &mut [f64], scratch: &mut [u8]) {
-    if data.len() < 2 {
+    if data.len() < 2 || fo_ordered(data) {
         return;
     }
-    if fo_ordered(data) {
+    // Runs first, in a small frame: the general path's frame is large.
+    if seq_runs_f::<16384>(data) {
+        return;
+    }
+    sort_body(data, scratch);
+}
+
+#[inline(never)]
+fn sort_body(data: &mut [f64], scratch: &mut [u8]) {
+    if data.len() < 2 {
         return;
     }
     if data.len() >= 4096 && data.len() <= u32::MAX as usize && count_small_alphabet(data) {
@@ -656,4 +665,188 @@ fn fo_ordered(data: &mut [f64]) -> bool {
         return true;
     }
     false
+}
+
+#[inline(always)]
+fn sq_key(x: f64) -> u64 {
+    let bits = x.to_bits();
+    bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn sq_dec(k: u64) -> f64 {
+    f64::from_bits(k ^ ((((k as i64) >> 63) as u64 ^ u64::MAX) | (1u64 << 63)))
+}
+
+/// Backward merge of encoded data[..i0] with buf[..t] into data[..i0 + t].
+#[inline(always)]
+fn sq_merge_back(data: &mut [f64], buf: &[f64], i0: usize, t: usize) {
+    let mut i = i0;
+    let mut j = t;
+    loop {
+        // Each step consumes one key, so this many steps exhaust neither side.
+        let steps = i.min(j);
+        if steps == 0 {
+            break;
+        }
+        for _ in 0..steps {
+            let a = data[i - 1].to_bits();
+            let b = buf[j - 1].to_bits();
+            let ta = a > b;
+            let v = if ta { a } else { b };
+            data[i + j - 1] = f64::from_bits(v);
+            i -= ta as usize;
+            j -= 1 - ta as usize;
+        }
+    }
+    for q in 0..j {
+        data[q] = buf[q];
+    }
+}
+
+/// A few ascending runs whose later runs fit a stack buffer (sawtooth,
+/// sorted runs), or a long sorted prefix with a short tail (append): merge
+/// each later run into the growing prefix from the back.
+#[inline(never)]
+fn seq_runs_f<const CAP: usize>(data: &mut [f64]) -> bool {
+    let n = data.len();
+    if n < 4096 {
+        return false;
+    }
+    // Sampled adjacent pairs: random-like inputs show many descents.
+    let step = (n - 1) / 64;
+    let mut desc = 0;
+    for q in 0..64 {
+        let p = q * step;
+        desc += (sq_key(data[p + 1]) < sq_key(data[p])) as usize;
+    }
+    if desc > 8 {
+        return false;
+    }
+    const MAXR: usize = 16;
+    let mut bounds = [0usize; MAXR + 1];
+    let mut runs = 0;
+    let mut s = 0;
+    let mut tail = false;
+    while s < n {
+        if runs == MAXR {
+            if n - bounds[1] <= CAP && bounds[1] * 4 >= n * 3 {
+                tail = true;
+                break;
+            }
+            return false;
+        }
+        let mut e = s + 1;
+        let mut prev = sq_key(data[s]);
+        while e < n {
+            let k = sq_key(data[e]);
+            if k < prev {
+                break;
+            }
+            prev = k;
+            e += 1;
+        }
+        if runs > 0 && e - s > CAP {
+            return false;
+        }
+        bounds[runs] = s;
+        runs += 1;
+        s = e;
+    }
+    if tail {
+        let i0 = bounds[1];
+        for x in data[..i0].iter_mut() {
+            *x = f64::from_bits(sq_key(*x));
+        }
+        seq_tail_f::<CAP>(data, i0);
+    } else {
+        bounds[runs] = n;
+        if runs == 1 {
+            return true;
+        }
+        for x in data[..bounds[1]].iter_mut() {
+            *x = f64::from_bits(sq_key(*x));
+        }
+        seq_merge_f::<CAP>(data, &bounds[..runs + 1]);
+    }
+    for x in data.iter_mut() {
+        *x = sq_dec(x.to_bits());
+    }
+    true
+}
+
+#[inline(never)]
+fn seq_merge_f<const CAP: usize>(data: &mut [f64], bounds: &[usize]) {
+    let z = data[0];
+    let mut buf = [z; CAP];
+    for r in 1..bounds.len() - 1 {
+        let (lo, hi) = (bounds[r], bounds[r + 1]);
+        let t = hi - lo;
+        // Encoding on the copy keeps it a transform, not a byte memcpy.
+        for (d, &x) in buf[..t].iter_mut().zip(data[lo..hi].iter()) {
+            *d = f64::from_bits(sq_key(x));
+        }
+        sq_merge_back(data, &buf, lo, t);
+    }
+}
+
+/// Raw (unencoded) tail data[i0..]: LSD-radix its keys into `buf` using the
+/// tail region as the other buffer, then merge it in from the back.
+#[inline(never)]
+fn seq_tail_f<const CAP: usize>(data: &mut [f64], i0: usize) {
+    let n = data.len();
+    let t = n - i0;
+    for x in data[i0..].iter_mut() {
+        *x = f64::from_bits(sq_key(*x));
+    }
+    let mut tmin = u64::MAX;
+    let mut tmax = 0u64;
+    for x in &data[i0..] {
+        let k = x.to_bits();
+        tmin = tmin.min(k);
+        tmax = tmax.max(k);
+    }
+    let span = tmax - tmin;
+    let bits = 64 - span.leading_zeros() as usize;
+    let mut passes = ((bits + 10) / 11).max(1);
+    if passes % 2 == 0 {
+        passes += 1;
+    }
+    let w = (bits + passes - 1) / passes;
+    let mask = (1u64 << w) - 1;
+    let z = data[0];
+    let mut buf = [z; CAP];
+    let mut in_buf = false;
+    for p in 0..passes {
+        let shift = p * w;
+        let mut cnt = [0u32; 2048];
+        let (_, tl) = data.split_at_mut(i0);
+        {
+            let src: &[f64] = if in_buf { &buf[..t] } else { tl };
+            for x in src {
+                cnt[((x.to_bits() - tmin) >> shift & mask) as usize] += 1;
+            }
+        }
+        let mut sum = 0u32;
+        for c in cnt[..(mask as usize + 1)].iter_mut() {
+            let v = *c;
+            *c = sum;
+            sum += v;
+        }
+        if in_buf {
+            for &x in &buf[..t] {
+                let d = ((x.to_bits() - tmin) >> shift & mask) as usize;
+                tl[cnt[d] as usize] = x;
+                cnt[d] += 1;
+            }
+        } else {
+            for &x in tl.iter() {
+                let d = ((x.to_bits() - tmin) >> shift & mask) as usize;
+                buf[cnt[d] as usize] = x;
+                cnt[d] += 1;
+            }
+        }
+        in_buf = !in_buf;
+    }
+    sq_merge_back(data, &buf, i0, t);
 }
