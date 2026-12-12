@@ -7,11 +7,7 @@ pub fn sort_float_1m_10k(data: &mut [f64], scratch: &mut [u8]) {
     if data.len() < 2 {
         return;
     }
-    if data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt()) {
-        return;
-    }
-    if data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_lt()) {
-        data.reverse();
+    if fo_ordered(data) {
         return;
     }
     if data.len() >= 4096 && data.len() <= u32::MAX as usize && count_small_alphabet(data) {
@@ -664,4 +660,49 @@ fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
             *x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
         }
     }
+}
+
+// Blocked plain-f64 comparisons vectorize; the sign-bit OR rejects the one
+// pair plain comparison accepts but total order does not (+0.0 then -0.0
+// ascending, or -0.0 then +0.0 descending). NaNs fail and take the slow path.
+#[inline(always)]
+fn fo_pair<const DESC: bool>(x: f64, y: f64) -> (bool, u64) {
+    if DESC {
+        (x >= y, x.to_bits() & !y.to_bits())
+    } else {
+        (x <= y, y.to_bits() & !x.to_bits())
+    }
+}
+
+fn fo_run<const DESC: bool>(data: &[f64]) -> bool {
+    let mut start = 0;
+    while start + 32 < data.len() {
+        let block = &data[start..start + 33];
+        let mut ok = true;
+        let mut sign = 0u64;
+        for i in 0..32 {
+            let (o, s) = fo_pair::<DESC>(block[i], block[i + 1]);
+            ok &= o;
+            sign |= s;
+        }
+        if !ok || sign >> 63 != 0 {
+            return false;
+        }
+        start += 32;
+    }
+    data[start..].windows(2).all(|w| {
+        let (o, s) = fo_pair::<DESC>(w[0], w[1]);
+        o && s >> 63 == 0
+    })
+}
+
+fn fo_ordered(data: &mut [f64]) -> bool {
+    if fo_run::<false>(data) {
+        return true;
+    }
+    if fo_run::<true>(data) {
+        data.reverse();
+        return true;
+    }
+    false
 }
