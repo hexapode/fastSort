@@ -1498,7 +1498,7 @@ fn indirect<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) ->
     let n = data.len();
     for (dst, value) in refs.iter_mut().zip(data.iter()) { *dst = value; }
     // Each level leaves at most one pending sibling, with a depth cap of 20.
-    let mut tasks = [(0usize, 0usize, 0usize); 24];
+    let mut tasks = [(0usize, 0usize, 0usize); 48];
     tasks[0] = (0, n, 0);
     let mut used = 1;
     while used != 0 {
@@ -1513,23 +1513,50 @@ fn indirect<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) ->
             part.copy_from_slice(&small[..len]);
             continue;
         }
-        if depth >= 20 { return false; }
+        if depth >= 40 { return false; }
         let mid = len / 2;
-        if compare(part[mid], part[0]) == Ordering::Less { part.swap(mid, 0); }
-        if compare(part[len-1], part[mid]) == Ordering::Less {
-            part.swap(len-1, mid);
+        if len >= 64 {
+            let st = len / 8;
+            let a = med3r(part, 0, st, 2 * st, compare);
+            let b = med3r(part, mid - st, mid, mid + st, compare);
+            let c = med3r(part, len - 1 - 2 * st, len - 1 - st, len - 1, compare);
+            let m = med3r(part, a, b, c, compare);
+            part.swap(0, m);
+        } else {
             if compare(part[mid], part[0]) == Ordering::Less { part.swap(mid, 0); }
+            if compare(part[len-1], part[mid]) == Ordering::Less {
+                part.swap(len-1, mid);
+                if compare(part[mid], part[0]) == Ordering::Less { part.swap(mid, 0); }
+            }
+            part.swap(0, mid);
         }
-        part.swap(0, mid);
         let pivot = part[0];
-        let mut left = 1;
         // Swapping two high references is harmless. Only a low one grows
         // the left partition. The pivot stays at zero throughout the pass.
-        for i in 1..len {
-            let less = compare(part[i], pivot) == Ordering::Less;
-            part.swap(i, left);
+        let mut left = lo + 1;
+        let mut i = lo + 1;
+        while i + 1 < hi {
+            let x = refs[i & 511];
+            let less = compare(x, pivot) == Ordering::Less;
+            refs[i & 511] = refs[left & 511];
+            refs[left & 511] = x;
+            left += less as usize;
+            let x = refs[(i + 1) & 511];
+            let less = compare(x, pivot) == Ordering::Less;
+            refs[(i + 1) & 511] = refs[left & 511];
+            refs[left & 511] = x;
+            left += less as usize;
+            i += 2;
+        }
+        if i < hi {
+            let x = refs[i & 511];
+            let less = compare(x, pivot) == Ordering::Less;
+            refs[i & 511] = refs[left & 511];
+            refs[left & 511] = x;
             left += less as usize;
         }
+        let left = left - lo;
+        let part = &mut refs[lo..hi];
         part.swap(0, left - 1);
         if left > 2 {
             tasks[used] = (lo, lo + left - 1, depth + 1);
@@ -1562,5 +1589,17 @@ fn apply_indices<T>(data: &mut [T], indices: &mut [u16; 512]) {
             at = next;
         }
         indices[at] = at as u16;
+    }
+}
+
+#[inline(always)]
+fn med3r<T, F: FnMut(&T, &T) -> Ordering>(p: &[&T], a: usize, b: usize, c: usize, compare: &mut F) -> usize {
+    let ab = compare(p[a], p[b]) == Ordering::Less;
+    let ac = compare(p[a], p[c]) == Ordering::Less;
+    let bc = compare(p[b], p[c]) == Ordering::Less;
+    if ab == ac {
+        if ab == bc { b } else { c }
+    } else {
+        a
     }
 }
