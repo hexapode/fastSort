@@ -1029,13 +1029,10 @@ fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
                 while a < len && b < hi {
                     let x = read16(spare, a);
                     let y = read16(indices, b);
-                    if compare(&data[x], &data[y]) != Ordering::Greater {
-                        write16(indices, dest, x);
-                        a += 1;
-                    } else {
-                        write16(indices, dest, y);
-                        b += 1;
-                    }
+                    let take_left = compare(&data[x], &data[y]) != Ordering::Greater;
+                    write16(indices, dest, if take_left { x } else { y });
+                    a += take_left as usize;
+                    b += (!take_left) as usize;
                     dest += 1;
                 }
                 while a < len {
@@ -1051,13 +1048,10 @@ fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
                     let x = read16(indices, a - 1);
                     let y = read16(spare, b - 1);
                     dest -= 1;
-                    if compare(&data[x], &data[y]) == Ordering::Greater {
-                        write16(indices, dest, x);
-                        a -= 1;
-                    } else {
-                        write16(indices, dest, y);
-                        b -= 1;
-                    }
+                    let take_left = compare(&data[x], &data[y]) == Ordering::Greater;
+                    write16(indices, dest, if take_left { x } else { y });
+                    a -= take_left as usize;
+                    b -= (!take_left) as usize;
                 }
                 while b > 0 {
                     b -= 1;
