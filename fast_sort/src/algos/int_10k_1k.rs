@@ -5,6 +5,9 @@
 
 #[inline(never)]
 pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8]) {
+    if repeated_scan_i(data) {
+        return;
+    }
     if data.len() < 2 || is_ordered_blk::<false>(data) {
         return;
     }
@@ -442,4 +445,85 @@ fn append_tail<const CAP: usize>(data: &mut [i64]) -> bool {
     }
     data[..j].copy_from_slice(&buf[..j]);
     true
+}
+
+/// Ascending runs that all repeat the first run (the last may be a prefix of it):
+/// the merge writes each first-run key once per run that contains it. Verified
+/// bitwise, then expanded in place from the back (output start of key p is at least
+/// p, so unread keys are never overwritten).
+#[inline(never)]
+fn repeated_runs_i(data: &mut [i64], bounds: &[usize]) -> bool {
+    let runs = bounds.len() - 1;
+    let n = data.len();
+    let len = bounds[1];
+    if runs < 2 || len == 0 {
+        return false;
+    }
+    for r in 1..runs {
+        if bounds[r] != r * len {
+            return false;
+        }
+    }
+    let last = n - bounds[runs - 1];
+    if last > len {
+        return false;
+    }
+    let (head, rest) = data.split_at(len);
+    for c in rest.chunks(len) {
+        if c.iter().zip(head.iter()).any(|(a, b)| a != b) {
+            return false;
+        }
+    }
+    // Keys p < last appear `runs` times, the rest `runs - 1` times.
+    let full = runs;
+    let mut p = len;
+    while p > 0 {
+        p -= 1;
+        let v = data[p];
+        let (start, cnt) = if p < last {
+            (p * full, full)
+        } else {
+            (last * full + (p - last) * (full - 1), full - 1)
+        };
+        for o in data[start..start + cnt].iter_mut() {
+            *o = v;
+        }
+    }
+    true
+}
+
+/// Inputs made of r <= 16 copies of one ascending run (the last may be cut short):
+/// probe the r candidate periods ceil(n / r) at their boundary (descent onto a copy
+/// of the first key), check the first run ascends, then `repeated_runs_i` verifies
+/// every copy and expands in place.
+#[inline(never)]
+fn repeated_scan_i(data: &mut [i64]) -> bool {
+    let n = data.len();
+    if n < 64 {
+        return false;
+    }
+    let first = data[0];
+    let mut len = 0;
+    // Shortest candidate period first: a multiple of the true period also lands
+    // on a copy of the first key but its first "run" does not ascend.
+    for r in (2..=16).rev() {
+        let l = (n + r - 1) / r;
+        if data[l] == first && data[l] < data[l - 1] {
+            len = l;
+            break;
+        }
+    }
+    if len == 0 || data[..len].windows(2).any(|p| p[1] < p[0]) {
+        return false;
+    }
+    let mut bounds = [0usize; 18];
+    let mut runs = 0;
+    let mut s = 0;
+    while s < n {
+        bounds[runs] = s;
+        runs += 1;
+        s = (s + len).min(n);
+    }
+    bounds[runs] = n;
+    repeated_runs_i(data, &bounds[..runs + 1])
 }
