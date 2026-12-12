@@ -5,10 +5,10 @@
 
 #[inline(never)]
 pub fn sort_int_10k_10k(data: &mut [i64], _scratch: &mut [u8]) {
-    if data.len() < 2 || data.windows(2).all(|p| p[0] <= p[1]) {
+    if data.len() < 2 || is_ordered_blk::<false>(data) {
         return;
     }
-    if data.windows(2).all(|p| p[0] >= p[1]) {
+    if is_ordered_blk::<true>(data) {
         data.reverse();
         return;
     }
@@ -327,4 +327,22 @@ fn min_max(data: &[i64]) -> (i64, i64) {
         if a > mx0 { mx0 = a; }
     }
     (mn0.min(mn1), mx0.max(mx1))
+}
+
+// Check independent comparisons in blocks so the compiler can vectorize long
+// ordered stretches while random data still exits within the first block.
+fn is_ordered_blk<const DESC: bool>(data: &[i64]) -> bool {
+    let mut start = 0;
+    while start + 32 < data.len() {
+        let block = &data[start..start + 33];
+        let mut ordered = true;
+        for i in 0..32 {
+            ordered &= if DESC { block[i] >= block[i + 1] } else { block[i] <= block[i + 1] };
+        }
+        if !ordered {
+            return false;
+        }
+        start += 32;
+    }
+    data[start..].windows(2).all(|w| if DESC { w[0] >= w[1] } else { w[0] <= w[1] })
 }
