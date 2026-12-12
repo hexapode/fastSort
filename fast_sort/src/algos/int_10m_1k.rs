@@ -17,10 +17,10 @@ pub fn sort_int_10m_1k(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
     // Fast vectorized sorted / reversed check (exits at i=1 on random data in ~2ns)
-    if data[0] <= data[1] && data.windows(2).all(|p| p[0] <= p[1]) {
+    if data[0] <= data[1] && is_ordered_blk::<false>(data) {
         return;
     }
-    if data[0] >= data[1] && data.windows(2).all(|p| p[0] >= p[1]) {
+    if data[0] >= data[1] && is_ordered_blk::<true>(data) {
         data.reverse();
         return;
     }
@@ -598,4 +598,22 @@ fn place_dense_permutation(data: &mut [i64], min: i64) -> bool {
         }
     }
     true
+}
+
+// Check independent comparisons in blocks so the compiler can vectorize long
+// ordered stretches while random data still exits within the first block.
+fn is_ordered_blk<const DESC: bool>(data: &[i64]) -> bool {
+    let mut start = 0;
+    while start + 32 < data.len() {
+        let block = &data[start..start + 33];
+        let mut ordered = true;
+        for i in 0..32 {
+            ordered &= if DESC { block[i] >= block[i + 1] } else { block[i] <= block[i + 1] };
+        }
+        if !ordered {
+            return false;
+        }
+        start += 32;
+    }
+    data[start..].windows(2).all(|w| if DESC { w[0] >= w[1] } else { w[0] <= w[1] })
 }
