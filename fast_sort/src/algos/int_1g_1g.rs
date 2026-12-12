@@ -121,6 +121,10 @@ pub fn sort_int_1g_1g(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
 
+    // Wide keys: one top-digit scatter into scratch, then cache-resident
+    // per-bucket MSD instead of six full-array LSD passes.
+    mo_sort(data, scratch);
+    return;
     // Six 11-bit digits cover all 64 signed-key bits.
     let first_u = (data[0] as u64) ^ (1u64 << 63);
     let mut diff_mask = 0u64;
@@ -585,4 +589,101 @@ fn dense_permutation_rejects_cross_lane_duplicates() {
         }
     }
     assert_eq!(out, data.len());
+}
+
+#[inline(always)]
+fn mo_get(s: &[u8], i: usize) -> u64 {
+    u64::from_ne_bytes(s[i * 8..i * 8 + 8].try_into().unwrap())
+}
+
+#[inline(always)]
+fn mo_put(s: &mut [u8], i: usize, v: u64) {
+    s[i * 8..i * 8 + 8].copy_from_slice(&v.to_ne_bytes());
+}
+
+/// Out-of-place MSD radix over sign-flipped keys: one scatter of the top
+/// varying 11 bits into caller scratch, then cache-resident recursion per
+/// bucket (copy back into scratch, scatter into place). Constant digits are
+/// skipped per bucket so duplicate-heavy buckets finish immediately.
+#[inline(never)]
+fn mo_sort(data: &mut [i64], scratch: &mut [u8]) {
+    let n = data.len();
+    let first = data[0] as u64 ^ (1 << 63);
+    let mut diff = 0u64;
+    for &x in data.iter() {
+        diff |= (x as u64 ^ (1 << 63)) ^ first;
+    }
+    if diff == 0 {
+        return;
+    }
+    let s = &mut scratch[..n * 8];
+    for (d, &x) in s.chunks_exact_mut(8).zip(data.iter()) {
+        d.copy_from_slice(&(x as u64 ^ (1 << 63)).to_ne_bytes());
+    }
+    mo_level(s, data, 0, n, diff);
+}
+
+fn mo_level(src: &mut [u8], dst: &mut [i64], lo: usize, hi: usize, diff: u64) {
+    // src[lo..hi] holds the keys of this bucket; result goes to dst[lo..hi].
+    let top = 63 - diff.leading_zeros() as usize;
+    let bits = 8;
+    let shift = if top + 1 >= bits { top + 1 - bits } else { 0 };
+    let mask = (1u64 << bits) - 1;
+    let mut counts = [0u32; 2048];
+    for i in lo..hi {
+        counts[((mo_get(src, i) >> shift) & mask) as usize] += 1;
+    }
+    let mut offs = [0u32; 2048];
+    let mut sum = lo as u32;
+    for b in 0..=(mask as usize) {
+        offs[b] = sum;
+        sum += counts[b];
+    }
+    let starts = offs;
+    for i in lo..hi {
+        let k = mo_get(src, i);
+        let b = ((k >> shift) & mask) as usize;
+        dst[offs[b] as usize] = (k ^ (1 << 63)) as i64;
+        offs[b] += 1;
+    }
+    if shift == 0 {
+        return;
+    }
+    let low = (1u64 << shift) - 1;
+    for b in 0..=(mask as usize) {
+        let s = starts[b] as usize;
+        let e = s + counts[b] as usize;
+        let len = e - s;
+        if len < 2 {
+            continue;
+        }
+        if len <= 32 {
+            mo_insertion(&mut dst[s..e]);
+            continue;
+        }
+        let f = dst[s] as u64;
+        let mut d = 0u64;
+        for i in s..e {
+            let k = dst[i] as u64;
+            d |= k ^ f;
+            mo_put(src, i, k ^ (1 << 63));
+        }
+        d &= low;
+        if d == 0 {
+            continue;
+        }
+        mo_level(src, dst, s, e, d);
+    }
+}
+
+fn mo_insertion(a: &mut [i64]) {
+    for i in 1..a.len() {
+        let v = a[i];
+        let mut j = i;
+        while j > 0 && a[j - 1] > v {
+            a[j] = a[j - 1];
+            j -= 1;
+        }
+        a[j] = v;
+    }
 }
