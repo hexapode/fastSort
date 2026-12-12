@@ -23,7 +23,7 @@
     "float_1m_1k": { "score": 11531363565.000000, "hash": "532f567ee5a4f88a2017a149d8ff1d18", "wall_secs": 111.19 },
     "float_1m_1m": { "score": 9578420065.000000, "hash": "9176707eb9d4c5565816a383cda4b507", "wall_secs": 100.64 },
     "int_100k_100k": { "score": 525121814.000000, "hash": "44c80dc222ff923a17addf71ee60744b", "wall_secs": 7.23 },
-    "int_100k_10k": { "score": 625679473.000000, "hash": "85d2583933c2a6a0b61f16d2a4be3001", "wall_secs": 8.19 },
+    "int_100k_10k": { "score": 477391359.000000, "hash": "49667b31750511b0672fe956ca0873de", "wall_secs": 7.01 },
     "int_100k_1k": { "score": 477386189.000000, "hash": "ff86a750fb0cd1314fbfc413630a8d18", "wall_secs": 6.88 },
     "int_10k_10k": { "score": 358312832.000000, "hash": "93a5020d77383ff857057719352926f1", "wall_secs": 6.16 },
     "int_10k_1k": { "score": 532156145.000000, "hash": "706d82a3f8468d303ceed2424b63b1f0", "wall_secs": 6.16 },
