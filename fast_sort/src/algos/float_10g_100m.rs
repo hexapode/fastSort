@@ -938,14 +938,29 @@ fn rm_merge<B: RmBuf + ?Sized>(data: &mut [f64], mid: usize, buf: &mut B) {
             let mut a = 0;
             let mut b = mid;
             let mut out = lo;
-            while a < left_len && b < hi {
-                let x = buf.get(a);
-                let y = data[b].to_bits();
-                let right = y < x;
-                data[out] = f64::from_bits(if right { y } else { x });
-                b += right as usize;
-                a += (!right) as usize;
-                out += 1;
+            if rm_irregular(buf, left_len, data, mid, hi) {
+                while a < left_len && b < hi {
+                    let x = buf.get(a);
+                    let y = data[b].to_bits();
+                    let right = y < x;
+                    data[out] = f64::from_bits(if right { y } else { x });
+                    b += right as usize;
+                    a += (!right) as usize;
+                    out += 1;
+                }
+            } else {
+                while a < left_len && b < hi {
+                    let x = buf.get(a);
+                    let y = data[b].to_bits();
+                    if y < x {
+                        data[out] = f64::from_bits(y);
+                        b += 1;
+                    } else {
+                        data[out] = f64::from_bits(x);
+                        a += 1;
+                    }
+                    out += 1;
+                }
             }
             while a < left_len {
                 data[out] = f64::from_bits(buf.get(a));
@@ -961,14 +976,29 @@ fn rm_merge<B: RmBuf + ?Sized>(data: &mut [f64], mid: usize, buf: &mut B) {
             let mut a = mid;
             let mut b = right_len;
             let mut out = hi;
-            while a > lo && b > 0 {
-                out -= 1;
-                let x = data[a - 1].to_bits();
-                let y = buf.get(b - 1);
-                let left = x > y;
-                data[out] = f64::from_bits(if left { x } else { y });
-                a -= left as usize;
-                b -= (!left) as usize;
+            if rm_irregular_rev(buf, right_len, data, lo, mid) {
+                while a > lo && b > 0 {
+                    out -= 1;
+                    let x = data[a - 1].to_bits();
+                    let y = buf.get(b - 1);
+                    let left = x > y;
+                    data[out] = f64::from_bits(if left { x } else { y });
+                    a -= left as usize;
+                    b -= (!left) as usize;
+                }
+            } else {
+                while a > lo && b > 0 {
+                    out -= 1;
+                    let x = data[a - 1].to_bits();
+                    let y = buf.get(b - 1);
+                    if x > y {
+                        a -= 1;
+                        data[out] = f64::from_bits(x);
+                    } else {
+                        b -= 1;
+                        data[out] = f64::from_bits(y);
+                    }
+                }
             }
             while b > 0 {
                 out -= 1;
@@ -1010,4 +1040,51 @@ fn rm_merge<B: RmBuf + ?Sized>(data: &mut [f64], mid: usize, buf: &mut B) {
             sp += 1;
         }
     }
+}
+
+/// Simulates the first merge steps: periodic take patterns (identical or
+/// interleaved runs at any merge level) suit a branchy loop, irregular ones
+/// a branchless loop.
+#[inline(always)]
+fn rm_verdict(f: &[usize; 4], steps: usize) -> bool {
+    steps >= 64 && !f.iter().any(|&x| x * 8 <= steps || x * 8 >= steps * 7)
+}
+
+fn rm_irregular<B: RmBuf + ?Sized>(buf: &B, al: usize, data: &[f64], mut b: usize, hi: usize) -> bool {
+    let mut a = 0;
+    let mut hist = 0u32;
+    let mut f = [0usize; 4];
+    let mut steps = 0;
+    while steps < 2048 && a < al && b < hi {
+        let right = data[b].to_bits() < buf.get(a);
+        let r = right as u32;
+        f[0] += (r ^ (hist & 1)) as usize;
+        f[1] += (r ^ ((hist >> 1) & 1)) as usize;
+        f[2] += (r ^ ((hist >> 3) & 1)) as usize;
+        f[3] += (r ^ ((hist >> 7) & 1)) as usize;
+        hist = (hist << 1) | r;
+        b += right as usize;
+        a += (!right) as usize;
+        steps += 1;
+    }
+    rm_verdict(&f, steps)
+}
+
+fn rm_irregular_rev<B: RmBuf + ?Sized>(buf: &B, mut b: usize, data: &[f64], lo: usize, mut a: usize) -> bool {
+    let mut hist = 0u32;
+    let mut f = [0usize; 4];
+    let mut steps = 0;
+    while steps < 2048 && a > lo && b > 0 {
+        let left = data[a - 1].to_bits() > buf.get(b - 1);
+        let r = left as u32;
+        f[0] += (r ^ (hist & 1)) as usize;
+        f[1] += (r ^ ((hist >> 1) & 1)) as usize;
+        f[2] += (r ^ ((hist >> 3) & 1)) as usize;
+        f[3] += (r ^ ((hist >> 7) & 1)) as usize;
+        hist = (hist << 1) | r;
+        a -= left as usize;
+        b -= (!left) as usize;
+        steps += 1;
+    }
+    rm_verdict(&f, steps)
 }
