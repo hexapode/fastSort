@@ -718,6 +718,9 @@ fn bucket_sort(data: &mut [f64], sb: &mut [u8]) -> bool {
     }
     let mn = if mn1 < mn0 { mn1 } else { mn0 };
     let mx = if mx1 > mx0 { mx1 } else { mx0 };
+    if arith_place(data, sb, mn, mx) {
+        return true;
+    }
     let mut scale = (B - 1) as f64 / (mx - mn);
     if !(scale < 1e300) {
         scale = 0.0;
@@ -829,4 +832,55 @@ fn far_ordered(data: &[f64]) -> bool {
         ok &= !data[p].total_cmp(&data[p + gap]).is_gt();
     }
     ok
+}
+
+/// Keys forming an arithmetic progression (a permutation of evenly spaced values)
+/// interpolate to distinct integer slots; place each directly. A collision or
+/// out-of-range slot leaves data untouched and returns false.
+#[inline(never)]
+fn arith_place(data: &mut [f64], sb: &mut [u8], mn: f64, mx: f64) -> bool {
+    const M: f64 = 4503599627370496.0;
+    let n = data.len();
+    if n > 131072 || !(mx > mn) || !arith_probe(data, mn, mx) {
+        return false;
+    }
+    let ps = (n - 1) as f64 / (mx - mn);
+    let off = M - mn * ps;
+    let mut bits = [0u64; 2048];
+    for &x in data.iter() {
+        let b = (x * ps + off).to_bits();
+        let k = (b & 0xF_FFFF_FFFF_FFFF) as usize;
+        if k >= n || b >> 52 != 0x433 {
+            return false;
+        }
+        let m = 1u64 << (k & 63);
+        let w = &mut bits[k >> 6];
+        if *w & m != 0 {
+            return false;
+        }
+        *w |= m;
+        sb[k * 8..k * 8 + 8].copy_from_slice(&x.to_bits().to_le_bytes());
+    }
+    for (d, c) in data.iter_mut().zip(sb.chunks_exact(8)) {
+        *d = f64::from_bits(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+    }
+    true
+}
+
+#[inline(always)]
+fn arith_probe(data: &[f64], mn: f64, mx: f64) -> bool {
+    const M: f64 = 4503599627370496.0;
+    let n = data.len();
+    let ps = (n - 1) as f64 / (mx - mn);
+    let step = n / 16;
+    let mut i = 0;
+    while i < 16 {
+        let t = (data[i * step] - mn) * ps;
+        let d = t - ((t + M) - M);
+        if !(d < 1e-3 && d > -1e-3) {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
