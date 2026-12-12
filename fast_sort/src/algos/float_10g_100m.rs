@@ -4,6 +4,9 @@
 
 #[inline(never)]
 pub fn sort_float_10g_100m(data: &mut [f64], scratch: &mut [u8]) {
+    if arith_place_scale(data) {
+        return;
+    }
     let cap = scratch.len().min(10485760);
     let scratch = &mut scratch[..cap];
     if data.len() < 2 {
@@ -795,4 +798,134 @@ fn place_interpolated(data: &mut [f64]) -> bool {
         }
     }
     data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt())
+}
+
+/// Keys forming a permutation of evenly spaced values map to distinct integer slots.
+/// Gate: the smallest gap among the first 64 keys (all distinct) as the step, sampled
+/// keys at integer multiples of it spanning most of the slots; vectorized strict
+/// sorted/reversed exits. One pass over all slots: span exactly n - 1 steps and the
+/// slot sum of a permutation, checked before anything moves. Finally cycle each key into its slot,
+/// stopping on a duplicate (data stays a permutation of the input for the fallback).
+/// Every position ends holding the key of its own slot and the slot map is monotone,
+/// so a completed placement is sorted.
+#[inline(never)]
+fn arith_place_scale(data: &mut [f64]) -> bool {
+    const M: f64 = 4503599627370496.0;
+    const M15: f64 = 6755399441055744.0;
+    let n = data.len();
+    if n < 4096 || n > u32::MAX as usize {
+        return false;
+    }
+    let mut c = f64::INFINITY;
+    for w in data[..64].windows(2) {
+        let d = w[1] - w[0];
+        if !(d != 0.0) {
+            return false;
+        }
+        if d > 0.0 && d < c {
+            c = d;
+        }
+        if d < 0.0 && -d < c {
+            c = -d;
+        }
+    }
+    if !(c < f64::INFINITY) {
+        return false;
+    }
+    let inv = 1.0 / c;
+    let b0 = data[0];
+    let step = n / 16;
+    let mut lo = 0.0f64;
+    let mut hi = 0.0f64;
+    let mut i = 1;
+    while i < 16 {
+        let t = (data[i * step] - b0) * inv;
+        let d = t - ((t + M) - M);
+        if !(d < 1e-3 && d > -1e-3) {
+            return false;
+        }
+        if t < lo { lo = t; }
+        if t > hi { hi = t; }
+        i += 1;
+    }
+    if !(hi - lo > (n - n / 4) as f64) {
+        return false;
+    }
+    if data.windows(2).all(|p| p[0] < p[1]) {
+        return true;
+    }
+    if data.windows(2).all(|p| p[0] > p[1]) {
+        data.reverse();
+        return true;
+    }
+    // One pass over slots taken relative to data[0] (offset by n so every valid
+    // slot is non-negative): their min, max and sum. A permutation of n evenly
+    // spaced keys spans exactly n - 1 and sums to n * min + n (n - 1) / 2; this is
+    // checked before anything moves, so a duplicate cannot leave the input
+    // scrambled for the fallback.
+    let off = M15 + n as f64 - b0 * inv;
+    let base = M15.to_bits();
+    let mut s0 = 0u64;
+    let mut s1 = 0u64;
+    let mut lo0 = f64::INFINITY;
+    let mut lo1 = f64::INFINITY;
+    let mut hi0 = 0.0f64;
+    let mut hi1 = 0.0f64;
+    let mut it = data.chunks_exact(2);
+    for p in &mut it {
+        let a = p[0] * inv + off;
+        let b = p[1] * inv + off;
+        s0 = s0.wrapping_add(a.to_bits());
+        s1 = s1.wrapping_add(b.to_bits());
+        if a < lo0 { lo0 = a; }
+        if b < lo1 { lo1 = b; }
+        if a > hi0 { hi0 = a; }
+        if b > hi1 { hi1 = b; }
+    }
+    for &x in it.remainder() {
+        let a = x * inv + off;
+        s0 = s0.wrapping_add(a.to_bits());
+        if a < lo0 { lo0 = a; }
+        if a > hi0 { hi0 = a; }
+    }
+    if !(lo0 >= M15 && lo1 >= M15) {
+        return false;
+    }
+    let lo0 = lo0.to_bits().wrapping_sub(base);
+    let lo1 = lo1.to_bits().wrapping_sub(base);
+    let hi0 = hi0.to_bits().wrapping_sub(base);
+    let hi1 = hi1.to_bits().wrapping_sub(base);
+    let lo = lo0.min(lo1);
+    let hi = hi0.max(hi1);
+    let m = n as u64;
+    if hi.wrapping_sub(lo) != m - 1 || hi >= 4 * m {
+        return false;
+    }
+    let tri = if m % 2 == 0 { (m / 2) * (m - 1) } else { m * ((m - 1) / 2) };
+    // The sums ran over raw bits: subtract base once per key.
+    let sum = s0.wrapping_add(s1).wrapping_sub(m.wrapping_mul(base));
+    if sum != m.wrapping_mul(lo).wrapping_add(tri) {
+        return false;
+    }
+    let base = base + lo;
+    let lim = m;
+    for i in 0..n {
+        loop {
+            let x = data[i];
+            let k = (x * inv + off).to_bits().wrapping_sub(base);
+            if k as usize == i {
+                break;
+            }
+            if k >= lim {
+                return false;
+            }
+            let y = data[k as usize];
+            if (y * inv + off).to_bits().wrapping_sub(base) == k {
+                return false;
+            }
+            data[i] = y;
+            data[k as usize] = x;
+        }
+    }
+    true
 }
