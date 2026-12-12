@@ -1,3 +1,5 @@
+//! n in 33..=1280 (after ordered and small-alphabet probes): 1024-bucket linear-interpolation
+//! scatter of total-order keys into a stack buffer, SWAR u16 prefix sum, key insertion pass.
 //! In-place MSD radix sort over reversible IEEE-754 total-order keys.
 //! Bounded counting/insertion probes, run merging through caller scratch,
 //! and allocation-free radix partitioning with bounded task storage.
@@ -7,14 +9,14 @@ pub fn sort_float_10k_10k(data: &mut [f64], scratch: &mut [u8]) {
     if data.len() < 2 {
         return;
     }
-    if data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt()) {
-        return;
-    }
-    if data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_lt()) {
-        data.reverse();
+    if ordered_check(data) {
         return;
     }
     if data.len() >= 256 && data.len() <= u32::MAX as usize && count_small_alphabet(data) {
+        return;
+    }
+    if data.len() > 32 && data.len() <= 1280 {
+        bucket_sort(data);
         return;
     }
     let rough_tail = rough_tail(data);
@@ -670,5 +672,113 @@ fn buffered_radix(data: &mut [f64], scratch: &mut [u8], different: u64) {
         for (x, bytes) in data.iter_mut().zip(scratch.chunks_exact(8)) {
             *x = f64::from_bits(u64::from_ne_bytes(bytes.try_into().unwrap()));
         }
+    }
+}
+
+#[inline(always)]
+fn fkey(bits: u64) -> i64 {
+    let s = bits as i64;
+    s ^ (((s >> 63) as u64) >> 1) as i64
+}
+
+#[inline(always)]
+fn ordered_check(data: &mut [f64]) -> bool {
+    let mut prev = fkey(data[0].to_bits());
+    let mut asc = true;
+    for x in data[1..].iter() {
+        let k = fkey(x.to_bits());
+        if k < prev {
+            asc = false;
+            break;
+        }
+        prev = k;
+    }
+    if asc {
+        return true;
+    }
+    let mut prev = fkey(data[0].to_bits());
+    for x in data[1..].iter() {
+        let k = fkey(x.to_bits());
+        if k > prev {
+            return false;
+        }
+        prev = k;
+    }
+    data.reverse();
+    true
+}
+
+/// Linear-interpolation bucket scatter through a stack buffer, then a total_cmp-key
+/// insertion pass (always correct: buckets only need to be roughly monotone).
+#[inline(never)]
+fn bucket_sort(data: &mut [f64]) {
+    const B: usize = 1024;
+    const CAP: usize = 1280;
+    let n = data.len();
+    debug_assert!(n <= CAP);
+    let mut mn0 = data[0];
+    let mut mx0 = mn0;
+    let mut mn1 = mn0;
+    let mut mx1 = mn0;
+    let mut it = data.chunks_exact(2);
+    for c in &mut it {
+        let a = c[0];
+        let b = c[1];
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+        if b < mn1 { mn1 = b; }
+        if b > mx1 { mx1 = b; }
+    }
+    for &a in it.remainder() {
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+    }
+    let mn = if mn1 < mn0 { mn1 } else { mn0 };
+    let mx = if mx1 > mx0 { mx1 } else { mx0 };
+    let mut scale = (B - 1) as f64 / (mx - mn);
+    if !(scale < 1e300) {
+        scale = 0.0;
+    }
+    let off = 4503599627370496.0 - mn * scale;
+    let mut counts = [0u16; B];
+    for &x in data.iter() {
+        let k = (x * scale + off).to_bits() as usize & (B - 1);
+        counts[k] += 1;
+    }
+    let mut base = 0u64;
+    for c in counts.chunks_exact_mut(4) {
+        let w = (c[0] as u64) | (c[1] as u64) << 16 | (c[2] as u64) << 32 | (c[3] as u64) << 48;
+        let p = w.wrapping_mul(0x0001_0001_0001_0001);
+        let ex = (p - w).wrapping_add(base.wrapping_mul(0x0001_0001_0001_0001));
+        base += p >> 48;
+        c[0] = ex as u16;
+        c[1] = (ex >> 16) as u16;
+        c[2] = (ex >> 32) as u16;
+        c[3] = (ex >> 48) as u16;
+    }
+    let mut buf = [fkey(data[0].to_bits()); CAP];
+    for &x in data.iter() {
+        let k = (x * scale + off).to_bits() as usize & (B - 1);
+        let d = counts[k];
+        counts[k] = d.wrapping_add(1);
+        buf[d as usize] = fkey(x.to_bits());
+    }
+    let buf = &mut buf[..n];
+    let mut lastk = i64::MIN;
+    for i in 0..n {
+        let xk = buf[i];
+        if xk >= lastk {
+            lastk = xk;
+        } else {
+            let mut j = i;
+            while j > 0 && xk < buf[j - 1] {
+                buf[j] = buf[j - 1];
+                j -= 1;
+            }
+            buf[j] = xk;
+        }
+    }
+    for (d, &k) in data.iter_mut().zip(buf.iter()) {
+        *d = f64::from_bits(fkey(k as u64) as u64);
     }
 }
