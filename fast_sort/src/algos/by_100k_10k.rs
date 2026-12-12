@@ -941,8 +941,11 @@ fn merge_indices_u16<T, F: FnMut(&T, &T) -> Ordering, const N: usize>(
     compare: &mut F,
 ) {
     let n = data.len();
-    let mut indices = [0u16; N];
-    let mut spare = [0u16; N];
+    // Every entry is written before it is read; a runtime fill value turns
+    // the clear into vector stores instead of a per-byte memset.
+    let z = n as u16;
+    let mut indices = [z; N];
+    let mut spare = [z; N];
     runs = merge_pass_u16::<T, F, true>(data, &indices[..n], &mut spare[..n], ends, runs, compare);
     let mut flipped = true;
     while runs > 1 {
@@ -1034,7 +1037,8 @@ fn merge_pass_u16<T, F: FnMut(&T, &T) -> Ordering, const INITIAL: bool>(
 
 #[inline(never)]
 fn sample_sort_u16<T, F: FnMut(&T, &T) -> Ordering, const N: usize>(all: &mut [T], compare: &mut F) {
-    let mut indices = [0u16; N];
+    let z = all.len() as u16;
+    let mut indices = [z; N];
     let mut buckets = [0u8; N];
     let mut stack = [(0usize, 0usize, 0usize); 256];
     stack[0] = (0, all.len(), 6);
