@@ -17,7 +17,7 @@ fn decode(key: u64) -> u64 {
 }
 
 #[inline(never)]
-pub fn sort_float_1g_100m(data: &mut [f64], _scratch: &mut [u8]) {
+pub fn sort_float_1g_100m(data: &mut [f64], scratch: &mut [u8]) {
     let n = data.len();
     if n < 2 {
         return;
@@ -90,7 +90,7 @@ pub fn sort_float_1g_100m(data: &mut [f64], _scratch: &mut [u8]) {
 
     if lo == n {
         if runs > 1 {
-            merge_all_runs(data, &mut ends, runs);
+            merge_all_runs(data, &mut ends, runs, scratch);
         }
         decode_slice(data);
         return;
@@ -99,7 +99,7 @@ pub fn sort_float_1g_100m(data: &mut [f64], _scratch: &mut [u8]) {
     // Detect append_tail: >= 75% sorted prefix followed by disordered tail.
     if first_asc_end >= n - n / 4 && first_asc_end < n {
         sort_general(&mut data[first_asc_end..], 0);
-        merge_two(data, first_asc_end);
+        merge_two_s(data, first_asc_end, scratch);
         decode_slice(data);
         return;
     }
@@ -271,7 +271,7 @@ fn sort_general(data: &mut [f64], mut diff: u64) {
 }
 
 #[inline(never)]
-fn merge_all_runs(data: &mut [f64], ends: &mut [usize; 129], mut runs: usize) {
+fn merge_all_runs(data: &mut [f64], ends: &mut [usize; 129], mut runs: usize, scratch: &mut [u8]) {
     while runs > 1 {
         let mut next = 0;
         let mut r = 0;
@@ -279,7 +279,7 @@ fn merge_all_runs(data: &mut [f64], ends: &mut [usize; 129], mut runs: usize) {
         while r + 1 < runs {
             let mid = ends[r + 1];
             let hi = ends[r + 2];
-            merge_two(&mut data[lo..hi], mid - lo);
+            merge_two_s(&mut data[lo..hi], mid - lo, scratch);
             next += 1;
             ends[next] = hi;
             lo = hi;
@@ -872,4 +872,122 @@ fn place_interpolated(data: &mut [f64]) -> bool {
         }
     }
     data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt())
+}
+
+#[inline(always)]
+fn scr_get(s: &[u8], i: usize) -> u64 {
+    u64::from_ne_bytes(s[i * 8..i * 8 + 8].try_into().unwrap())
+}
+
+/// Merge with caller scratch as the side buffer; splits by rotation only when
+/// both halves exceed the scratch capacity. Keys are encoded total-order bits.
+#[inline(never)]
+fn merge_two_s(data: &mut [f64], mid: usize, scratch: &mut [u8]) {
+    let cap = scratch.len() / 8;
+    if cap < 32768 {
+        merge_two(data, mid);
+        return;
+    }
+    let mut stack = [(0usize, 0usize, 0usize); 128];
+    stack[0] = (0, mid, data.len());
+    let mut sp = 1;
+    while sp > 0 {
+        sp -= 1;
+        let (lo, mid, hi) = stack[sp];
+        if lo == mid || mid == hi || data[mid - 1].to_bits() <= data[mid].to_bits() {
+            continue;
+        }
+        let left_len = mid - lo;
+        let right_len = hi - mid;
+        if left_len <= right_len && left_len <= cap {
+            let buf = &mut scratch[..left_len * 8];
+            for (v, d) in data[lo..mid].iter().zip(buf.chunks_exact_mut(8)) {
+                d.copy_from_slice(&v.to_bits().to_ne_bytes());
+            }
+            let buf = &scratch[..left_len * 8];
+            let mut a = 0;
+            let mut b = mid;
+            let mut out = lo;
+            while a < left_len && b < hi {
+                let x = scr_get(buf, a);
+                let y = data[b].to_bits();
+                let right = y < x;
+                data[out] = f64::from_bits(if right { y } else { x });
+                b += right as usize;
+                a += (!right) as usize;
+                out += 1;
+            }
+            while a < left_len {
+                data[out] = f64::from_bits(scr_get(buf, a));
+                a += 1;
+                out += 1;
+            }
+            continue;
+        }
+        if right_len <= cap {
+            let buf = &mut scratch[..right_len * 8];
+            for (v, d) in data[mid..hi].iter().zip(buf.chunks_exact_mut(8)) {
+                d.copy_from_slice(&v.to_bits().to_ne_bytes());
+            }
+            let buf = &scratch[..right_len * 8];
+            let mut a = mid;
+            let mut b = right_len;
+            let mut out = hi;
+            while a > lo && b > 0 {
+                out -= 1;
+                let x = data[a - 1].to_bits();
+                let y = scr_get(buf, b - 1);
+                let left = x > y;
+                data[out] = f64::from_bits(if left { x } else { y });
+                a -= left as usize;
+                b -= (!left) as usize;
+            }
+            while b > 0 {
+                out -= 1;
+                b -= 1;
+                data[out] = f64::from_bits(scr_get(buf, b));
+            }
+            continue;
+        }
+        let (first, second);
+        if left_len > right_len {
+            first = lo + left_len / 2;
+            let pivot = data[first].to_bits();
+            let mut a = mid;
+            let mut b = hi;
+            while a < b {
+                let m = a + (b - a) / 2;
+                if data[m].to_bits() < pivot {
+                    a = m + 1;
+                } else {
+                    b = m;
+                }
+            }
+            second = a;
+        } else {
+            second = mid + right_len / 2;
+            let pivot = data[second].to_bits();
+            let mut a = lo;
+            let mut b = mid;
+            while a < b {
+                let m = a + (b - a) / 2;
+                if data[m].to_bits() <= pivot {
+                    a = m + 1;
+                } else {
+                    b = m;
+                }
+            }
+            first = a;
+        }
+        data[first..second].rotate_left(mid - first);
+        let new_mid = first + (second - mid);
+        if second > new_mid && hi > second {
+            stack[sp] = (new_mid, second, hi);
+            sp += 1;
+        }
+        if first > lo && new_mid > first {
+            stack[sp] = (lo, first, new_mid);
+            sp += 1;
+        }
+    }
 }
