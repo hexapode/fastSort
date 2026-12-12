@@ -169,15 +169,21 @@ fn count_small_range(data: &mut [i64], min: i64, bins: usize) {
 #[inline(never)]
 fn count_scratch(data: &mut [i64], scratch: &mut [u8], min: i64, bins: usize) {
     let counts = &mut scratch[..bins * 4];
-    counts.fill(0);
+    // Counts start at an opaque base (n <= u32::MAX, so wrapping recovers
+    // them exactly): the clear becomes vector stores, not a per-byte memset.
+    let z = data.len() as u32;
+    let zb = z.to_ne_bytes();
+    for c in counts.chunks_exact_mut(4) {
+        c.copy_from_slice(&zb);
+    }
     for &x in data.iter() {
         let at = (x as u64).wrapping_sub(min as u64) as usize * 4;
         let bytes: &mut [u8; 4] = (&mut counts[at..at + 4]).try_into().unwrap();
-        *bytes = (u32::from_ne_bytes(*bytes) + 1).to_ne_bytes();
+        *bytes = u32::from_ne_bytes(*bytes).wrapping_add(1).to_ne_bytes();
     }
     let mut rest = data;
     for (i, bytes) in counts.chunks_exact(4).enumerate() {
-        let count = u32::from_ne_bytes(bytes.try_into().unwrap()) as usize;
+        let count = u32::from_ne_bytes(bytes.try_into().unwrap()).wrapping_sub(z) as usize;
         let value = (min as u64).wrapping_add(i as u64) as i64;
         if count <= 2 && rest.len() >= 2 {
             rest[..2].fill(value);
