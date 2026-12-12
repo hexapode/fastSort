@@ -63,6 +63,17 @@ pub fn sort_int_1m_1m(data: &mut [i64], scratch: &mut [u8]) {
     if range == (n as u64 - 1) && n <= 131072 && dense_permutation(data, min) {
         return;
     }
+    // An OR-span of exactly n - 1 that is not a permutation (organ pipes over
+    // 0..=n/2) halves its counting table with the true range.
+    if range == (n as u64 - 1) && diff_hint == range {
+        min = data[0];
+        let mut max = data[0];
+        for &x in data.iter() {
+            min = min.min(x);
+            max = max.max(x);
+        }
+        range = (max as u64).wrapping_sub(min as u64);
+    }
     if range < 1024 && n <= u32::MAX as usize {
         count_small_range(data, min, range as usize + 1);
         return;
