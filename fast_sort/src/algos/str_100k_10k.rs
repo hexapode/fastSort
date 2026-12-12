@@ -3,8 +3,19 @@
 pub fn sort_str_100k_10k(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() > 2048 { fallback_sort(data, scratch); return; }
     if data.len() < 2 { return; }
-    let mut buffer = [""; 2048];
-    if data.len() >= 512 && template_sort(data, &mut buffer) {
+    // Stack buffers sized to the input class: the 1600-string target skips
+    // initializing a fifth of each 2048-entry buffer on every call.
+    if data.len() <= 1600 {
+        sort_body::<1600>(data, scratch);
+    } else {
+        sort_body::<2048>(data, scratch);
+    }
+}
+
+#[inline(always)]
+fn sort_body<const N: usize>(data: &mut [&str], scratch: &mut [u8]) {
+    let mut buffer = [""; N];
+    if data.len() >= 512 && template_sort::<N>(data, &mut buffer) {
         return;
     }
     let mut digits = [0u8; 2048];
@@ -334,7 +345,7 @@ fn tag(bytes: &[u8]) -> usize {
 }
 
 #[inline(never)]
-fn template_sort<'a>(data: &mut [&'a str], buffer: &mut [&'a str]) -> bool {
+fn template_sort<'a, const N: usize>(data: &mut [&'a str], buffer: &mut [&'a str]) -> bool {
     let mut lookup = [u8::MAX; 256];
     let mut groups = [Template::default(); 16];
     let mut count = 0;
@@ -472,7 +483,7 @@ fn template_sort<'a>(data: &mut [&'a str], buffer: &mut [&'a str]) -> bool {
     // Non-zero fills are written inline; large zero fills become slow
     // memset calls. Every key and temp slot is written before it is read,
     // and histogram counts are biased by one.
-    let mut keys = [1u32; 2048];
+    let mut keys = [1u32; N];
     let mut hist = [[1u16; 1024]; 2];
     let encode = |value: &str| -> Option<u32> {
         let bytes = value.as_bytes();
@@ -519,7 +530,7 @@ fn template_sort<'a>(data: &mut [&'a str], buffer: &mut [&'a str]) -> bool {
         hist[0][(k & 1023) as usize] += 1;
         hist[1][(k >> 10) as usize] += 1;
     }
-    let mut temp = [1u32; 2048];
+    let mut temp = [1u32; N];
     for row in &mut hist {
         let mut start = 0;
         for x in row {
