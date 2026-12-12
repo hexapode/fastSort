@@ -78,6 +78,11 @@ pub fn sort_int_1m_1m(data: &mut [i64], scratch: &mut [u8]) {
         count_small_range(data, min, range as usize + 1);
         return;
     }
+    // Byte counts on the stack stay cache-resident where a u32 scratch
+    // table over 2^17 keys does not.
+    if range >= 65536 && range < 131072 && n >= 4096 && count_u8_spill(data, min, range as usize + 1) {
+        return;
+    }
     if range < counting_limit && n <= u32::MAX as usize {
         count_scratch(data, scratch, min, range as usize + 1);
         return;
@@ -169,21 +174,15 @@ fn count_small_range(data: &mut [i64], min: i64, bins: usize) {
 #[inline(never)]
 fn count_scratch(data: &mut [i64], scratch: &mut [u8], min: i64, bins: usize) {
     let counts = &mut scratch[..bins * 4];
-    // Counts start at an opaque base (n <= u32::MAX, so wrapping recovers
-    // them exactly): the clear becomes vector stores, not a per-byte memset.
-    let z = data.len() as u32;
-    let zb = z.to_ne_bytes();
-    for c in counts.chunks_exact_mut(4) {
-        c.copy_from_slice(&zb);
-    }
+    counts.fill(0);
     for &x in data.iter() {
         let at = (x as u64).wrapping_sub(min as u64) as usize * 4;
         let bytes: &mut [u8; 4] = (&mut counts[at..at + 4]).try_into().unwrap();
-        *bytes = u32::from_ne_bytes(*bytes).wrapping_add(1).to_ne_bytes();
+        *bytes = (u32::from_ne_bytes(*bytes) + 1).to_ne_bytes();
     }
     let mut rest = data;
     for (i, bytes) in counts.chunks_exact(4).enumerate() {
-        let count = u32::from_ne_bytes(bytes.try_into().unwrap()).wrapping_sub(z) as usize;
+        let count = u32::from_ne_bytes(bytes.try_into().unwrap()) as usize;
         let value = (min as u64).wrapping_add(i as u64) as i64;
         if count <= 2 && rest.len() >= 2 {
             rest[..2].fill(value);
@@ -594,4 +593,73 @@ fn sampled_span(data: &[i64]) -> u64 {
         hi = hi.max(x);
     }
     (hi as u64).wrapping_sub(lo as u64)
+}
+
+
+/// Counting for ranges up to 131072 keys without scratch: one byte per key,
+/// with keys that pass 255 occurrences spilled (in steps of 256) into a small
+/// hash. Returns false, before the slice is modified, if too many keys spill.
+#[inline(never)]
+fn count_u8_spill(data: &mut [i64], min: i64, bins: usize) -> bool {
+    const BINS: usize = 131072;
+    const H: usize = 1024;
+    if bins > BINS || data.len() > u32::MAX as usize {
+        return false;
+    }
+    let mut c8 = [0u8; BINS];
+    let mut heavy = [0u64; BINS / 64];
+    let z = data.len() as u32;
+    let mut hk = [z; H];
+    let mut hv = [0u32; H];
+    let mut spilled = 0;
+    for &x in data.iter() {
+        let at = (x as u64).wrapping_sub(min as u64) as usize & (BINS - 1);
+        let c = c8[at];
+        if c == 255 {
+            // Spill 256 occurrences into the hash and restart the byte.
+            let word = &mut heavy[at >> 6];
+            let bit = 1u64 << (at & 63);
+            let mut h = (at.wrapping_mul(0x9E37_79B9) >> 7) & (H - 1);
+            if *word & bit == 0 {
+                if spilled == H / 2 {
+                    return false;
+                }
+                spilled += 1;
+                *word |= bit;
+                while hv[h] != 0 {
+                    h = (h + 1) & (H - 1);
+                }
+                hk[h] = at as u32;
+            } else {
+                while hk[h] != at as u32 || hv[h] == 0 {
+                    h = (h + 1) & (H - 1);
+                }
+            }
+            hv[h] += 256;
+            c8[at] = 0;
+        } else {
+            c8[at] = c + 1;
+        }
+    }
+    let mut rest = data;
+    for i in 0..bins {
+        let mut count = c8[i] as usize;
+        if heavy[i >> 6] >> (i & 63) & 1 != 0 {
+            let mut h = (i.wrapping_mul(0x9E37_79B9) >> 7) & (H - 1);
+            while hk[h] != i as u32 || hv[h] == 0 {
+                h = (h + 1) & (H - 1);
+            }
+            count += hv[h] as usize;
+        }
+        let value = (min as u64).wrapping_add(i as u64) as i64;
+        if count <= 2 && rest.len() >= 2 {
+            rest[..2].fill(value);
+            rest = &mut rest[count..];
+        } else if count != 0 {
+            let (out, tail) = rest.split_at_mut(count);
+            out.fill(value);
+            rest = tail;
+        }
+    }
+    true
 }
