@@ -148,6 +148,9 @@ where
         }
         return;
     }
+    if !large && n >= 4096 && patience_piles(data, compare) {
+        return;
+    }
     // Preserve partial-insertion quicksort's advantage on nearly ordered data.
     // Short initial runs are only a hint: sample_sort performs a second probe.
     if !large && lo < 96 && n >= 4096 && n <= u32::MAX as usize && scratch.len() / 5 >= n {
@@ -1652,4 +1655,144 @@ fn med3r<T, F: FnMut(&T, &T) -> Ordering>(p: &[&T], a: usize, b: usize, c: usize
     } else {
         a
     }
+}
+
+// Inputs that split into at most 16 nondecreasing subsequences (few distinct
+// keys with ordered tie-breaks, lightly perturbed orders): deal each record
+// onto the pile with the greatest top not above it (binary search over at
+// most 16 tops), merge the index-linked piles pairwise, then apply the
+// permutation once. Aborts before moving any record when a 17th pile is due.
+#[inline(never)]
+fn patience_piles<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) -> bool {
+    const NONE: u16 = u16::MAX;
+    let n = data.len();
+    if n > 32768 || n < 2 {
+        return false;
+    }
+    if !pile_probe(&data[..n.min(512)], compare) {
+        return false;
+    }
+    let z = n as u16;
+    let mut next = [z; 32768];
+    // Piles in ascending order of their top record.
+    let mut head = [0u16; 16];
+    let mut top = [0u16; 16];
+    let mut piles = 1usize;
+    head[0] = 0;
+    top[0] = 0;
+    next[0] = NONE;
+    for i in 1..n {
+        let x = &data[i];
+        // Greatest pile whose top is <= x.
+        let mut lo = 0usize;
+        let mut hi = piles;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if compare(x, &data[top[mid] as usize]) == Ordering::Less {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        if lo == 0 {
+            if piles == 16 {
+                return false;
+            }
+            head.copy_within(0..piles, 1);
+            top.copy_within(0..piles, 1);
+            piles += 1;
+            head[0] = i as u16;
+        } else {
+            lo -= 1;
+            next[top[lo] as usize] = i as u16;
+        }
+        top[lo] = i as u16;
+        next[i] = NONE;
+    }
+    // Pairwise list merges: every record takes part in log2(piles) merges.
+    while piles > 1 {
+        let mut out = 0;
+        let mut p = 0;
+        while p + 1 < piles {
+            let mut a = head[p];
+            let mut b = head[p + 1];
+            let first;
+            if compare(&data[b as usize], &data[a as usize]) == Ordering::Less {
+                first = b;
+                b = next[b as usize];
+            } else {
+                first = a;
+                a = next[a as usize];
+            }
+            let mut last = first;
+            while a != NONE && b != NONE {
+                let take_b = compare(&data[b as usize], &data[a as usize]) == Ordering::Less;
+                let pick = if take_b { b } else { a };
+                next[last as usize] = pick;
+                last = pick;
+                let advanced = next[pick as usize];
+                if take_b { b = advanced; } else { a = advanced; }
+            }
+            next[last as usize] = if a != NONE { a } else { b };
+            head[out] = first;
+            out += 1;
+            p += 2;
+        }
+        if p < piles {
+            head[out] = head[p];
+            out += 1;
+        }
+        piles = out;
+    }
+    let mut order = [z; 32768];
+    let mut at = head[0];
+    for slot in order[..n].iter_mut() {
+        *slot = at;
+        at = next[at as usize];
+    }
+    for i in 0..n {
+        let mut current = i;
+        let mut source = order[current] as usize;
+        while source != i {
+            data.swap(current, source);
+            order[current] = current as u16;
+            current = source;
+            source = order[current] as usize;
+        }
+        order[current] = current as u16;
+    }
+    true
+}
+
+// Pile count of a prefix, using only the 16 tops: commit to dealing when the
+// prefix already needs 8..=16 piles (few distinct keys), not for nearly sorted
+// inputs that partial insertion handles, nor for random ones.
+#[inline(always)]
+fn pile_probe<T, F: FnMut(&T, &T) -> Ordering>(data: &[T], compare: &mut F) -> bool {
+    let mut top = [0usize; 16];
+    let mut piles = 1usize;
+    for i in 1..data.len() {
+        let x = &data[i];
+        let mut lo = 0usize;
+        let mut hi = piles;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if compare(x, &data[top[mid]]) == Ordering::Less {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        if lo == 0 {
+            if piles == 16 {
+                return false;
+            }
+            top.copy_within(0..piles, 1);
+            piles += 1;
+        } else {
+            lo -= 1;
+        }
+        top[lo] = i;
+    }
+    piles >= 12
 }
