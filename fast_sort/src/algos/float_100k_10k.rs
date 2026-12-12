@@ -893,7 +893,8 @@ fn natural_runs_f<const CAP: usize>(data: &mut [f64]) -> bool {
 fn tail_merge_f<const CAP: usize>(data: &mut [f64], tail_from: usize) {
     let n = data.len();
     let z = data[0];
-    let mut tb = [z; CAP];
+    // The caller only merges tails of at most a quarter of n <= CAP.
+    let mut tb = [z; 3200];
     let t = n - tail_from;
     for (d, &x) in tb[..t].iter_mut().zip(data[tail_from..].iter()) {
         *d = x;
