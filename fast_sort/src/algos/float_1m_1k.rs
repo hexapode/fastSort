@@ -11,6 +11,19 @@ pub fn sort_float_1m_1k(data: &mut [f64], scratch: &mut [u8]) {
     if seq_runs_f::<16384>(data) {
         return;
     }
+    // Scattered displaced values (nearly sorted with far swaps): keep an
+    // ordered subsequence in place, sort the extracted rest as a tail.
+    let k = extract_ordered_f::<16384>(data);
+    if k != 0 {
+        for x in data[..k].iter_mut() {
+            *x = f64::from_bits(sq_key(*x));
+        }
+        seq_tail_f::<16384>(data, k);
+        for x in data.iter_mut() {
+            *x = sq_dec(x.to_bits());
+        }
+        return;
+    }
     sort_body(data, scratch);
 }
 
@@ -859,4 +872,66 @@ fn seq_tail_f<const CAP: usize>(data: &mut [f64], i0: usize) {
         in_buf = !in_buf;
     }
     sq_merge_back(data, &buf, i0, t);
+}
+
+/// Compacts a nondecreasing subsequence to the front and moves the values
+/// that break it (early-moved large ones or late-moved small ones) behind it.
+/// Returns the kept length, or 0 with the input order restored when more than
+/// CAP values would be extracted or the sampled descent rate looks random.
+#[inline(never)]
+fn extract_ordered_f<const CAP: usize>(data: &mut [f64]) -> usize {
+    let n = data.len();
+    if n < 4096 || n - CAP < n / 2 {
+        return 0;
+    }
+    let step = (n - 1) / 64;
+    let mut desc = 0;
+    for q in 0..64 {
+        let p = q * step;
+        desc += (sq_key(data[p + 1]) < sq_key(data[p])) as usize;
+    }
+    if !(4..=24).contains(&desc) {
+        return 0;
+    }
+    let z = data[0];
+    let mut ext = [z; CAP];
+    let mut e = 0;
+    let mut k = 1;
+    let mut last = sq_key(data[0]);
+    for i in 1..n {
+        let x = data[i];
+        let kx = sq_key(x);
+        if kx >= last {
+            data[k] = x;
+            k += 1;
+            last = kx;
+            continue;
+        }
+        // Up to 4 trailing kept values above x are early-moved outliers if
+        // dropping them lets x extend the subsequence; otherwise x itself
+        // moved late.
+        let mut j = 1;
+        while j <= 4 && j < k && kx < sq_key(data[k - 1 - j]) {
+            j += 1;
+        }
+        let drop = j <= 4;
+        let take = if drop { j } else { 1 };
+        if e + take > CAP {
+            // data[k..i] is the gap left by the e extracted values.
+            data[k..k + e].copy_from_slice(&ext[..e]);
+            return 0;
+        }
+        if drop {
+            ext[e..e + j].copy_from_slice(&data[k - j..k]);
+            k -= j;
+            data[k] = x;
+            k += 1;
+            last = kx;
+        } else {
+            ext[e] = x;
+        }
+        e += take;
+    }
+    data[k..].copy_from_slice(&ext[..e]);
+    k
 }
