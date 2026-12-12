@@ -3,7 +3,7 @@
 **The Wanabee fastest safe, zero-dependency, memory-budget-aware sorting library for Rust.**
 
 <!-- HEADLINE_METRIC_START -->
-### ⚡ Overall Speedup vs Default Rust: **2.24x**
+### ⚡ Overall Speedup vs Default Rust: **2.25x**
 > Geometric mean across all **120** `(type, input_size, mem_budget)` frontier cells (**120** scored, **0** unscored counted as `1.00x`; **120/120** scored cells beat Rust `slice::sort_unstable`).
 <!-- HEADLINE_METRIC_END -->
 
@@ -89,7 +89,7 @@ _Deterministic Callgrind (`Estimated Cycles`, 0.00% host-load noise) for `1k`–
 | [`int_10k_10k`](fast_sort/src/algos/int_10k_10k.rs) | `354,929,178 cyc` | `1,112,528,288 cyc` | **3.13x** | [@hexapode](https://github.com/hexapode) | [#809](https://github.com/hexapode/fastSort/pull/809) | 2026-12-12 |
 | [`int_100k_1k`](fast_sort/src/algos/int_100k_1k.rs) | `440,295,657 cyc` | `1,476,162,554 cyc` | **3.35x** | [@hexapode](https://github.com/hexapode) | [#737](https://github.com/hexapode/fastSort/pull/737) | 2026-12-12 |
 | [`int_100k_10k`](fast_sort/src/algos/int_100k_10k.rs) | `440,298,657 cyc` | `1,476,162,554 cyc` | **3.35x** | [@hexapode](https://github.com/hexapode) | [#738](https://github.com/hexapode/fastSort/pull/738) | 2026-12-12 |
-| [`int_100k_100k`](fast_sort/src/algos/int_100k_100k.rs) | `525,121,814 cyc` | `1,476,162,554 cyc` | **2.81x** | [@hexapode](https://github.com/hexapode) | [#644](https://github.com/hexapode/fastSort/pull/644) | 2026-12-12 |
+| [`int_100k_100k`](fast_sort/src/algos/int_100k_100k.rs) | `438,842,891 cyc` | `1,476,162,554 cyc` | **3.36x** | [@hexapode](https://github.com/hexapode) | [#810](https://github.com/hexapode/fastSort/pull/810) | 2026-12-12 |
 | [`int_1m_1k`](fast_sort/src/algos/int_1m_1k.rs) | `7,626,951,922 cyc` | `19,023,841,118 cyc` | **2.49x** | [@hexapode](https://github.com/hexapode) | [#607](https://github.com/hexapode/fastSort/pull/607) | 2026-12-12 |
 | [`int_1m_10k`](fast_sort/src/algos/int_1m_10k.rs) | `7,258,459,103 cyc` | `19,023,841,118 cyc` | **2.62x** | [@hexapode](https://github.com/hexapode) | [#608](https://github.com/hexapode/fastSort/pull/608) | 2026-12-12 |
 | [`int_1m_100k`](fast_sort/src/algos/int_1m_100k.rs) | `7,091,471,741 cyc` | `19,023,841,118 cyc` | **2.68x** | [@hexapode](https://github.com/hexapode) | [#609](https://github.com/hexapode/fastSort/pull/609) | 2026-12-12 |
