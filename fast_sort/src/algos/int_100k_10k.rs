@@ -37,7 +37,17 @@ pub fn sort_int_100k_10k(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
     if range < 32768 && n <= u16::MAX as usize {
-        count_u16_32k(data, min, range as usize + 1);
+        // Size the table to the range: clearing it is a per-byte cost.
+        let bins = range as usize + 1;
+        if bins <= 2048 {
+            count_u16_32k::<2048>(data, min, bins);
+        } else if bins <= 8192 {
+            count_u16_32k::<8192>(data, min, bins);
+        } else if bins <= 16384 {
+            count_u16_32k::<16384>(data, min, bins);
+        } else {
+            count_u16_32k::<32768>(data, min, bins);
+        }
         return;
     }
     if range < (scratch.len() / 4).min(n.saturating_mul(2)) as u64 && n <= u32::MAX as usize {
@@ -96,8 +106,8 @@ fn count_small_range(data: &mut [i64], min: i64, bins: usize) {
 }
 
 #[inline(never)]
-fn count_u16_32k(data: &mut [i64], min: i64, bins: usize) {
-    let mut counts = [0u16; 32768];
+fn count_u16_32k<const B: usize>(data: &mut [i64], min: i64, bins: usize) {
+    let mut counts = [0u16; B];
     for &x in data.iter() {
         counts[(x as u64).wrapping_sub(min as u64) as usize] += 1;
     }
