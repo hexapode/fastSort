@@ -24,6 +24,9 @@ pub fn sort_float_1g_100m(data: &mut [f64], scratch: &mut [u8]) {
     if few_unique_f(data) {
         return;
     }
+    if few_unique_fz(data, scratch) {
+        return;
+    }
     if arith_place_scale(data) {
         return;
     }
@@ -1722,4 +1725,113 @@ fn few_prefix_f(sample: &[f64]) -> bool {
         }
     }
     distinct * 40 <= sample.len() * 39
+}
+
+#[inline(always)]
+fn fs_get(t: &[u8], i: usize, w: usize) -> u64 {
+    let o = i * 16 + w * 8;
+    u64::from_le_bytes([t[o], t[o + 1], t[o + 2], t[o + 3], t[o + 4], t[o + 5], t[o + 6], t[o + 7]])
+}
+
+#[inline(always)]
+fn fs_set(t: &mut [u8], i: usize, w: usize, v: u64) {
+    let o = i * 16 + w * 8;
+    t[o..o + 8].copy_from_slice(&v.to_le_bytes());
+}
+
+/// Few distinct keys, with the hash table (16-byte key/count entries) in
+/// scratch. Bails with the input untouched once the table is 3/4 full.
+#[inline(never)]
+fn few_unique_fz(data: &mut [f64], scratch: &mut [u8]) -> bool {
+    const BITS: u32 = 21;
+    const CAP: usize = 1 << BITS;
+    const FEW_MAX: usize = CAP * 3 / 4;
+    let n = data.len();
+    if n < (1 << 26) || scratch.len() < CAP * 16 {
+        return false;
+    }
+    if !few_prefix_f(&data[..2048]) {
+        return false;
+    }
+    let t = &mut scratch[..CAP * 16];
+    for b in t.iter_mut() {
+        *b = 0;
+    }
+    let mut distinct = 0usize;
+    for (i, &x) in data.iter().enumerate() {
+        if i == 1 << 16 && distinct <= 32 {
+            return false;
+        }
+        let b = x.to_bits();
+        let mut h = (b.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - BITS)) as usize;
+        loop {
+            let c = fs_get(t, h, 1);
+            if c == 0 {
+                if distinct == FEW_MAX {
+                    return false;
+                }
+                distinct += 1;
+                fs_set(t, h, 0, b);
+                fs_set(t, h, 1, 1);
+                break;
+            }
+            if fs_get(t, h, 0) == b {
+                fs_set(t, h, 1, c + 1);
+                break;
+            }
+            h = (h + 1) & (CAP - 1);
+        }
+    }
+    let mut m = 0;
+    for i in 0..CAP {
+        let c = fs_get(t, i, 1);
+        if c != 0 {
+            let b = fs_get(t, i, 0);
+            let o = if b >> 63 == 1 { !b } else { b | (1 << 63) };
+            fs_set(t, m, 0, o);
+            fs_set(t, m, 1, c);
+            m += 1;
+        }
+    }
+    let swap = |t: &mut [u8], a: usize, b: usize| {
+        let (ka, ca) = (fs_get(t, a, 0), fs_get(t, a, 1));
+        let (kb, cb) = (fs_get(t, b, 0), fs_get(t, b, 1));
+        fs_set(t, a, 0, kb);
+        fs_set(t, a, 1, cb);
+        fs_set(t, b, 0, ka);
+        fs_set(t, b, 1, ca);
+    };
+    let sift = |t: &mut [u8], mut root: usize, end: usize| loop {
+        let mut child = 2 * root + 1;
+        if child >= end {
+            break;
+        }
+        if child + 1 < end && fs_get(t, child, 0) < fs_get(t, child + 1, 0) {
+            child += 1;
+        }
+        if fs_get(t, root, 0) >= fs_get(t, child, 0) {
+            break;
+        }
+        swap(t, root, child);
+        root = child;
+    };
+    for i in (0..m / 2).rev() {
+        sift(t, i, m);
+    }
+    for end in (1..m).rev() {
+        swap(t, 0, end);
+        sift(t, 0, end);
+    }
+    let mut pos = 0;
+    for i in 0..m {
+        let o = fs_get(t, i, 0);
+        let b = if o >> 63 == 1 { o & !(1 << 63) } else { !o };
+        let v = f64::from_bits(b);
+        let cnt = fs_get(t, i, 1) as usize;
+        for slot in &mut data[pos..pos + cnt] {
+            *slot = v;
+        }
+        pos += cnt;
+    }
+    true
 }
