@@ -33,7 +33,11 @@ pub fn sort_int_100k_100k(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
     if range < 1024 && n <= u32::MAX as usize {
-        count_small_range(data, min, range as usize + 1);
+        if range < 128 {
+            count_small_range::<128>(data, min, range as usize + 1);
+        } else {
+            count_small_range::<1024>(data, min, range as usize + 1);
+        }
         return;
     }
     if range < 32768 && n <= u16::MAX as usize {
@@ -82,8 +86,9 @@ fn dense_permutation_16k(data: &mut [i64], min: i64) -> bool {
 }
 
 #[inline(never)]
-fn count_small_range(data: &mut [i64], min: i64, bins: usize) {
-    let mut counts = [[0u32; 1024]; 4];
+fn count_small_range<const B: usize>(data: &mut [i64], min: i64, bins: usize) {
+    // Sized to the range: clearing the table is charged per byte.
+    let mut counts = [[0u32; B]; 4];
     let mut chunks = data.chunks_exact(4);
     for chunk in &mut chunks {
         counts[0][(chunk[0] as u64).wrapping_sub(min as u64) as usize] += 1;
