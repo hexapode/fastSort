@@ -822,19 +822,10 @@ fn wide_second_varies(data: &[&str], depth: usize) -> bool {
 
 #[inline(always)]
 fn buffered_leaf(data: &mut [&str], depth: usize) {
-    // Prefix-cached leaves need eight bytes per value; larger leaves retain
-    // the five-byte indexed radix workspace. Each frame stays bounded.
-    let bytes = data.len()
-        * if data.len() >= 128 && data.len() <= 24576 {
-            8
-        } else {
-            5
-        };
-    if bytes <= 4096 {
+    // Small leaves need not clear the maximum workspace on every call.
+    if data.len() <= 4096 / 5 {
         buffered_leaf_with::<4096>(data, depth);
-    } else if bytes <= 8192 {
-        buffered_leaf_with::<8192>(data, depth);
-    } else if bytes <= 32768 {
+    } else if data.len() <= 32768 / 5 {
         buffered_leaf_with::<32768>(data, depth);
     } else {
         buffered_leaf_with::<{ 192 * 1024 }>(data, depth);
