@@ -3,6 +3,24 @@
 
 #[inline(never)]
 pub fn sort_str_10g_1m(data: &mut [&str], scratch: &mut [u8]) {
+    if data.len() >= 4 * FEW_CAP {
+        if data.windows(2).all(|p| p[0] <= p[1]) {
+            return;
+        }
+        if data.windows(2).all(|p| p[0] >= p[1]) {
+            data.reverse();
+            return;
+        }
+        if few_distinct(data) || few_distinct_big(data, scratch) {
+            return;
+        }
+    }
+    sort_rest(data, scratch);
+}
+
+// The general path keeps its large stack workspace out of the wrapper frame.
+#[inline(never)]
+fn sort_rest(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() < 2 {
         return;
     }
@@ -1064,4 +1082,373 @@ fn interval_prefix_sort(data: &mut [&str], scratch: &mut [u8], depth: usize) -> 
 #[inline(always)]
 fn interval_packed(bytes: &[u8], i: usize) -> u32 {
     u32::from_ne_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+}
+
+// Inputs with at most 4096 distinct strings: count them in a stack hash
+// table, sort only the distinct values, then rewrite the slice by runs.
+// Too many distinct values aborts early with the slice untouched.
+const FEW_CAP: usize = 4096;
+const FEW_SLOTS: usize = 8192;
+
+#[inline(always)]
+fn few_hash(s: &[u8]) -> usize {
+    let n = s.len();
+    let mut h = (n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mut word = |b: &[u8]| {
+        let mut w = [0u8; 8];
+        w[..b.len()].copy_from_slice(b);
+        h = (h.rotate_left(23) ^ u64::from_le_bytes(w)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    };
+    if n <= 16 {
+        word(&s[..n.min(8)]);
+        word(&s[n.min(8)..]);
+    } else {
+        word(&s[..8]);
+        word(&s[n - 16..n - 8]);
+        word(&s[n - 8..]);
+    }
+    h ^= h >> 31;
+    (h.wrapping_mul(0xc4ce_b9fe_1a85_ec53) >> 40) as usize
+}
+
+#[inline(never)]
+fn few_distinct(data: &mut [&str]) -> bool {
+    let n = data.len();
+    if n < 4 * FEW_CAP || n > u32::MAX as usize {
+        return false;
+    }
+    let mut slots = [u16::MAX; FEW_SLOTS];
+    let mut reps: [&str; FEW_CAP] = [""; FEW_CAP];
+    let mut counts = [0u32; FEW_CAP];
+    let mut d = 0usize;
+    for (i, &s) in data.iter().enumerate() {
+        if i == 2048 && d > 1900 {
+            return false;
+        }
+        let mut h = few_hash(s.as_bytes()) & (FEW_SLOTS - 1);
+        loop {
+            let id = slots[h] as usize;
+            if id == u16::MAX as usize {
+                if d == FEW_CAP {
+                    return false;
+                }
+                slots[h] = d as u16;
+                reps[d] = s;
+                counts[d] = 1;
+                d += 1;
+                break;
+            }
+            if reps[id] == s {
+                counts[id] += 1;
+                break;
+            }
+            h = (h + 1) & (FEW_SLOTS - 1);
+        }
+    }
+    // Order the distinct values by index with a bottom-up merge sort.
+    let mut ids = [0u16; FEW_CAP];
+    let mut tmp = [0u16; FEW_CAP];
+    for (i, id) in ids[..d].iter_mut().enumerate() {
+        *id = i as u16;
+    }
+    let mut width = 1;
+    while width < d {
+        let mut lo = 0;
+        while lo < d {
+            let mid = (lo + width).min(d);
+            let hi = (lo + 2 * width).min(d);
+            let (mut i, mut j, mut k) = (lo, mid, lo);
+            while i < mid && j < hi {
+                if reps[ids[j] as usize] < reps[ids[i] as usize] {
+                    tmp[k] = ids[j];
+                    j += 1;
+                } else {
+                    tmp[k] = ids[i];
+                    i += 1;
+                }
+                k += 1;
+            }
+            tmp[k..k + mid - i].copy_from_slice(&ids[i..mid]);
+            k += mid - i;
+            tmp[k..k + hi - j].copy_from_slice(&ids[j..hi]);
+            lo = hi;
+        }
+        ids[..d].copy_from_slice(&tmp[..d]);
+        width *= 2;
+    }
+    let mut at = 0usize;
+    for &id in ids[..d].iter() {
+        let c = counts[id as usize] as usize;
+        data[at..at + c].fill(reps[id as usize]);
+        at += c;
+    }
+    true
+}
+
+// Larger distinct sets: a sampled probe looks for repeated strings, then an
+// open-addressing table of u32 positions in caller scratch finds one
+// representative per distinct string. Representatives are swapped to the
+// front and sorted with the general path, counts are rebuilt by a second
+// table pass, and runs are filled from the largest value down so every
+// representative is read before it is overwritten. Every abort happens
+// before the slice is modified.
+#[inline(always)]
+fn fb_get(s: &[u8], i: usize) -> u32 {
+    u32::from_ne_bytes(s[i * 4..i * 4 + 4].try_into().unwrap())
+}
+
+#[inline(always)]
+fn fb_set(s: &mut [u8], i: usize, v: u32) {
+    let d: &mut [u8; 4] = (&mut s[i * 4..i * 4 + 4]).try_into().unwrap();
+    *d = v.to_ne_bytes();
+}
+
+#[inline(never)]
+fn sample_repeats(data: &[&str]) -> bool {
+    const M: usize = 4096;
+    let stride = data.len() / M;
+    let mut slots = [u32::MAX; 2 * M];
+    let mut distinct = 0usize;
+    for k in 0..M {
+        let i = k * stride;
+        let s = data[i];
+        let mut h = few_hash(s.as_bytes()) & (2 * M - 1);
+        loop {
+            let p = slots[h];
+            if p == u32::MAX {
+                slots[h] = i as u32;
+                distinct += 1;
+                break;
+            }
+            if data[p as usize] == s {
+                break;
+            }
+            h = (h + 1) & (2 * M - 1);
+        }
+    }
+    distinct * 10 <= M * 9
+}
+
+#[inline(never)]
+fn few_distinct_big(data: &mut [&str], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    if n < 1 << 18 || n >= u32::MAX as usize || !sample_repeats(data) {
+        return false;
+    }
+    if few_distinct_mid(data, scratch) {
+        return true;
+    }
+    // Table: slots (2 * cap) | pos-or-counts (cap), 12 bytes per entry.
+    let mut cap = 1usize << 23;
+    while cap > n / 2 || cap * 12 > scratch.len() {
+        cap /= 2;
+        if cap < 4096 {
+            return false;
+        }
+    }
+    let slots_n = 2 * cap;
+    let mut d = 0usize;
+    {
+        let (slots, rest) = scratch.split_at_mut(slots_n * 4);
+        let pos = &mut rest[..cap * 4];
+        slots.fill(0xff);
+        for i in 0..n {
+            let s = data[i];
+            let mut h = few_hash(s.as_bytes()) & (slots_n - 1);
+            loop {
+                let id = fb_get(slots, h);
+                if id == u32::MAX {
+                    if d == cap {
+                        return false;
+                    }
+                    fb_set(slots, h, d as u32);
+                    fb_set(pos, d, i as u32);
+                    d += 1;
+                    break;
+                }
+                if data[fb_get(pos, id as usize) as usize] == s {
+                    break;
+                }
+                h = (h + 1) & (slots_n - 1);
+            }
+        }
+        // Move representative k to position k; if position k held another
+        // representative, record where it went.
+        for k in 0..d {
+            let p = fb_get(pos, k) as usize;
+            if p == k {
+                continue;
+            }
+            let here = data[k];
+            let mut h = few_hash(here.as_bytes()) & (slots_n - 1);
+            let other = loop {
+                let o = fb_get(slots, h) as usize;
+                if data[fb_get(pos, o) as usize] == here {
+                    break o;
+                }
+                h = (h + 1) & (slots_n - 1);
+            };
+            data.swap(k, p);
+            fb_set(pos, k, k as u32);
+            if other != k && fb_get(pos, other) as usize == k {
+                fb_set(pos, other, p as u32);
+            }
+        }
+    }
+    sort_rest(&mut data[..d], scratch);
+    // Rebuild the table over the sorted representatives and count.
+    let mut slots_n = 8;
+    while slots_n < 2 * d {
+        slots_n *= 2;
+    }
+    let (slots, rest) = scratch.split_at_mut(slots_n * 4);
+    let counts = &mut rest[..d * 4];
+    slots.fill(0xff);
+    for k in 0..d {
+        let mut h = few_hash(data[k].as_bytes()) & (slots_n - 1);
+        while fb_get(slots, h) != u32::MAX {
+            h = (h + 1) & (slots_n - 1);
+        }
+        fb_set(slots, h, k as u32);
+        fb_set(counts, k, 1);
+    }
+    for i in d..n {
+        let s = data[i];
+        let mut h = few_hash(s.as_bytes()) & (slots_n - 1);
+        loop {
+            let id = fb_get(slots, h) as usize;
+            if data[id] == s {
+                let c = fb_get(counts, id);
+                fb_set(counts, id, c + 1);
+                break;
+            }
+            h = (h + 1) & (slots_n - 1);
+        }
+    }
+    let mut end = n;
+    for k in (0..d).rev() {
+        let c = fb_get(counts, k) as usize;
+        let v = data[k];
+        data[end - c..end].fill(v);
+        end -= c;
+    }
+    true
+}
+
+#[inline(never)]
+fn few_distinct_mid(data: &mut [&str], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    if n < 1 << 18 || n >= u32::MAX as usize {
+        return false;
+    }
+    // Layout: slots (2 * cap) | pos (cap) | counts (cap) | ids (cap) | tmp (cap).
+    let mut cap = 1usize << 15;
+    while cap > 8192 && cap * 4 * 6 > scratch.len() {
+        cap /= 2;
+    }
+    if cap * 4 * 6 > scratch.len() {
+        return false;
+    }
+    let slots_n = 2 * cap;
+    let (slots, rest) = scratch.split_at_mut(slots_n * 4);
+    let (pos, rest) = rest.split_at_mut(cap * 4);
+    let (counts, rest) = rest.split_at_mut(cap * 4);
+    let (ids, rest) = rest.split_at_mut(cap * 4);
+    let tmp = &mut rest[..cap * 4];
+    slots.fill(0xff);
+    let mut d = 0usize;
+    for i in 0..n {
+        let s = data[i];
+        let mut h = few_hash(s.as_bytes()) & (slots_n - 1);
+        loop {
+            let id = fb_get(slots, h);
+            if id == u32::MAX {
+                if d == cap {
+                    return false;
+                }
+                fb_set(slots, h, d as u32);
+                fb_set(pos, d, i as u32);
+                fb_set(counts, d, 1);
+                d += 1;
+                break;
+            }
+            if data[fb_get(pos, id as usize) as usize] == s {
+                let c = fb_get(counts, id as usize);
+                fb_set(counts, id as usize, c + 1);
+                break;
+            }
+            h = (h + 1) & (slots_n - 1);
+        }
+    }
+    // Merge sort ids by their representative strings.
+    for i in 0..d {
+        fb_set(ids, i, i as u32);
+    }
+    let mut width = 1;
+    while width < d {
+        let mut lo = 0;
+        while lo < d {
+            let mid = (lo + width).min(d);
+            let hi = (lo + 2 * width).min(d);
+            let (mut i, mut j, mut k) = (lo, mid, lo);
+            while i < mid && j < hi {
+                let a = fb_get(ids, i);
+                let b = fb_get(ids, j);
+                if data[fb_get(pos, b as usize) as usize] < data[fb_get(pos, a as usize) as usize] {
+                    fb_set(tmp, k, b);
+                    j += 1;
+                } else {
+                    fb_set(tmp, k, a);
+                    i += 1;
+                }
+                k += 1;
+            }
+            while i < mid {
+                fb_set(tmp, k, fb_get(ids, i));
+                i += 1;
+                k += 1;
+            }
+            while j < hi {
+                fb_set(tmp, k, fb_get(ids, j));
+                j += 1;
+                k += 1;
+            }
+            lo = hi;
+        }
+        ids[..d * 4].copy_from_slice(&tmp[..d * 4]);
+        width *= 2;
+    }
+    // Swap the k-th smallest representative into position k. If position k
+    // held another representative, record where it moved.
+    for k in 0..d {
+        let id = fb_get(ids, k) as usize;
+        let p = fb_get(pos, id) as usize;
+        if p == k {
+            continue;
+        }
+        let here = data[k];
+        let mut h = few_hash(here.as_bytes()) & (slots_n - 1);
+        let other = loop {
+            let o = fb_get(slots, h) as usize;
+            if data[fb_get(pos, o) as usize] == here {
+                break o;
+            }
+            h = (h + 1) & (slots_n - 1);
+        };
+        data.swap(k, p);
+        fb_set(pos, id, k as u32);
+        if other != id && fb_get(pos, other) as usize == k {
+            fb_set(pos, other, p as u32);
+        }
+    }
+    // Fill runs from the largest value down.
+    let mut end = n;
+    for k in (0..d).rev() {
+        let id = fb_get(ids, k) as usize;
+        let c = fb_get(counts, id) as usize;
+        let v = data[k];
+        data[end - c..end].fill(v);
+        end -= c;
+    }
+    end == 0
 }
