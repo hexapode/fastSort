@@ -101,10 +101,7 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
         return;
     }
     let range = (max as u64).wrapping_sub(min as u64);
-    // Exactly n consecutive values: place each key at its own offset. Mostly
-    // ordered permutations move only displaced keys. A duplicate proves the
-    // range is not a permutation; the multiset is unchanged for the fallback.
-    if range == data.len() as u64 - 1 && place_dense(data, min) {
+    if range == (n as u64 - 1) && place_dense_permutation(data, min) {
         return;
     }
     if range < 16384 && n <= u32::MAX as usize {
@@ -587,18 +584,17 @@ fn sift(data: &mut [i64], mut root: usize, end: usize) {
 }
 
 #[inline(never)]
-fn place_dense(data: &mut [i64], min: i64) -> bool {
-    for i in 0..data.len() {
-        loop {
+fn place_dense_permutation(data: &mut [i64], min: i64) -> bool {
+    let n = data.len();
+    for i in 0..n {
+        let target = min.wrapping_add(i as i64);
+        while data[i] != target {
             let v = data[i];
-            let at = (v as u64).wrapping_sub(min as u64) as usize;
-            if at == i {
-                break;
-            }
-            if data[at] == v {
+            let dst = (v as u64).wrapping_sub(min as u64) as usize;
+            if dst >= n || data[dst] == v {
                 return false;
             }
-            data.swap(i, at);
+            data.swap(i, dst);
         }
     }
     true
