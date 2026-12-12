@@ -3,6 +3,24 @@
 
 #[inline(never)]
 pub fn sort_str_10g_1k(data: &mut [&str], scratch: &mut [u8]) {
+    if data.len() >= 4 * FEW_CAP {
+        if data.windows(2).all(|p| p[0] <= p[1]) {
+            return;
+        }
+        if data.windows(2).all(|p| p[0] >= p[1]) {
+            data.reverse();
+            return;
+        }
+        if few_distinct(data) {
+            return;
+        }
+    }
+    sort_rest(data, scratch);
+}
+
+// The general path keeps its large stack workspace out of the wrapper frame.
+#[inline(never)]
+fn sort_rest(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() < 2 {
         return;
     }
@@ -1143,4 +1161,105 @@ fn interval_prefix_sort(data: &mut [&str], scratch: &mut [u8], depth: usize) -> 
 #[inline(always)]
 fn interval_packed(bytes: &[u8], i: usize) -> u32 {
     u32::from_ne_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+}
+
+// Inputs with at most 4096 distinct strings: count them in a stack hash
+// table, sort only the distinct values, then rewrite the slice by runs.
+// Too many distinct values aborts early with the slice untouched.
+const FEW_CAP: usize = 4096;
+const FEW_SLOTS: usize = 8192;
+
+#[inline(always)]
+fn few_hash(s: &[u8]) -> usize {
+    let n = s.len();
+    let mut h = (n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mut word = |b: &[u8]| {
+        let mut w = [0u8; 8];
+        w[..b.len()].copy_from_slice(b);
+        h = (h.rotate_left(23) ^ u64::from_le_bytes(w)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    };
+    if n <= 16 {
+        word(&s[..n.min(8)]);
+        word(&s[n.min(8)..]);
+    } else {
+        word(&s[..8]);
+        word(&s[n - 16..n - 8]);
+        word(&s[n - 8..]);
+    }
+    h ^= h >> 31;
+    (h.wrapping_mul(0xc4ce_b9fe_1a85_ec53) >> 40) as usize
+}
+
+#[inline(never)]
+fn few_distinct(data: &mut [&str]) -> bool {
+    let n = data.len();
+    if n < 4 * FEW_CAP || n > u32::MAX as usize {
+        return false;
+    }
+    let mut slots = [u16::MAX; FEW_SLOTS];
+    let mut reps: [&str; FEW_CAP] = [""; FEW_CAP];
+    let mut counts = [0u32; FEW_CAP];
+    let mut d = 0usize;
+    for (i, &s) in data.iter().enumerate() {
+        if i == 2048 && d > 1900 {
+            return false;
+        }
+        let mut h = few_hash(s.as_bytes()) & (FEW_SLOTS - 1);
+        loop {
+            let id = slots[h] as usize;
+            if id == u16::MAX as usize {
+                if d == FEW_CAP {
+                    return false;
+                }
+                slots[h] = d as u16;
+                reps[d] = s;
+                counts[d] = 1;
+                d += 1;
+                break;
+            }
+            if reps[id] == s {
+                counts[id] += 1;
+                break;
+            }
+            h = (h + 1) & (FEW_SLOTS - 1);
+        }
+    }
+    // Order the distinct values by index with a bottom-up merge sort.
+    let mut ids = [0u16; FEW_CAP];
+    let mut tmp = [0u16; FEW_CAP];
+    for (i, id) in ids[..d].iter_mut().enumerate() {
+        *id = i as u16;
+    }
+    let mut width = 1;
+    while width < d {
+        let mut lo = 0;
+        while lo < d {
+            let mid = (lo + width).min(d);
+            let hi = (lo + 2 * width).min(d);
+            let (mut i, mut j, mut k) = (lo, mid, lo);
+            while i < mid && j < hi {
+                if reps[ids[j] as usize] < reps[ids[i] as usize] {
+                    tmp[k] = ids[j];
+                    j += 1;
+                } else {
+                    tmp[k] = ids[i];
+                    i += 1;
+                }
+                k += 1;
+            }
+            tmp[k..k + mid - i].copy_from_slice(&ids[i..mid]);
+            k += mid - i;
+            tmp[k..k + hi - j].copy_from_slice(&ids[j..hi]);
+            lo = hi;
+        }
+        ids[..d].copy_from_slice(&tmp[..d]);
+        width *= 2;
+    }
+    let mut at = 0usize;
+    for &id in ids[..d].iter() {
+        let c = counts[id as usize] as usize;
+        data[at..at + c].fill(reps[id as usize]);
+        at += c;
+    }
+    true
 }
