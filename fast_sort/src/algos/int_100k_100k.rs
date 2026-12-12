@@ -7,10 +7,10 @@
 #[inline(never)]
 pub fn sort_int_100k_100k(data: &mut [i64], scratch: &mut [u8]) {
     let n = data.len();
-    if n < 2 || data.windows(2).all(|p| p[0] <= p[1]) {
+    if n < 2 || is_ordered_blk::<false>(data) {
         return;
     }
-    if data.windows(2).all(|p| p[0] >= p[1]) {
+    if is_ordered_blk::<true>(data) {
         data.reverse();
         return;
     }
@@ -19,12 +19,7 @@ pub fn sort_int_100k_100k(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
 
-    let mut min = data[0];
-    let mut max = min;
-    for &x in data.iter() {
-        min = min.min(x);
-        max = max.max(x);
-    }
+    let (min, max) = min_max_2(data);
     let range = (max as u64).wrapping_sub(min as u64);
 
     if range == (n as u64 - 1) && n <= 16384 && dense_permutation_16k(data, min) {
@@ -546,4 +541,43 @@ fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
     for (d, &v) in data.iter_mut().zip(buf.iter()) {
         *d = v.wrapping_add(mn) as i64;
     }
+}
+
+#[inline(always)]
+fn is_ordered_blk<const DESC: bool>(data: &[i64]) -> bool {
+    let mut start = 0;
+    while start + 32 < data.len() {
+        let block = &data[start..start + 33];
+        let mut ordered = true;
+        for i in 0..32 {
+            ordered &= if DESC { block[i] >= block[i + 1] } else { block[i] <= block[i + 1] };
+        }
+        if !ordered {
+            return false;
+        }
+        start += 32;
+    }
+    data[start..].windows(2).all(|w| if DESC { w[0] >= w[1] } else { w[0] <= w[1] })
+}
+
+#[inline(always)]
+fn min_max_2(data: &[i64]) -> (i64, i64) {
+    let mut mn0 = data[0];
+    let mut mx0 = mn0;
+    let mut mn1 = mn0;
+    let mut mx1 = mn0;
+    let mut it = data.chunks_exact(2);
+    for c in &mut it {
+        let a = c[0];
+        let b = c[1];
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+        if b < mn1 { mn1 = b; }
+        if b > mx1 { mx1 = b; }
+    }
+    for &a in it.remainder() {
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+    }
+    (mn0.min(mn1), mx0.max(mx1))
 }
