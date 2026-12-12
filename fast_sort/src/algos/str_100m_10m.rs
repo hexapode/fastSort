@@ -830,8 +830,8 @@ fn template_partition_sort(data: &mut [&str], scratch: &mut [u8]) -> bool {
     let mut groups = [Template::default(); 16];
     let mut count = 0usize;
     let mut lengths = [0usize; 16];
-    for i in 0..256 {
-        let bytes = data[i * (n - 1) / 255].as_bytes();
+    for i in 0..1024 {
+        let bytes = data[i * (n - 1) / 1023].as_bytes();
         if bytes.len() < 7 {
             return false;
         }
@@ -869,8 +869,8 @@ fn template_partition_sort(data: &mut [&str], scratch: &mut [u8]) -> bool {
         let mut a = &[][..];
         let mut b = &[][..];
         let mut many = false;
-        for i in 0..256 {
-            let bytes = data[i * (n - 1) / 255].as_bytes();
+        for i in 0..1024 {
+            let bytes = data[i * (n - 1) / 1023].as_bytes();
             if lookup[tag(bytes)] as usize != g {
                 continue;
             }
@@ -903,8 +903,8 @@ fn template_partition_sort(data: &mut [&str], scratch: &mut [u8]) -> bool {
     }
     // Collect distinct alphabet bytes across tail positions 0..6
     let mut seen = [0u16; 16];
-    for i in 0..256 {
-        let bytes = data[i * (n - 1) / 255].as_bytes();
+    for i in 0..1024 {
+        let bytes = data[i * (n - 1) / 1023].as_bytes();
         let mut g = lookup[tag(bytes)] as usize;
         if split[g] != usize::MAX && bytes[split[g]] == pivot[g] {
             g = other[g] as usize;
