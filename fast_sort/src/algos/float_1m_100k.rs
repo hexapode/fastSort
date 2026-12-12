@@ -739,14 +739,20 @@ fn seq_runs_f<const CAP: usize>(data: &mut [f64]) -> bool {
     if n < 4096 {
         return false;
     }
-    // Sampled adjacent pairs: random-like inputs show many descents.
+    // Sampled adjacent pairs: random-like inputs change direction often;
+    // run-structured ones (ascending or descending stretches) rarely do.
     let step = (n - 1) / 64;
-    let mut desc = 0;
+    let mut turns = 0;
+    let mut last = sq_key(data[1]) < sq_key(data[0]);
+    let mut descs = 0;
     for q in 0..64 {
         let p = q * step;
-        desc += (sq_key(data[p + 1]) < sq_key(data[p])) as usize;
+        let dn = sq_key(data[p + 1]) < sq_key(data[p]);
+        turns += (dn != last) as usize;
+        descs += dn as usize;
+        last = dn;
     }
-    if desc > 8 {
+    if turns > 8 && descs > 8 {
         return false;
     }
     const MAXR: usize = 16;
@@ -764,15 +770,47 @@ fn seq_runs_f<const CAP: usize>(data: &mut [f64]) -> bool {
         }
         let mut e = s + 1;
         let mut prev = sq_key(data[s]);
-        while e < n {
-            let k = sq_key(data[e]);
-            if k < prev {
+        if e < n && sq_key(data[e]) < prev {
+            // Strictly descending run: reverse it into an ascending one.
+            while e < n {
+                let k = sq_key(data[e]);
+                if k >= prev {
+                    break;
+                }
+                prev = k;
+                e += 1;
+            }
+            data[s..e].reverse();
+        } else {
+            while e < n {
+                let k = sq_key(data[e]);
+                if k < prev {
+                    break;
+                }
+                prev = k;
+                e += 1;
+            }
+        }
+        if runs == 0 {
+            bounds[0] = 0;
+            runs = 1;
+            s = e;
+            continue;
+        }
+        // Later runs longer than the buffer merge in sorted CAP-sized pieces.
+        while e - s > CAP {
+            if runs == MAXR {
+                return false;
+            }
+            bounds[runs] = s;
+            runs += 1;
+            s += CAP;
+        }
+        if runs == MAXR {
+            if n - bounds[1] <= CAP && bounds[1] * 4 >= n * 3 {
+                tail = true;
                 break;
             }
-            prev = k;
-            e += 1;
-        }
-        if runs > 0 && e - s > CAP {
             return false;
         }
         bounds[runs] = s;
