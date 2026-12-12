@@ -725,6 +725,9 @@ fn bucket_sort(data: &mut [f64]) {
     }
     let mn = if mn1 < mn0 { mn1 } else { mn0 };
     let mx = if mx1 > mx0 { mx1 } else { mx0 };
+    if arith_place::<12800>(data, mn, mx) {
+        return;
+    }
     let mut scale = (B - 1) as f64 / (mx - mn);
     if !(scale < 1e300) {
         scale = 0.0;
@@ -993,4 +996,61 @@ fn merge_runs_f<const CAP: usize>(data: &mut [f64], bounds: &[usize], desc: u32)
             *d = rdec(d.to_bits());
         }
     }
+}
+
+/// Keys forming a permutation of evenly spaced values interpolate (over min..max in
+/// n - 1 steps) to distinct integer slots. Validate every slot first (range, exponent,
+/// bitmap for collisions) without moving anything, then cycle each key into its slot.
+/// Monotone multiply-add + injective slots means the placement is a sort.
+#[inline(never)]
+fn arith_place<const CAP: usize>(data: &mut [f64], mn: f64, mx: f64) -> bool {
+    const M: f64 = 4503599627370496.0;
+    let n = data.len();
+    if n > CAP || n < 64 || !(mx > mn) {
+        return false;
+    }
+    let ps = (n - 1) as f64 / (mx - mn);
+    let step = n / 16;
+    let mut i = 0;
+    while i < 16 {
+        let t = (data[i * step] - mn) * ps;
+        let d = t - ((t + M) - M);
+        if !(d < 1e-3 && d > -1e-3) {
+            return false;
+        }
+        i += 1;
+    }
+    let off = M - mn * ps;
+    let mut slots = [0u16; CAP];
+    let mut bits = [0u64; 1024];
+    if n > 65536 {
+        return false;
+    }
+    for (s, &x) in slots.iter_mut().zip(data.iter()) {
+        let b = (x * ps + off).to_bits();
+        let k = (b & 0xF_FFFF_FFFF_FFFF) as usize;
+        if k >= n || b >> 52 != 0x433 {
+            return false;
+        }
+        let m = 1u64 << (k & 63);
+        let w = &mut bits[k >> 6];
+        if *w & m != 0 {
+            return false;
+        }
+        *w |= m;
+        *s = k as u16;
+    }
+    let slots = &mut slots[..n];
+    for i in 0..n {
+        let mut k = slots[i] as usize;
+        while k != i {
+            let x = data[i];
+            data[i] = data[k];
+            data[k] = x;
+            let nk = slots[k] as usize;
+            slots[k] = k as u16;
+            k = nk;
+        }
+    }
+    true
 }
