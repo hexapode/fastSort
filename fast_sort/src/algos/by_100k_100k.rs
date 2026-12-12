@@ -174,7 +174,7 @@ fn partial_insertion_sort_by<T, F>(v: &mut [T], compare: &mut F) -> bool
 where
     F: FnMut(&T, &T) -> Ordering,
 {
-    const MAX_STEPS: usize = 8;
+    const MAX_STEPS: usize = 4096;
     let mut steps = 0usize;
     for i in 1..v.len() {
         if is_less(&v[i], &v[i - 1], compare) {
@@ -439,7 +439,7 @@ where
         let (mut lo, mut hi, mut bad_allowed, mut has_pred) = stack[sp];
         loop {
             let slen = hi - lo;
-            if slen <= 12 {
+            if slen <= 20 {
                 insertion_sort_by(&mut v[lo..hi], compare);
                 break;
             }
