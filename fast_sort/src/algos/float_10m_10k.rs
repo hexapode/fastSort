@@ -17,7 +17,15 @@ fn decode(key: u64) -> u64 {
 }
 
 #[inline(never)]
-pub fn sort_float_10m_10k(data: &mut [f64], _scratch: &mut [u8]) {
+pub fn sort_float_10m_10k(data: &mut [f64], scratch: &mut [u8]) {
+    if data.len() >= 65536 && rm_runs(data, scratch) {
+        return;
+    }
+    sort_float_10m_10k_inner(data, scratch);
+}
+
+#[inline(never)]
+fn sort_float_10m_10k_inner(data: &mut [f64], _scratch: &mut [u8]) {
     let n = data.len();
     if n < 2 {
         return;
@@ -705,4 +713,288 @@ fn sift(data: &mut [f64], mut root: usize, end: usize) {
         data.swap(root, child);
         root = child;
     }
+}
+
+#[inline(always)]
+fn rm_key(x: f64) -> u64 {
+    let b = x.to_bits();
+    if b >> 63 == 1 { !b } else { b | (1u64 << 63) }
+}
+
+#[inline(always)]
+fn rm_unkey(k: u64) -> f64 {
+    f64::from_bits(if k >> 63 == 1 { k & !(1u64 << 63) } else { !k })
+}
+
+trait RmBuf {
+    fn cap(&self) -> usize;
+    fn put(&mut self, i: usize, v: u64);
+    fn get(&self, i: usize) -> u64;
+}
+
+impl RmBuf for [u64] {
+    #[inline(always)]
+    fn cap(&self) -> usize { self.len() }
+    #[inline(always)]
+    fn put(&mut self, i: usize, v: u64) { self[i] = v; }
+    #[inline(always)]
+    fn get(&self, i: usize) -> u64 { self[i] }
+}
+
+struct RmBytes<'s>(&'s mut [u8]);
+
+impl RmBuf for RmBytes<'_> {
+    #[inline(always)]
+    fn cap(&self) -> usize { self.0.len() / 8 }
+    #[inline(always)]
+    fn put(&mut self, i: usize, v: u64) { self.0[i * 8..i * 8 + 8].copy_from_slice(&v.to_ne_bytes()); }
+    #[inline(always)]
+    fn get(&self, i: usize) -> u64 { u64::from_ne_bytes(self.0[i * 8..i * 8 + 8].try_into().unwrap()) }
+}
+
+/// Inputs made of at most 16 ascending runs (sorted_runs, sawtooth) are merged
+/// directly over total-order keys; anything else bails within a short prefix.
+#[inline(never)]
+fn rm_runs(data: &mut [f64], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    // Run-structured inputs have almost no descents: any sampled descent
+    // rejects organ pipes, appended tails and random data without a scan.
+    let step = n / 257;
+    for s in 1..257 {
+        let i = s * step;
+        if rm_key(data[i + 1]) < rm_key(data[i]) {
+            return false;
+        }
+    }
+    let mut ends = [0usize; 18];
+    let mut runs = 0usize;
+    let mut prev = rm_key(data[0]);
+    for i in 1..n {
+        let k = rm_key(data[i]);
+        if k < prev {
+            runs += 1;
+            if runs > 16 {
+                return false;
+            }
+            ends[runs] = i;
+        }
+        prev = k;
+    }
+    if runs == 0 {
+        return true;
+    }
+    runs += 1;
+    ends[runs] = n;
+    let small = scratch.len() / 8 < 16384;
+    if small && (1..runs).all(|r| data[ends[r]].to_bits() == data[0].to_bits()) {
+        // Repeated identical runs are cheaper for the dense paths below.
+        return false;
+    }
+    for v in data.iter_mut() {
+        *v = f64::from_bits(rm_key(*v));
+    }
+    if !small {
+        let mut buf = RmBytes(scratch);
+        rm_merge_all(data, &mut ends, runs, &mut buf);
+    } else {
+        let mut buf = [0u64; 16384];
+        rm_merge_all(data, &mut ends, runs, &mut buf[..]);
+    }
+    for v in data.iter_mut() {
+        *v = rm_unkey(v.to_bits());
+    }
+    true
+}
+
+fn rm_merge_all<B: RmBuf + ?Sized>(data: &mut [f64], ends: &mut [usize; 18], mut runs: usize, buf: &mut B) {
+    while runs > 1 {
+        let mut next = 0;
+        let mut r = 0;
+        let mut lo = 0;
+        while r + 1 < runs {
+            let mid = ends[r + 1];
+            let hi = ends[r + 2];
+            rm_merge(&mut data[lo..hi], mid - lo, buf);
+            next += 1;
+            ends[next] = hi;
+            lo = hi;
+            r += 2;
+        }
+        if r < runs {
+            next += 1;
+            ends[next] = data.len();
+        }
+        runs = next;
+    }
+}
+
+fn rm_merge<B: RmBuf + ?Sized>(data: &mut [f64], mid: usize, buf: &mut B) {
+    let cap = buf.cap();
+    let mut stack = [(0usize, 0usize, 0usize); 128];
+    stack[0] = (0, mid, data.len());
+    let mut sp = 1;
+    while sp > 0 {
+        sp -= 1;
+        let (lo, mid, hi) = stack[sp];
+        if lo == mid || mid == hi || data[mid - 1].to_bits() <= data[mid].to_bits() {
+            continue;
+        }
+        let left_len = mid - lo;
+        let right_len = hi - mid;
+        if left_len <= right_len && left_len <= cap {
+            for i in 0..left_len {
+                buf.put(i, data[lo + i].to_bits());
+            }
+            let mut a = 0;
+            let mut b = mid;
+            let mut out = lo;
+            if rm_irregular(buf, left_len, data, mid, hi) {
+                while a < left_len && b < hi {
+                    let x = buf.get(a);
+                    let y = data[b].to_bits();
+                    let right = y < x;
+                    data[out] = f64::from_bits(if right { y } else { x });
+                    b += right as usize;
+                    a += (!right) as usize;
+                    out += 1;
+                }
+            } else {
+                while a < left_len && b < hi {
+                    let x = buf.get(a);
+                    let y = data[b].to_bits();
+                    if y < x {
+                        data[out] = f64::from_bits(y);
+                        b += 1;
+                    } else {
+                        data[out] = f64::from_bits(x);
+                        a += 1;
+                    }
+                    out += 1;
+                }
+            }
+            while a < left_len {
+                data[out] = f64::from_bits(buf.get(a));
+                a += 1;
+                out += 1;
+            }
+            continue;
+        }
+        if right_len <= cap {
+            for i in 0..right_len {
+                buf.put(i, data[mid + i].to_bits());
+            }
+            let mut a = mid;
+            let mut b = right_len;
+            let mut out = hi;
+            if rm_irregular_rev(buf, right_len, data, lo, mid) {
+                while a > lo && b > 0 {
+                    out -= 1;
+                    let x = data[a - 1].to_bits();
+                    let y = buf.get(b - 1);
+                    let left = x > y;
+                    data[out] = f64::from_bits(if left { x } else { y });
+                    a -= left as usize;
+                    b -= (!left) as usize;
+                }
+            } else {
+                while a > lo && b > 0 {
+                    out -= 1;
+                    let x = data[a - 1].to_bits();
+                    let y = buf.get(b - 1);
+                    if x > y {
+                        a -= 1;
+                        data[out] = f64::from_bits(x);
+                    } else {
+                        b -= 1;
+                        data[out] = f64::from_bits(y);
+                    }
+                }
+            }
+            while b > 0 {
+                out -= 1;
+                b -= 1;
+                data[out] = f64::from_bits(buf.get(b));
+            }
+            continue;
+        }
+        let (first, second);
+        if left_len > right_len {
+            first = lo + left_len / 2;
+            let pivot = data[first].to_bits();
+            let mut a = mid;
+            let mut b = hi;
+            while a < b {
+                let m = a + (b - a) / 2;
+                if data[m].to_bits() < pivot { a = m + 1; } else { b = m; }
+            }
+            second = a;
+        } else {
+            second = mid + right_len / 2;
+            let pivot = data[second].to_bits();
+            let mut a = lo;
+            let mut b = mid;
+            while a < b {
+                let m = a + (b - a) / 2;
+                if data[m].to_bits() <= pivot { a = m + 1; } else { b = m; }
+            }
+            first = a;
+        }
+        data[first..second].rotate_left(mid - first);
+        let new_mid = first + (second - mid);
+        if second > new_mid && hi > second {
+            stack[sp] = (new_mid, second, hi);
+            sp += 1;
+        }
+        if first > lo && new_mid > first {
+            stack[sp] = (lo, first, new_mid);
+            sp += 1;
+        }
+    }
+}
+
+/// Simulates the first merge steps: periodic take patterns (identical or
+/// interleaved runs at any merge level) suit a branchy loop, irregular ones
+/// a branchless loop.
+#[inline(always)]
+fn rm_verdict(f: &[usize; 4], steps: usize) -> bool {
+    steps >= 64 && !f.iter().any(|&x| x * 8 <= steps || x * 8 >= steps * 7)
+}
+
+fn rm_irregular<B: RmBuf + ?Sized>(buf: &B, al: usize, data: &[f64], mut b: usize, hi: usize) -> bool {
+    let mut a = 0;
+    let mut hist = 0u32;
+    let mut f = [0usize; 4];
+    let mut steps = 0;
+    while steps < 2048 && a < al && b < hi {
+        let right = data[b].to_bits() < buf.get(a);
+        let r = right as u32;
+        f[0] += (r ^ (hist & 1)) as usize;
+        f[1] += (r ^ ((hist >> 1) & 1)) as usize;
+        f[2] += (r ^ ((hist >> 3) & 1)) as usize;
+        f[3] += (r ^ ((hist >> 7) & 1)) as usize;
+        hist = (hist << 1) | r;
+        b += right as usize;
+        a += (!right) as usize;
+        steps += 1;
+    }
+    rm_verdict(&f, steps)
+}
+
+fn rm_irregular_rev<B: RmBuf + ?Sized>(buf: &B, mut b: usize, data: &[f64], lo: usize, mut a: usize) -> bool {
+    let mut hist = 0u32;
+    let mut f = [0usize; 4];
+    let mut steps = 0;
+    while steps < 2048 && a > lo && b > 0 {
+        let left = data[a - 1].to_bits() > buf.get(b - 1);
+        let r = left as u32;
+        f[0] += (r ^ (hist & 1)) as usize;
+        f[1] += (r ^ ((hist >> 1) & 1)) as usize;
+        f[2] += (r ^ ((hist >> 3) & 1)) as usize;
+        f[3] += (r ^ ((hist >> 7) & 1)) as usize;
+        hist = (hist << 1) | r;
+        a -= left as usize;
+        b -= (!left) as usize;
+        steps += 1;
+    }
+    rm_verdict(&f, steps)
 }
