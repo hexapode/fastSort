@@ -442,7 +442,7 @@ fn dense_signed_extremes_with_unaligned_scratch() {
             *x = base + ((i * 13) % 32) as i64;
         }
         let mut scratch = [0xa5u8; 544 * 8 + 2];
-        sort_int_10m_10m(&mut data, &mut scratch[1..544 * 8 + 1]);
+        sort_int_100m_100m(&mut data, &mut scratch[1..544 * 8 + 1]);
         for (i, &x) in data.iter().enumerate() {
             assert_eq!(x, base + (i / 17) as i64);
         }
@@ -458,7 +458,7 @@ fn full_signed_range_uses_radix() {
         *x = [i64::MAX, i64::MIN, 0][i % 3];
     }
     let mut scratch = [0u8; 513 * 8];
-    sort_int_10m_10m(&mut data, &mut scratch);
+    sort_int_100m_100m(&mut data, &mut scratch);
     for (i, &x) in data.iter().enumerate() {
         assert_eq!(x, [i64::MIN, 0, i64::MAX][i / 171]);
     }
@@ -472,7 +472,7 @@ fn constant_radix_digits_and_odd_pass_copyback() {
             *x = (((i * 13) % 32) as i64) << shift;
         }
         let mut scratch = [0xa5u8; 544 * 8];
-        sort_int_10m_10m(&mut data, &mut scratch);
+        sort_int_100m_100m(&mut data, &mut scratch);
         for (i, &x) in data.iter().enumerate() {
             assert_eq!(x, ((i / 17) as i64) << shift);
         }
@@ -486,7 +486,7 @@ fn sparse_counting_range_with_shared_prefix() {
         *x = 0x50_0000 + ((((i * 13) % 32) as i64) << 4);
     }
     let mut scratch = [0xa5u8; 544 * 8];
-    sort_int_10m_10m(&mut data, &mut scratch);
+    sort_int_100m_100m(&mut data, &mut scratch);
     for (i, &x) in data.iter().enumerate() {
         assert_eq!(x, 0x50_0000 + (((i / 17) as i64) << 4));
     }
@@ -520,7 +520,7 @@ fn small_signed_counts_include_partial_chunk() {
         *x = (i % 5) as i64 - 2;
     }
     let mut scratch = [0xa5u8; 515 * 8];
-    sort_int_10m_10m(&mut data, &mut scratch);
+    sort_int_100m_100m(&mut data, &mut scratch);
     for (i, &x) in data.iter().enumerate() {
         assert_eq!(x, (i / 103) as i64 - 2);
     }
@@ -531,7 +531,7 @@ fn overlapping_count_output_preserves_short_tail() {
     let mut data = [0i64; 513];
     data[..4].copy_from_slice(&[1024, 300, 900, 600]);
     let mut scratch = [0xa5u8; 513 * 8 + 2];
-    sort_int_10m_10m(&mut data, &mut scratch[1..513 * 8 + 1]);
+    sort_int_100m_100m(&mut data, &mut scratch[1..513 * 8 + 1]);
     assert!(data[..509].iter().all(|&x| x == 0));
     assert_eq!(&data[509..], &[300, 600, 900, 1024]);
     assert_eq!(scratch[0], 0xa5);
@@ -547,7 +547,7 @@ fn overlapping_count_output_handles_each_small_frequency() {
         for (i, x) in data[..n].iter_mut().enumerate() {
             *x = ((i * 37) % 1025) as i64;
         }
-        sort_int_10m_10m(&mut data[..n], &mut scratch[..n * 8]);
+        sort_int_100m_100m(&mut data[..n], &mut scratch[..n * 8]);
         for (i, &x) in data[..n].iter().enumerate() {
             assert_eq!(x, (i / repeats) as i64);
         }
@@ -562,7 +562,7 @@ fn dense_permutation_validates_all_lanes_and_remainder() {
         for (i, x) in data.iter_mut().enumerate() {
             *x = base + ((i * 37) % 1024) as i64;
         }
-        sort_int_10m_10m(&mut data, &mut scratch);
+        sort_int_100m_100m(&mut data, &mut scratch);
         for (i, &x) in data.iter().enumerate() {
             assert_eq!(x, base + i as i64);
         }
@@ -570,7 +570,7 @@ fn dense_permutation_validates_all_lanes_and_remainder() {
     for (i, x) in data[..257].iter_mut().enumerate() {
         *x = 1023 + ((i * 37) % 257) as i64;
     }
-    sort_int_10m_10m(&mut data[..257], &mut scratch[..257 * 8]);
+    sort_int_100m_100m(&mut data[..257], &mut scratch[..257 * 8]);
     for (i, &x) in data[..257].iter().enumerate() {
         assert_eq!(x, 1023 + i as i64);
     }
@@ -586,7 +586,7 @@ fn dense_permutation_rejects_cross_lane_duplicates() {
     let duplicate = data[400];
     data[401] = duplicate;
     let mut scratch = [0u8; 1024 * 8];
-    sort_int_10m_10m(&mut data, &mut scratch);
+    sort_int_100m_100m(&mut data, &mut scratch);
     let mut out = 0;
     for value in 0..1024 {
         let copies = if value == missing {
