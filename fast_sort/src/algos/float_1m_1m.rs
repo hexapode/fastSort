@@ -27,6 +27,9 @@ pub fn sort_float_1m_1m(data: &mut [f64], scratch: &mut [u8]) {
     if !rough_tail && !descending_tail && prefix_sorted && far_ordered(data) && partial_insertion(data, data.len() / 4) {
         return;
     }
+    if arith_place_big(data) {
+        return;
+    }
     if data.len() > 32
         && data.len() <= u32::MAX as usize
         && scratch.len() / 8 >= data.len()
@@ -718,9 +721,6 @@ fn bucket_sort(data: &mut [f64], sb: &mut [u8]) -> bool {
     }
     let mn = if mn1 < mn0 { mn1 } else { mn0 };
     let mx = if mx1 > mx0 { mx1 } else { mx0 };
-    if arith_place(data, sb, mn, mx) {
-        return true;
-    }
     let mut scale = (B - 1) as f64 / (mx - mn);
     if !(scale < 1e300) {
         scale = 0.0;
@@ -834,53 +834,86 @@ fn far_ordered(data: &[f64]) -> bool {
     ok
 }
 
-/// Keys forming an arithmetic progression (a permutation of evenly spaced values)
-/// interpolate to distinct integer slots; place each directly. A collision or
-/// out-of-range slot leaves data untouched and returns false.
+/// Keys forming a permutation of evenly spaced values map to distinct integer slots.
+/// Gate: the smallest gap among the first 64 keys (all distinct) as the step, sampled
+/// keys at integer multiples of it spanning at least half the slots. Then one validating
+/// pass (offset range, collision bitmap, min/max offset) that moves nothing, and an
+/// in-place cycle placement. Monotone multiply-add + n distinct slots spanning exactly
+/// n values = sorted.
 #[inline(never)]
-fn arith_place(data: &mut [f64], sb: &mut [u8], mn: f64, mx: f64) -> bool {
+fn arith_place_big(data: &mut [f64]) -> bool {
     const M: f64 = 4503599627370496.0;
+    const M15: f64 = 6755399441055744.0;
     let n = data.len();
-    if n > 131072 || !(mx > mn) || !arith_probe(data, mn, mx) {
+    if n < 4096 || n > 131072 {
         return false;
     }
-    let ps = (n - 1) as f64 / (mx - mn);
-    let off = M - mn * ps;
-    let mut bits = [0u64; 2048];
-    for &x in data.iter() {
-        let b = (x * ps + off).to_bits();
-        let k = (b & 0xF_FFFF_FFFF_FFFF) as usize;
-        if k >= n || b >> 52 != 0x433 {
+    let mut c = f64::INFINITY;
+    for w in data[..64].windows(2) {
+        let d = w[1] - w[0];
+        if !(d != 0.0) {
             return false;
         }
-        let m = 1u64 << (k & 63);
-        let w = &mut bits[k >> 6];
-        if *w & m != 0 {
-            return false;
+        if d > 0.0 && d < c {
+            c = d;
         }
-        *w |= m;
-        sb[k * 8..k * 8 + 8].copy_from_slice(&x.to_bits().to_le_bytes());
     }
-    for (d, c) in data.iter_mut().zip(sb.chunks_exact(8)) {
-        *d = f64::from_bits(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+    if !(c < f64::INFINITY) {
+        return false;
     }
-    true
-}
-
-#[inline(always)]
-fn arith_probe(data: &[f64], mn: f64, mx: f64) -> bool {
-    const M: f64 = 4503599627370496.0;
-    let n = data.len();
-    let ps = (n - 1) as f64 / (mx - mn);
+    let inv = 1.0 / c;
+    let b0 = data[0];
     let step = n / 16;
-    let mut i = 0;
+    let mut lo = 0.0f64;
+    let mut hi = 0.0f64;
+    let mut i = 1;
     while i < 16 {
-        let t = (data[i * step] - mn) * ps;
+        let t = (data[i * step] - b0) * inv;
         let d = t - ((t + M) - M);
         if !(d < 1e-3 && d > -1e-3) {
             return false;
         }
+        if t < lo { lo = t; }
+        if t > hi { hi = t; }
         i += 1;
+    }
+    if !(hi - lo > (n - n / 4) as f64) {
+        return false;
+    }
+    let off = M15 + n as f64 - b0 * inv;
+    let base = M15.to_bits();
+    let lim = 2 * n as u64;
+    let mut bits = [0u64; 4096];
+    let mut kmin = u64::MAX;
+    let mut kmax = 0u64;
+    for &x in data.iter() {
+        let k = (x * inv + off).to_bits().wrapping_sub(base);
+        if k >= lim {
+            return false;
+        }
+        let m = 1u64 << (k & 63);
+        let w = &mut bits[(k >> 6) as usize];
+        if *w & m != 0 {
+            return false;
+        }
+        *w |= m;
+        if k < kmin { kmin = k; }
+        if k > kmax { kmax = k; }
+    }
+    if kmax - kmin != (n - 1) as u64 {
+        return false;
+    }
+    let base = base + kmin;
+    for i in 0..n {
+        loop {
+            let x = data[i];
+            let k = (x * inv + off).to_bits().wrapping_sub(base) as usize;
+            if k == i {
+                break;
+            }
+            data[i] = data[k];
+            data[k] = x;
+        }
     }
     true
 }
