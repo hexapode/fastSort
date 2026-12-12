@@ -82,11 +82,14 @@ fn encode(bits: u64) -> u64 {
 #[inline(never)]
 fn radix(data: &mut [f64], different: u64, scratch: &mut [u8]) {
     // Overflow falls back to bounded-space heapsort for that bucket.
-    let mut pending = [(0usize, 0usize, 0u64); 4096];
+    // Entries are written before they are read: a runtime fill value turns
+    // these clears into vector stores instead of per-byte memsets.
+    let z = data.len();
+    let mut pending = [(z, z, different); 4096];
     pending[0] = (0, data.len(), different);
     let mut used = 1;
-    let mut counts = [0usize; 2048];
-    let mut next = [0usize; 2048];
+    let mut counts = [z; 2048];
+    let mut next = [z; 2048];
     while used > 0 {
         used -= 1;
         let (base, limit, different) = pending[used];
@@ -183,9 +186,12 @@ fn hash(key: u64) -> usize {
 fn count_small_alphabet(data: &mut [f64]) -> bool {
     // The caller bounds n by u32::MAX. Exceeding either dictionary capacity or
     // the probe limit aborts before any input is changed.
-    let mut keys = [0u64; 8192];
+    // Slots are read only once counted and `ordered` only once written: an
+    // opaque fill makes these clears vector stores, not per-byte memsets.
+    let z = data.len() as u64;
+    let mut keys = [z; 8192];
     let mut counts = [0u32; 8192];
-    let mut ordered = [0u64; 2048];
+    let mut ordered = [z; 2048];
     let mut distinct = 0;
     for value in data.iter() {
         let key = sortable(value.to_bits());
