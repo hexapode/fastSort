@@ -610,6 +610,9 @@ fn scatter_scratch(data: &mut [f64], sb: &mut [u8]) {
     }
     let mn = if mn1 < mn0 { mn1 } else { mn0 };
     let mx = if mx1 > mx0 { mx1 } else { mx0 };
+    if rank_place(data, mn, mx) {
+        return;
+    }
     let mut scale = 255.0 / (mx - mn);
     if !(scale < 1e300) {
         scale = 0.0;
@@ -660,4 +663,44 @@ fn ins_from(data: &mut [f64], src: &[u8]) {
             data[j] = x;
         }
     }
+}
+
+/// Evenly spaced permutations (e.g. nearly sorted arithmetic sequences): place each value at
+/// its interpolated rank with cycle swaps. Any mismatch aborts with the multiset intact.
+#[inline(always)]
+fn rank_place(data: &mut [f64], mn: f64, mx: f64) -> bool {
+    let n = data.len();
+    let scale = (n - 1) as f64 / (mx - mn);
+    if !(scale > 0.0 && scale < 1e300) {
+        return false;
+    }
+    const M: f64 = 4503599627370496.0;
+    // Round-to-nearest via the 2^52 magic constant; off-grid values (e > 0.001) are rejected.
+    let rank = |v: f64| -> usize {
+        let t = (v - mn) * scale;
+        let y = t + M;
+        let e = t - (y - M);
+        if e < 0.001 && e > -0.001 { (y.to_bits() as usize) & 0xF_FFFF } else { usize::MAX }
+    };
+    for i in 0..n {
+        loop {
+            let at = rank(data[i]);
+            if at == i {
+                break;
+            }
+            if at >= n || rank(data[at]) == at {
+                return false;
+            }
+            data.swap(i, at);
+        }
+    }
+    let mut prev = fkey(data[0].to_bits());
+    for x in data[1..].iter() {
+        let k = fkey(x.to_bits());
+        if k < prev {
+            return false;
+        }
+        prev = k;
+    }
+    true
 }
