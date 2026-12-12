@@ -190,9 +190,12 @@ fn hash(key: u64) -> usize {
 fn count_small_alphabet(data: &mut [f64]) -> bool {
     // The caller bounds n by u32::MAX. Exceeding either dictionary capacity or
     // the probe limit aborts before any input is changed.
-    let mut keys = [0u64; 1024];
+    // Slots are read only once counted and `ordered` only once written: an
+    // opaque fill makes these clears vector stores, not per-byte memsets.
+    let z = data.len() as u64;
+    let mut keys = [z; 1024];
     let mut counts = [0u32; 1024];
-    let mut ordered = [0u64; 256];
+    let mut ordered = [z; 256];
     let mut distinct = 0;
     for value in data.iter() {
         let key = sortable(value.to_bits());
