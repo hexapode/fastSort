@@ -1,162 +1,141 @@
-//! Isolated specialist sort for `(by, input=1g, mem_budget=1k)`.
-//! Adaptive generic comparison sort: merge a bounded set of natural runs through
-//! scratch-backed indices, distribute suitably ordered inputs by sampled pivots,
-//! and use block-partitioned introsort otherwise. Only indices enter scratch;
-//! generic values move through safe swaps, including for non-Copy types.
+//! Isolated specialist sort for `(by, input=100m, mem_budget=1k)`.
+//! Adaptive run merging with an in-place buffer and block-partition quicksort.
+//! All values stay inside the input slice; stack storage holds only bounded
+//! run boundaries, partition masks, traversal frames, and a 16-reference leaf.
 
 use core::cmp::Ordering;
 
 #[inline(never)]
-pub fn sort_by_1g_10m<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
+pub fn sort_by_1g_10m<T, F>(data: &mut [T], _scratch: &mut [u8], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
-    let cap = scratch.len().min(1024);
-    let scratch = &mut scratch[..cap];
     let n = data.len();
     if n < 2 || core::mem::size_of::<T>() == 0 {
         return;
     }
-    // Large permutations can exceed cache capacity and turn linear merging
-    // into scattered accesses over the entire input. Prefer buffered moves.
-    // Divide the byte threshold instead of multiplying n by the element size.
-    // Index paths below also guard both u32 representability and scratch bytes.
-    let large = n > (32 << 20) / core::mem::size_of::<T>().max(1);
-    // Detect a small number of monotone runs without changing the input yet.
-    let mut ends = [0usize; 17];
-    let mut descending = 0u16;
-    let mut runs = 0;
-    let mut lo = 0;
-    while lo < n && runs < 16 {
-        let mut hi = lo + 1;
-        if hi < n {
-            let down = compare(&data[hi], &data[hi - 1]) == Ordering::Less;
-            hi += 1;
-            if down {
-                while hi < n && compare(&data[hi], &data[hi - 1]) == Ordering::Less {
-                    hi += 1;
-                }
-            } else {
-                while hi < n && compare(&data[hi], &data[hi - 1]) != Ordering::Less {
-                    hi += 1;
-                }
-            }
-            if down {
-                descending |= 1 << runs;
-            }
+    let down = compare(&data[0], &data[1]) == Ordering::Greater;
+    let mut end = 2;
+    if !down {
+        while end + 4 <= n {
+            if compare(&data[end - 1], &data[end]) == Ordering::Greater { break; }
+            if compare(&data[end], &data[end + 1]) == Ordering::Greater { end += 1; break; }
+            if compare(&data[end + 1], &data[end + 2]) == Ordering::Greater { end += 2; break; }
+            if compare(&data[end + 2], &data[end + 3]) == Ordering::Greater { end += 3; break; }
+            end += 4;
         }
-        runs += 1;
-        ends[runs] = hi;
-        lo = hi;
+        while end < n && compare(&data[end - 1], &data[end]) != Ordering::Greater {
+            end += 1;
+        }
+    } else {
+        while end + 4 <= n {
+            if compare(&data[end - 1], &data[end]) != Ordering::Greater { break; }
+            if compare(&data[end], &data[end + 1]) != Ordering::Greater { end += 1; break; }
+            if compare(&data[end + 1], &data[end + 2]) != Ordering::Greater { end += 2; break; }
+            if compare(&data[end + 2], &data[end + 3]) != Ordering::Greater { end += 3; break; }
+            end += 4;
+        }
+        while end < n && compare(&data[end - 1], &data[end]) == Ordering::Greater {
+            end += 1;
+        }
     }
-    if lo == n {
-        // Choose a block width that keeps the fixed bitmap within 64 KiB.
-        let block = if n <= 134217728 {
-            256
-        } else if n <= 268435456 {
-            512
-        } else {
-            1024
-        };
-        if descending == 0
-            && runs > 1
-            && n >= 4096
-            && n <= 536870912
-            && ends[1] % block == 0
-            && (1..=runs).all(|r| ends[r] == r * ends[1])
-            && interleave_blocked(data, ends[1], runs, block, compare)
-        {
-            return;
-        }
-        for r in 0..runs {
-            if descending & (1 << r) != 0 {
-                data[ends[r]..ends[r + 1]].reverse();
-            }
-        }
-        if runs > 1
-            && ((large && ends[1] > 512) || (n <= u32::MAX as usize && scratch.len() / 8 >= n))
-        {
-            // Several runs benefit from a small buffer made from existing
-            // input values. Its multiset is restored after each merge; sort
-            // that prefix and merge it through scratch only at the end.
-            let buffer_len = 32768.min(ends[1] / 2);
-            if (runs >= 4 || large) && ends[1] > 512 {
-                ends[0] = buffer_len;
-                for end in &mut ends[..=runs] {
-                    *end -= buffer_len;
-                }
-                let (buffer, rest) = data.split_at_mut(buffer_len);
-                while runs > 1 {
-                    let mut out = 0;
-                    let mut r = 0;
-                    let mut lo = 0;
-                    while r + 1 < runs {
-                        let mid = ends[r + 1];
-                        let hi = ends[r + 2];
-                        merge_buffered(&mut rest[lo..hi], mid - lo, buffer, compare);
-                        out += 1;
-                        ends[out] = hi;
-                        lo = hi;
-                        r += 2;
-                    }
-                    if r < runs {
-                        out += 1;
-                        ends[out] = rest.len();
-                    }
-                    runs = out;
-                }
-                pdqsort_by(buffer, compare);
-                ends[0] = 0;
-                ends[1] = buffer_len;
-                ends[2] = n;
-                runs = 2;
-            }
-            if large && runs == 2 && ends[1] == buffer_len {
-                merge_runs(data, buffer_len, compare);
-            } else {
-                merge_indices(data, scratch, &mut ends, runs, compare);
-            }
-            return;
-        }
-        while runs > 1 {
-            let mut out = 0;
-            let mut r = 0;
-            let mut lo = 0;
-            while r + 1 < runs {
-                let mid = ends[r + 1];
-                let hi = ends[r + 2];
-                merge_runs(&mut data[lo..hi], mid - lo, compare);
-                out += 1;
-                ends[out] = hi;
-                lo = hi;
-                r += 2;
-            }
-            if r < runs {
-                out += 1;
-                ends[out] = n;
-            }
-            runs = out;
+    if end == n {
+        if down {
+            data.reverse();
         }
         return;
     }
-    if descending & 1 == 0 && ends[1] > n / 2 {
-        let mid = ends[1];
-        pdqsort_by(&mut data[mid..], compare);
-        if large && mid > 512 {
-            let buffer_len = 32768.min(mid / 2);
+    if !down && n >= 4096 && n <= u32::MAX as usize && n % end == 0
+        && (2..=16).contains(&(n / end)) && end % 256 == 0
+        && interleave_blocked(data, end, n / end, compare)
+    {
+        return;
+    }
+    // A long initial run (including a descending run) needs only its tail
+    // sorted, followed by one merge.
+    if end >= n / 2 && n > 128 {
+        if down {
+            data[..end].reverse();
+        }
+        let tail = &mut data[end..];
+        if !tail
+            .windows(2)
+            .all(|p| compare(&p[0], &p[1]) != Ordering::Greater)
+        {
+            if tail
+                .windows(2)
+                .all(|p| compare(&p[0], &p[1]) != Ordering::Less)
+            {
+                tail.reverse();
+            } else {
+                pdqsort_by(tail, compare);
+            }
+        }
+        let buffer_len = (n / 64).clamp(4096, 32768).min(end / 2);
+        let (buffer, rest) = data.split_at_mut(buffer_len);
+        merge_buffered(rest, end - buffer_len, buffer, compare);
+        pdqsort_by(buffer, compare);
+        merge_runs(data, buffer_len, compare);
+        return;
+    }
+    // For a few natural runs, reserve existing input elements as placeholders.
+    // A buffered merge permutes those placeholders but restores their multiset
+    // to the prefix. Sort and merge that prefix only after the remaining runs.
+    if n > 1024 {
+        let buffer_len = (n / 64).clamp(4096, 32768).min(n / 2);
+        let mut ends = [buffer_len; 17];
+        let mut descending = 0u16;
+        let mut runs = 0;
+        let mut lo = buffer_len;
+        while lo < n && runs < 16 {
+            let mut hi = lo + 1;
+            if hi < n {
+                let down = compare(&data[hi - 1], &data[hi]) == Ordering::Greater;
+                hi += 1;
+                while hi < n && (compare(&data[hi - 1], &data[hi]) == Ordering::Greater) == down {
+                    hi += 1;
+                }
+                if down {
+                    descending |= 1 << runs;
+                }
+            }
+            runs += 1;
+            ends[runs] = hi;
+            lo = hi;
+        }
+        if lo == n {
+            for r in 0..runs {
+                if descending & (1 << r) != 0 {
+                    data[ends[r]..ends[r + 1]].reverse();
+                }
+            }
             let (buffer, rest) = data.split_at_mut(buffer_len);
-            merge_buffered(rest, mid - buffer_len, buffer, compare);
+            for end in &mut ends[..=runs] {
+                *end -= buffer_len;
+            }
+            while runs > 1 {
+                let mut out = 0;
+                let mut r = 0;
+                let mut lo = 0;
+                while r + 1 < runs {
+                    let mid = ends[r + 1];
+                    let hi = ends[r + 2];
+                    merge_buffered(&mut rest[lo..hi], mid - lo, buffer, compare);
+                    out += 1;
+                    ends[out] = hi;
+                    lo = hi;
+                    r += 2;
+                }
+                if r < runs {
+                    out += 1;
+                    ends[out] = rest.len();
+                }
+                runs = out;
+            }
             pdqsort_by(buffer, compare);
             merge_runs(data, buffer_len, compare);
-        } else if n <= u32::MAX as usize && scratch.len() / 8 >= n {
-            ends[0] = 0;
-            ends[1] = mid;
-            ends[2] = n;
-            merge_indices(data, scratch, &mut ends, 2, compare);
-        } else {
-            merge_runs(data, mid, compare);
+            return;
         }
-        return;
     }
     // A bounded insertion pass repairs sparse local disorder in linear work.
     // Probe first so random inputs do not pay for a failed full repair pass.
@@ -172,7 +151,7 @@ where
             }
         }
         partly_ordered = inversions <= 64;
-        if inversions <= 8 {
+        if inversions <= 16 {
             let mut remaining = n / 2;
             let mut repaired = true;
             'repair: for i in 1..n {
@@ -193,13 +172,7 @@ where
         }
     }
     if partly_ordered && extract_disorder(data, compare) { return; }
-    // Preserve partial-insertion quicksort's advantage on nearly ordered data.
-    // Short initial runs are only a hint: sample_sort performs a second probe.
-    if !large && lo < 96 && n >= 4096 && n <= u32::MAX as usize && scratch.len() / 5 >= n {
-        sample_sort(data, scratch, compare);
-    } else {
-        pdqsort_by(data, compare);
-    }
+    pdqsort_by(data, compare);
 }
 
 #[inline(always)]
@@ -887,8 +860,23 @@ where
     let start = l;
     let len = r - l;
     let mut mask = 0u64;
-    for i in 0..len {
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let c: &[T; 8] = (&tail[start + i..start + i + 8]).try_into().unwrap();
+        let bits = (((compare(&c[0], pivot) == Ordering::Less) as u64) << 0)
+            | (((compare(&c[1], pivot) == Ordering::Less) as u64) << 1)
+            | (((compare(&c[2], pivot) == Ordering::Less) as u64) << 2)
+            | (((compare(&c[3], pivot) == Ordering::Less) as u64) << 3)
+            | (((compare(&c[4], pivot) == Ordering::Less) as u64) << 4)
+            | (((compare(&c[5], pivot) == Ordering::Less) as u64) << 5)
+            | (((compare(&c[6], pivot) == Ordering::Less) as u64) << 6)
+            | (((compare(&c[7], pivot) == Ordering::Less) as u64) << 7);
+        mask |= bits << i;
+        i += 8;
+    }
+    while i < len {
         mask |= ((compare(&tail[start + i], pivot) == Ordering::Less) as u64) << i;
+        i += 1;
     }
     let count = mask.count_ones() as usize;
     let low = (1u64 << count) - 1;
@@ -991,6 +979,10 @@ where
 
 #[inline(always)]
 fn merge_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], mid: usize, compare: &mut F) {
+    // Every subdivision halves the larger run, so a child loses at least
+    // roughly a quarter of its elements. Depth-first traversal keeps one
+    // pending sibling per level; 192 frames cover the resulting depth bound
+    // for valid slices on supported pointer widths up to 64 bits.
     let mut stack = [(0usize, 0usize, 0usize); 192];
     stack[0] = (0, mid, data.len());
     let mut count = 1;
@@ -1043,241 +1035,6 @@ fn merge_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], mid: usize, compa
             count += 1;
         }
     }
-}
-
-#[inline(always)]
-// The first pass reads positions directly, avoiding an identity-index fill.
-// Later passes move u32 indices; apply the completed permutation only once.
-fn merge_indices<T, F: FnMut(&T, &T) -> Ordering>(
-    data: &mut [T],
-    scratch: &mut [u8],
-    ends: &mut [usize; 17],
-    mut runs: usize,
-    compare: &mut F,
-) {
-    let n = data.len();
-    let (indices, spare) = scratch[..n * 8].split_at_mut(n * 4);
-    runs = merge_pass::<T, F, true>(data, indices, spare, ends, runs, compare);
-    let mut flipped = true;
-    while runs > 1 {
-        let (src, dst) = if flipped {
-            (&mut *spare, &mut *indices)
-        } else {
-            (&mut *indices, &mut *spare)
-        };
-        runs = merge_pass::<T, F, false>(data, src, dst, ends, runs, compare);
-        flipped = !flipped;
-    }
-    let indices = if flipped { spare } else { indices };
-    for i in 0..n {
-        let mut current = i;
-        let mut next = get(indices, current);
-        if next == i {
-            continue;
-        }
-        while next != i {
-            data.swap(current, next);
-            put(indices, current, current);
-            current = next;
-            next = get(indices, current);
-        }
-        put(indices, current, current);
-    }
-}
-#[inline(always)]
-fn get(bytes: &[u8], index: usize) -> usize {
-    let offset = index * 4;
-    u32::from_ne_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize
-}
-#[inline(always)]
-fn put(bytes: &mut [u8], index: usize, value: usize) {
-    let offset = index * 4;
-    bytes[offset..offset + 4].copy_from_slice(&(value as u32).to_ne_bytes());
-}
-
-#[inline(always)]
-fn sample_sort<T, F: FnMut(&T, &T) -> Ordering>(
-    all: &mut [T],
-    scratch: &mut [u8],
-    compare: &mut F,
-) {
-    // Each level can leave at most 31 siblings pending; six levels fit here.
-    let mut stack = [(0usize, 0usize, 0usize); 256];
-    stack[0] = (0, all.len(), 6);
-    let mut sp = 1;
-    while sp > 0 {
-        sp -= 1;
-        let (lo, hi, depth) = stack[sp];
-        let data = &mut all[lo..hi];
-        let n = data.len();
-        if n < 2
-            || data
-                .windows(2)
-                .all(|p| compare(&p[0], &p[1]) != Ordering::Greater)
-        {
-            continue;
-        }
-        if n < 128 || depth == 0 {
-            pdqsort_by(data, compare);
-            continue;
-        }
-        let mut sample = [0usize; 63];
-        for i in 0..63 {
-            sample[i] = (i + 1) * (n / 64);
-        }
-        for i in 1..63 {
-            let x = sample[i];
-            let mut j = i;
-            while j > 0 && compare(&data[x], &data[sample[j - 1]]) == Ordering::Less {
-                sample[j] = sample[j - 1];
-                j -= 1;
-            }
-            sample[j] = x;
-        }
-        let tree: [&T; 31] = core::array::from_fn(|i| {
-            let level = (usize::BITS - 1 - (i + 1).leading_zeros()) as usize;
-            let pos = i + 1 - (1usize << level);
-            &data[sample[(((2 * pos + 1) * 32) >> level) - 1]]
-        });
-        // Stable distribution helps when each sampled bucket is already partly
-        // ordered. A bounded probe selects it without inspecting T's contents.
-        if depth == 6 {
-            let mut previous = [usize::MAX; 32];
-            let mut pairs = 0;
-            let mut inversions = 0;
-            let step = (n / 2048).max(1);
-            for i in (0..n).step_by(step) {
-                let mut node = 0;
-                for _ in 0..5 {
-                    let right = compare(&data[i], tree[node]) != Ordering::Less;
-                    node = node * 2 + 1 + right as usize;
-                }
-                let b = node - 31;
-                if previous[b] != usize::MAX {
-                    pairs += 1;
-                    inversions +=
-                        (compare(&data[previous[b]], &data[i]) == Ordering::Greater) as usize;
-                }
-                previous[b] = i;
-            }
-            if inversions * 100 > pairs * 45 {
-                pdqsort_by(data, compare);
-                continue;
-            }
-        }
-        // Classification and index scatter finish before any T is moved.
-        let (indices, buckets) = scratch[..n * 5].split_at_mut(n * 4);
-        let mut counts = [0usize; 32];
-        for i in 0..n {
-            let mut node = 0;
-            for _ in 0..5 {
-                let right = compare(&data[i], tree[node]) != Ordering::Less;
-                node = node * 2 + 1 + right as usize;
-            }
-            let bucket = node - 31;
-            buckets[i] = bucket as u8;
-            counts[bucket] += 1;
-        }
-        if counts.iter().any(|&count| count == n) {
-            pdqsort_by(data, compare);
-            continue;
-        }
-        let mut offsets = [0usize; 32];
-        let mut ends = [0usize; 33];
-        let mut sum = 0;
-        for b in 0..32 {
-            offsets[b] = sum;
-            sum += counts[b];
-            ends[b + 1] = sum;
-        }
-        for i in 0..n {
-            let b = buckets[i] as usize;
-            put(indices, offsets[b], i);
-            offsets[b] += 1;
-        }
-        for i in 0..n {
-            let mut current = i;
-            let mut next = get(indices, current);
-            if next == i {
-                continue;
-            }
-            while next != i {
-                data.swap(current, next);
-                put(indices, current, current);
-                current = next;
-                next = get(indices, current);
-            }
-            put(indices, current, current);
-        }
-        for b in 0..32 {
-            if ends[b + 1] > ends[b] + 1 {
-                stack[sp] = (lo + ends[b], lo + ends[b + 1], depth - 1);
-                sp += 1;
-            }
-        }
-    }
-}
-
-#[inline(always)]
-fn merge_pass<T, F: FnMut(&T, &T) -> Ordering, const INITIAL: bool>(
-    data: &[T],
-    src: &[u8],
-    dst: &mut [u8],
-    ends: &mut [usize; 17],
-    runs: usize,
-    compare: &mut F,
-) -> usize {
-    let n = data.len();
-    let mut out_runs = 0;
-    let mut r = 0;
-    let mut lo = 0;
-    while r + 1 < runs {
-        let mid = ends[r + 1];
-        let hi = ends[r + 2];
-        let mut a = lo;
-        let mut b = mid;
-        let mut out = lo;
-        while a < mid && b < hi {
-            let left = if INITIAL { a } else { get(src, a) };
-            let right = if INITIAL { b } else { get(src, b) };
-            let take_right = compare(&data[right], &data[left]) == Ordering::Less;
-            put(dst, out, if take_right { right } else { left });
-            a += (!take_right) as usize;
-            b += take_right as usize;
-            out += 1;
-        }
-        if INITIAL {
-            for index in a..mid {
-                put(dst, out, index);
-                out += 1;
-            }
-            for index in b..hi {
-                put(dst, out, index);
-                out += 1;
-            }
-        } else {
-            let remain = mid - a;
-            dst[out * 4..(out + remain) * 4].copy_from_slice(&src[a * 4..mid * 4]);
-            out += remain;
-            dst[out * 4..hi * 4].copy_from_slice(&src[b * 4..hi * 4]);
-        }
-        out_runs += 1;
-        ends[out_runs] = hi;
-        lo = hi;
-        r += 2;
-    }
-    if r < runs {
-        if INITIAL {
-            for index in lo..n {
-                put(dst, index, index);
-            }
-        } else {
-            dst[lo * 4..n * 4].copy_from_slice(&src[lo * 4..n * 4]);
-        }
-        out_runs += 1;
-        ends[out_runs] = n;
-    }
-    out_runs
 }
 
 #[inline(always)]
@@ -1399,6 +1156,68 @@ fn merge_buffered<T, F: FnMut(&T, &T) -> Ordering>(
     }
 }
 
+// Verify the complete proposed output before moving values. Transpose blocks
+// first, then interleave within each cache-sized block group.
+#[inline(never)]
+fn interleave_blocked<T, F: FnMut(&T, &T) -> Ordering>(
+    data: &mut [T],
+    run_len: usize,
+    runs: usize,
+    compare: &mut F,
+) -> bool {
+    let mut previous = 0;
+    for column in 0..run_len {
+        for run in 0..runs {
+            let next = run * run_len + column;
+            if next != 0 && compare(&data[previous], &data[next]) == Ordering::Greater {
+                return false;
+            }
+            previous = next;
+        }
+    }
+    const BLOCK: usize = 256;
+    let columns = run_len / BLOCK;
+    let blocks = data.len() / BLOCK;
+    let mut visited = [0u64; 8192];
+    for start in 0..blocks {
+        if visited[start / 64] & (1u64 << (start % 64)) != 0 {
+            continue;
+        }
+        let mut at = start;
+        loop {
+            visited[at / 64] |= 1u64 << (at % 64);
+            let next = (at % runs) * columns + at / runs;
+            if next == start {
+                break;
+            }
+            let lo = at.min(next) * BLOCK;
+            let hi = at.max(next) * BLOCK;
+            let (front, back) = data.split_at_mut(hi);
+            front[lo..lo + BLOCK].swap_with_slice(&mut back[..BLOCK]);
+            at = next;
+        }
+    }
+    for chunk in data.chunks_exact_mut(runs * BLOCK) {
+        let mut visited = [0u64; 64];
+        for start in 0..chunk.len() {
+            if visited[start / 64] & (1u64 << (start % 64)) != 0 {
+                continue;
+            }
+            let mut at = start;
+            loop {
+                visited[at / 64] |= 1u64 << (at % 64);
+                let next = (at % runs) * BLOCK + at / runs;
+                if next == start {
+                    break;
+                }
+                chunk.swap(at, next);
+                at = next;
+            }
+        }
+    }
+    true
+}
+
 #[inline(never)]
 fn extract_disorder<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) -> bool {
     let n = data.len();
@@ -1427,68 +1246,6 @@ fn extract_disorder<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &m
         merge_runs(data, buffer_len, compare);
     } else {
         merge_runs(data, kept, compare);
-    }
-    true
-}
-
-// Verify the complete proposed output before moving values. Transpose blocks
-// first, then interleave within each cache-sized block group.
-#[inline(never)]
-fn interleave_blocked<T, F: FnMut(&T, &T) -> Ordering>(
-    data: &mut [T],
-    run_len: usize,
-    runs: usize,
-    block: usize,
-    compare: &mut F,
-) -> bool {
-    let mut previous = 0;
-    for column in 0..run_len {
-        for run in 0..runs {
-            let next = run * run_len + column;
-            if next != 0 && compare(&data[previous], &data[next]) == Ordering::Greater {
-                return false;
-            }
-            previous = next;
-        }
-    }
-    let columns = run_len / block;
-    let blocks = data.len() / block;
-    let mut visited = [0u64; 8192];
-    for start in 0..blocks {
-        if visited[start / 64] & (1u64 << (start % 64)) != 0 {
-            continue;
-        }
-        let mut at = start;
-        loop {
-            visited[at / 64] |= 1u64 << (at % 64);
-            let next = (at % runs) * columns + at / runs;
-            if next == start {
-                break;
-            }
-            let lo = at.min(next) * block;
-            let hi = at.max(next) * block;
-            let (front, back) = data.split_at_mut(hi);
-            front[lo..lo + block].swap_with_slice(&mut back[..block]);
-            at = next;
-        }
-    }
-    for chunk in data.chunks_exact_mut(runs * block) {
-        let mut visited = [0u64; 256];
-        for start in 0..chunk.len() {
-            if visited[start / 64] & (1u64 << (start % 64)) != 0 {
-                continue;
-            }
-            let mut at = start;
-            loop {
-                visited[at / 64] |= 1u64 << (at % 64);
-                let next = (at % runs) * block + at / runs;
-                if next == start {
-                    break;
-                }
-                chunk.swap(at, next);
-                at = next;
-            }
-        }
     }
     true
 }
