@@ -15,6 +15,9 @@ pub fn sort_float_100k_100k(data: &mut [f64], scratch: &mut [u8]) {
     if data.len() >= 256 && data.len() <= u32::MAX as usize && count_small_alphabet(data) {
         return;
     }
+    if natural_runs_f::<12800>(data) {
+        return;
+    }
     if data.len() > 32 && data.len() <= 12800 {
         bucket_sort(data);
         return;
@@ -800,4 +803,185 @@ fn fo_ordered(data: &mut [f64]) -> bool {
         return true;
     }
     false
+}
+
+#[inline(always)]
+fn rkey(x: f64) -> u64 {
+    let bits = x.to_bits();
+    bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn rdec(k: u64) -> f64 {
+    // Inverse of rkey: keys with the top bit set were non-negative.
+    f64::from_bits(k ^ ((((k as i64) >> 63) as u64 ^ u64::MAX) | (1u64 << 63)))
+}
+
+/// Few natural runs (organ pipe, sawtooth, sorted runs) or a sorted prefix
+/// with a short unsorted tail.
+#[inline(never)]
+fn natural_runs_f<const CAP: usize>(data: &mut [f64]) -> bool {
+    let n = data.len();
+    if n > CAP || n < 64 {
+        return false;
+    }
+    const MAXR: usize = 16;
+    let mut bounds = [0usize; MAXR + 1];
+    let mut desc = 0u32;
+    let mut runs = 0;
+    let mut s = 0;
+    while s < n {
+        if runs == MAXR {
+            // Many runs: only worth it as a sorted prefix plus a short tail.
+            if desc & 1 == 0 && bounds[1] * 4 >= n * 3 {
+                let tail_from = bounds[1];
+                bucket_sort(&mut data[tail_from..]);
+                tail_merge_f::<CAP>(data, tail_from);
+                return true;
+            }
+            return false;
+        }
+        let mut e = s + 1;
+        let mut prev = rkey(data[s]);
+        if e < n && rkey(data[e]) < prev {
+            while e < n {
+                let k = rkey(data[e]);
+                if k >= prev {
+                    break;
+                }
+                prev = k;
+                e += 1;
+            }
+            desc |= 1 << runs;
+        } else {
+            while e < n {
+                let k = rkey(data[e]);
+                if k < prev {
+                    break;
+                }
+                prev = k;
+                e += 1;
+            }
+        }
+        bounds[runs] = s;
+        runs += 1;
+        s = e;
+        if runs == 1 && e < 64 {
+            return false;
+        }
+    }
+    bounds[runs] = n;
+    merge_runs_f::<CAP>(data, &bounds[..runs + 1], desc);
+    true
+}
+
+/// Backward merge of a sorted tail into the sorted prefix (own frame so its
+/// buffer never coexists with the tail sort's).
+#[inline(never)]
+fn tail_merge_f<const CAP: usize>(data: &mut [f64], tail_from: usize) {
+    let n = data.len();
+    let z = data[0];
+    let mut tb = [z; CAP];
+    let t = n - tail_from;
+    for (d, &x) in tb[..t].iter_mut().zip(data[tail_from..].iter()) {
+        *d = x;
+    }
+    let mut i = tail_from;
+    let mut j = t;
+    while j > 0 {
+        let b = tb[j - 1];
+        let kb = rkey(b);
+        while i > 0 && rkey(data[i - 1]) > kb {
+            data[i + j - 1] = data[i - 1];
+            i -= 1;
+        }
+        data[i + j - 1] = b;
+        j -= 1;
+        if i == 0 {
+            break;
+        }
+    }
+    for q in 0..j {
+        data[q] = tb[q];
+    }
+}
+
+#[inline(always)]
+fn nr_merge(src: &[f64], dst: &mut [f64], lo: usize, mid: usize, hi: usize) {
+    let l = &src[lo..mid];
+    let r = &src[mid..hi];
+    let out = &mut dst[lo..hi];
+    let mut i = 0;
+    let mut j = 0;
+    let mut k = 0;
+    while i < l.len() && j < r.len() {
+        let a = l[i].to_bits();
+        let b = r[j].to_bits();
+        let tb = b < a;
+        // Mask select keeps this a data dependency instead of a branch.
+        let m = (tb as u64).wrapping_neg();
+        out[k] = f64::from_bits((b & m) | (a & !m));
+        j += tb as usize;
+        i += 1 - tb as usize;
+        k += 1;
+    }
+    while i < l.len() {
+        out[k] = l[i];
+        i += 1;
+        k += 1;
+    }
+    while j < r.len() {
+        out[k] = r[j];
+        j += 1;
+        k += 1;
+    }
+}
+
+#[inline(never)]
+fn merge_runs_f<const CAP: usize>(data: &mut [f64], bounds: &[usize], desc: u32) {
+    let n = data.len();
+    let runs = bounds.len() - 1;
+    let z = data[0];
+    let mut buf = [z; CAP];
+    let buf = &mut buf[..n];
+    // Encode keys (as raw bits) into `buf`, reversing descending runs.
+    for r in 0..runs {
+        let (lo, hi) = (bounds[r], bounds[r + 1]);
+        if desc >> r & 1 != 0 {
+            for (d, &x) in buf[lo..hi].iter_mut().zip(data[lo..hi].iter().rev()) {
+                *d = f64::from_bits(rkey(x));
+            }
+        } else {
+            for (d, &x) in buf[lo..hi].iter_mut().zip(data[lo..hi].iter()) {
+                *d = f64::from_bits(rkey(x));
+            }
+        }
+    }
+    let mut in_buf = true;
+    let mut width = 1;
+    while width < runs {
+        let mut r = 0;
+        while r < runs {
+            let lo = bounds[r];
+            let mid = bounds[(r + width).min(runs)];
+            let hi = bounds[(r + 2 * width).min(runs)];
+            if in_buf {
+                nr_merge(buf, data, lo, mid, hi);
+            } else {
+                nr_merge(data, buf, lo, mid, hi);
+            }
+            r += 2 * width;
+        }
+        in_buf = !in_buf;
+        width *= 2;
+    }
+    if in_buf {
+        for (d, &k) in data.iter_mut().zip(buf.iter()) {
+            *d = rdec(k.to_bits());
+        }
+    } else {
+        for d in data.iter_mut() {
+            *d = rdec(d.to_bits());
+        }
+    }
 }
