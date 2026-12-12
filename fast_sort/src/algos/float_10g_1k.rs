@@ -676,12 +676,17 @@ fn rm_runs(data: &mut [f64], scratch: &mut [u8]) -> bool {
             return false;
         }
     }
+    let small = scratch.len() / 8 < 16384;
     let mut ends = [0usize; 18];
     let mut runs = 0usize;
     let mut prev = rm_key(data[0]);
     for i in 1..n {
         let k = rm_key(data[i]);
         if k < prev {
+            if small {
+                // Without a scratch side buffer the existing paths merge better.
+                return false;
+            }
             runs += 1;
             if runs > 16 {
                 return false;
@@ -695,11 +700,6 @@ fn rm_runs(data: &mut [f64], scratch: &mut [u8]) -> bool {
     }
     runs += 1;
     ends[runs] = n;
-    let small = scratch.len() / 8 < 16384;
-    if small && (1..runs).all(|r| data[ends[r]].to_bits() == data[0].to_bits()) {
-        // Repeated identical runs are cheaper for the dense paths below.
-        return false;
-    }
     for v in data.iter_mut() {
         *v = f64::from_bits(rm_key(*v));
     }
