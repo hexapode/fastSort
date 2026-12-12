@@ -883,6 +883,9 @@ fn natural_runs_f<const CAP: usize>(data: &mut [f64]) -> bool {
         }
     }
     bounds[runs] = n;
+    if desc == 0 && repeated_runs_f(data, &bounds[..runs + 1]) {
+        return true;
+    }
     merge_runs_f::<CAP>(data, &bounds[..runs + 1], desc);
     true
 }
@@ -1051,6 +1054,51 @@ fn arith_place<const CAP: usize>(data: &mut [f64], mn: f64, mx: f64) -> bool {
             let nk = slots[k] as usize;
             slots[k] = k as u16;
             k = nk;
+        }
+    }
+    true
+}
+
+/// Ascending runs that all repeat the first run (the last may be a prefix of it):
+/// the merge writes each first-run key once per run that contains it. Verified
+/// bitwise, then expanded in place from the back (output start of key p is at least
+/// p, so unread keys are never overwritten).
+#[inline(never)]
+fn repeated_runs_f(data: &mut [f64], bounds: &[usize]) -> bool {
+    let runs = bounds.len() - 1;
+    let n = data.len();
+    let len = bounds[1];
+    if runs < 2 || len == 0 {
+        return false;
+    }
+    for r in 1..runs {
+        if bounds[r] != r * len {
+            return false;
+        }
+    }
+    let last = n - bounds[runs - 1];
+    if last > len {
+        return false;
+    }
+    let (head, rest) = data.split_at(len);
+    for c in rest.chunks(len) {
+        if c.iter().zip(head.iter()).any(|(a, b)| a.to_bits() != b.to_bits()) {
+            return false;
+        }
+    }
+    // Keys p < last appear `runs` times, the rest `runs - 1` times.
+    let full = runs;
+    let mut p = len;
+    while p > 0 {
+        p -= 1;
+        let v = data[p];
+        let (start, cnt) = if p < last {
+            (p * full, full)
+        } else {
+            (last * full + (p - last) * (full - 1), full - 1)
+        };
+        for o in data[start..start + cnt].iter_mut() {
+            *o = v;
         }
     }
     true
