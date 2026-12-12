@@ -3,7 +3,7 @@
 **The Wanabee fastest safe, zero-dependency, memory-budget-aware sorting library for Rust.**
 
 <!-- HEADLINE_METRIC_START -->
-### ⚡ Overall Speedup vs Default Rust: **2.23x**
+### ⚡ Overall Speedup vs Default Rust: **2.24x**
 > Geometric mean across all **120** `(type, input_size, mem_budget)` frontier cells (**120** scored, **0** unscored counted as `1.00x`; **120/120** scored cells beat Rust `slice::sort_unstable`).
 <!-- HEADLINE_METRIC_END -->
 
@@ -85,7 +85,7 @@ _Deterministic Callgrind (`Estimated Cycles`, 0.00% host-load noise) for `1k`–
 | Triplet (`type_input_mem`) | fast_sort | Rust std lib (baseline) | vs std lib | Record Holder | PR | Since |
 | :--- | ---: | ---: | ---: | :--- | :--- | :--- |
 | [`int_1k_1k`](fast_sort/src/algos/int_1k_1k.rs) | `339,255,686 cyc` | `808,582,418 cyc` | **2.38x** | [@hexapode](https://github.com/hexapode) | [#729](https://github.com/hexapode/fastSort/pull/729) | 2026-12-12 |
-| [`int_10k_1k`](fast_sort/src/algos/int_10k_1k.rs) | `532,156,145 cyc` | `1,112,528,288 cyc` | **2.09x** | [@hexapode](https://github.com/hexapode) | [#611](https://github.com/hexapode/fastSort/pull/611) | 2026-12-12 |
+| [`int_10k_1k`](fast_sort/src/algos/int_10k_1k.rs) | `355,155,900 cyc` | `1,112,528,288 cyc` | **3.13x** | [@hexapode](https://github.com/hexapode) | [#808](https://github.com/hexapode/fastSort/pull/808) | 2026-12-12 |
 | [`int_10k_10k`](fast_sort/src/algos/int_10k_10k.rs) | `358,312,832 cyc` | `1,112,528,288 cyc` | **3.10x** | [@hexapode](https://github.com/hexapode) | [#612](https://github.com/hexapode/fastSort/pull/612) | 2026-12-12 |
 | [`int_100k_1k`](fast_sort/src/algos/int_100k_1k.rs) | `440,295,657 cyc` | `1,476,162,554 cyc` | **3.35x** | [@hexapode](https://github.com/hexapode) | [#737](https://github.com/hexapode/fastSort/pull/737) | 2026-12-12 |
 | [`int_100k_10k`](fast_sort/src/algos/int_100k_10k.rs) | `440,298,657 cyc` | `1,476,162,554 cyc` | **3.35x** | [@hexapode](https://github.com/hexapode) | [#738](https://github.com/hexapode/fastSort/pull/738) | 2026-12-12 |
