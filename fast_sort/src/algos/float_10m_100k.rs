@@ -54,10 +54,6 @@ fn sort_float_10m_100k_inner(data: &mut [f64], _scratch: &mut [u8]) {
         return;
     }
 
-    // Evenly spaced keys in nearly ascending order can be placed directly.
-    if data.len() >= 4096 && sampled_ascending(data) && place_interpolated(data) {
-        return;
-    }
     // Encode all floats into reversible u64 total-order keys in-place.
     let mut diff = 0u64;
     let first = encode(data[0].to_bits());
@@ -527,102 +523,6 @@ fn msd_radix(data: &mut [f64], root_diff: u64) {
             msd_stack_buffered(slice, diff);
             continue;
         }
-        if (diff >> 52) != 0 && n > 24576 {
-            let next_diff = diff & ((1u64 << 52) - 1);
-            let mut counts = [0usize; 4096];
-            for &v in slice.iter() {
-                counts[(v.to_bits() >> 52) as usize] += 1;
-            }
-            let mut next = [0usize; 4096];
-            let mut ends = [0usize; 4096];
-            let mut active = [0u16; 4096];
-            let mut num_active = 0usize;
-            let mut sum = 0usize;
-            for b in 0..4096 {
-                let c = counts[b];
-                next[b] = sum;
-                sum += c;
-                ends[b] = sum;
-                if c > 0 {
-                    active[num_active] = b as u16;
-                    num_active += 1;
-                }
-            }
-            if num_active <= 1 {
-                if next_diff != 0 {
-                    stack[sp] = (lo, hi, 0);
-                    sp += 1;
-                }
-                continue;
-            }
-            for &b16 in &active[..num_active] {
-                let bucket = b16 as usize;
-                while ends[bucket] - next[bucket] >= 4 {
-                    let base = next[bucket];
-                    let mut vals = [slice[base], slice[base + 1], slice[base + 2], slice[base + 3]];
-                    let mut dests = [
-                        (vals[0].to_bits() >> 52) as usize,
-                        (vals[1].to_bits() >> 52) as usize,
-                        (vals[2].to_bits() >> 52) as usize,
-                        (vals[3].to_bits() >> 52) as usize,
-                    ];
-                    next[bucket] += 4;
-                    while dests[0] != bucket || dests[1] != bucket || dests[2] != bucket || dests[3] != bucket {
-                        for lane in 0..4 {
-                            let d = dests[lane];
-                            if d != bucket {
-                                let pos = next[d];
-                                next[d] = pos + 1;
-                                vals[lane] = core::mem::replace(&mut slice[pos], vals[lane]);
-                                dests[lane] = (vals[lane].to_bits() >> 52) as usize;
-                            }
-                        }
-                    }
-                    slice[base] = vals[0];
-                    slice[base + 1] = vals[1];
-                    slice[base + 2] = vals[2];
-                    slice[base + 3] = vals[3];
-                }
-                while next[bucket] < ends[bucket] {
-                    let idx = next[bucket];
-                    let mut val = slice[idx];
-                    let mut dest = (val.to_bits() >> 52) as usize;
-                    if dest != bucket {
-                        while dest != bucket {
-                            let pos = next[dest];
-                            next[dest] = pos + 1;
-                            val = core::mem::replace(&mut slice[pos], val);
-                            dest = (val.to_bits() >> 52) as usize;
-                        }
-                        slice[idx] = val;
-                    }
-                    next[bucket] += 1;
-                }
-            }
-            if next_diff == 0 {
-                continue;
-            }
-            let mut start = 0usize;
-            for &b16 in &active[..num_active] {
-                let b = b16 as usize;
-                let end = ends[b];
-                let len = end - start;
-                if len > 1 {
-                    if len <= 32 {
-                        insertion(&mut slice[start..end]);
-                    } else if len <= 24576 {
-                        msd_stack_buffered(&mut slice[start..end], next_diff);
-                    } else if sp < stack.len() {
-                        stack[sp] = (lo + start, lo + end, next_diff);
-                        sp += 1;
-                    } else {
-                        heapsort(&mut slice[start..end]);
-                    }
-                }
-                start = end;
-            }
-            continue;
-        }
         let highest = 63 - diff.leading_zeros();
         let shift = highest.saturating_sub(5);
         let next_diff = diff & !((0x3fu64) << shift);
@@ -813,68 +713,6 @@ fn sift(data: &mut [f64], mut root: usize, end: usize) {
         data.swap(root, child);
         root = child;
     }
-}
-
-#[inline(always)]
-fn sampled_ascending(data: &[f64]) -> bool {
-    let last = data.len() - 1;
-    let mut prev = data[0];
-    let mut ascending = 0;
-    for j in 1..64 {
-        let v = data[j * last / 63];
-        ascending += (prev < v) as usize;
-        prev = v;
-    }
-    ascending >= 44
-}
-
-// Place each key at its interpolated rank when the keys are an evenly spaced
-// set. A collision or out-of-range rank aborts (the multiset is unchanged);
-// success still requires a final ordered scan, so correctness never depends
-// on the spacing guess.
-#[inline(never)]
-fn place_interpolated(data: &mut [f64]) -> bool {
-    let n = data.len();
-    let mut min = data[0];
-    let mut max = data[0];
-    for &x in data.iter() {
-        if x.is_nan() {
-            return false;
-        }
-        min = if x < min { x } else { min };
-        max = if x > max { x } else { max };
-    }
-    if !(max > min) || !min.is_finite() || !max.is_finite() {
-        return false;
-    }
-    let top = (n - 1) as f64;
-    let scale = top / (max - min);
-    if !scale.is_finite() {
-        return false;
-    }
-    let rank = |v: f64| -> usize {
-        let t = (v - min) * scale;
-        let r = (t + 0.5) as usize;
-        // Off-grid keys are not evenly spaced: reject immediately.
-        if t >= -0.25 && t < top + 0.25 && (t - r as f64).abs() < 0.001 {
-            r
-        } else {
-            usize::MAX
-        }
-    };
-    for i in 0..n {
-        loop {
-            let at = rank(data[i]);
-            if at == i {
-                break;
-            }
-            if at >= n || rank(data[at]) == at {
-                return false;
-            }
-            data.swap(i, at);
-        }
-    }
-    data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt())
 }
 
 #[inline(always)]
