@@ -85,7 +85,7 @@ _Scoring suite **v2** (see [Scoring history](#scoring-history)): `vs std` is the
 | Triplet (`type_input_mem`) | fast_sort | Rust std lib (baseline) | vs std lib | Record Holder | PR | Since |
 | :--- | ---: | ---: | ---: | :--- | :--- | :--- |
 | [`int_1k_1k`](fast_sort/src/algos/int_1k_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [#729](https://github.com/hexapode/fastSort/pull/729) | 2026-12-12 |
-| [`int_10k_1k`](fast_sort/src/algos/int_10k_1k.rs) | `2,463,093,293 cyc` | `1,112,528,288 cyc` | **1.70x** | [@hexapode](https://github.com/hexapode) | [#2091](https://github.com/hexapode/fastSort/pull/2091) | 2026-12-13 |
+| [`int_10k_1k`](fast_sort/src/algos/int_10k_1k.rs) | `2,433,117,464 cyc` | `1,112,528,288 cyc` | **1.73x** | [@hexapode](https://github.com/hexapode) | [#2116](https://github.com/hexapode/fastSort/pull/2116) | 2026-12-13 |
 | [`int_10k_10k`](fast_sort/src/algos/int_10k_10k.rs) | `2,464,881,967 cyc` | `1,112,528,288 cyc` | **1.70x** | [@hexapode](https://github.com/hexapode) | [#2093](https://github.com/hexapode/fastSort/pull/2093) | 2026-12-13 |
 | [`int_100k_1k`](fast_sort/src/algos/int_100k_1k.rs) | `2,461,312,485 cyc` | `1,476,162,554 cyc` | **2.17x** | [@hexapode](https://github.com/hexapode) | [#2034](https://github.com/hexapode/fastSort/pull/2034) | 2026-12-13 |
 | [`int_100k_10k`](fast_sort/src/algos/int_100k_10k.rs) | `2,460,746,896 cyc` | `1,476,162,554 cyc` | **2.17x** | [@hexapode](https://github.com/hexapode) | [#2028](https://github.com/hexapode/fastSort/pull/2028) | 2026-12-13 |
