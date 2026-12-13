@@ -50,6 +50,17 @@ fn sort_body(data: &mut [f64], scratch: &mut [u8]) {
     if !rough_tail && !descending_tail && prefix_sorted && partial_insertion(data, data.len() / 2) {
         return;
     }
+    if data.len() >= 1024 {
+        let dir = nw4_sampled_nearly_sorted_dir_f(data);
+        if dir != 0 {
+            if dir < 0 {
+                data.reverse();
+            }
+            if partial_insertion(data, data.len() * 4) {
+                return;
+            }
+        }
+    }
     let mut different = 0u64;
     let first = encode(data[0].to_bits());
     for value in data.iter_mut() {
@@ -1578,4 +1589,28 @@ fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
         data[w] = ex[ne];
     }
     true
+}
+
+
+#[cold]
+#[inline(never)]
+fn nw4_sampled_nearly_sorted_dir_f(data: &[f64]) -> i8 {
+    let n = data.len();
+    let stride = (n - 1) / 64;
+    if stride == 0 {
+        return 0;
+    }
+    let mut asc_bad = 0usize;
+    let mut desc_bad = 0usize;
+    let mut prev = encode(data[0].to_bits());
+    for k in 1..=64 {
+        let cur = encode(data[k * stride].to_bits());
+        if prev > cur { asc_bad += 1; }
+        if prev < cur { desc_bad += 1; }
+        if asc_bad > 0 && desc_bad > 0 {
+            return 0;
+        }
+        prev = cur;
+    }
+    if asc_bad == 0 { 1 } else if desc_bad == 0 { -1 } else { 0 }
 }
