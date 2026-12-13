@@ -308,6 +308,35 @@ fn merge_two_f(data: &mut [f64], mid: usize) {
         let mut l = 0usize;
         let mut r = m;
         let mut dst = 0usize;
+        while l + 4 <= m && r + 4 <= slen {
+            let bv = buf[l];
+            let sv = slice[r];
+            let eb = enc(bv);
+            let es = enc(sv);
+            if enc(buf[l + 3]) <= es {
+                slice[dst] = bv;
+                slice[dst + 1] = buf[l + 1];
+                slice[dst + 2] = buf[l + 2];
+                slice[dst + 3] = buf[l + 3];
+                l += 4;
+                dst += 4;
+            } else if enc(slice[r + 3]) < eb {
+                slice[dst] = sv;
+                slice[dst + 1] = slice[r + 1];
+                slice[dst + 2] = slice[r + 2];
+                slice[dst + 3] = slice[r + 3];
+                r += 4;
+                dst += 4;
+            } else if eb <= es {
+                slice[dst] = bv;
+                l += 1;
+                dst += 1;
+            } else {
+                slice[dst] = sv;
+                r += 1;
+                dst += 1;
+            }
+        }
         while l < m && r < slen {
             if enc(buf[l]) <= enc(slice[r]) {
                 slice[dst] = buf[l];
@@ -329,6 +358,35 @@ fn merge_two_f(data: &mut [f64], mid: usize) {
         let mut l = m;
         let mut r = rlen;
         let mut dst = slen;
+        while l >= 4 && r >= 4 {
+            let sv = slice[l - 1];
+            let bv = buf[r - 1];
+            let es = enc(sv);
+            let eb = enc(bv);
+            if enc(slice[l - 4]) > eb {
+                slice[dst - 1] = sv;
+                slice[dst - 2] = slice[l - 2];
+                slice[dst - 3] = slice[l - 3];
+                slice[dst - 4] = slice[l - 4];
+                l -= 4;
+                dst -= 4;
+            } else if enc(buf[r - 4]) >= es {
+                slice[dst - 1] = bv;
+                slice[dst - 2] = buf[r - 2];
+                slice[dst - 3] = buf[r - 3];
+                slice[dst - 4] = buf[r - 4];
+                r -= 4;
+                dst -= 4;
+            } else if es > eb {
+                l -= 1;
+                dst -= 1;
+                slice[dst] = sv;
+            } else {
+                r -= 1;
+                dst -= 1;
+                slice[dst] = bv;
+            }
+        }
         while l > 0 && r > 0 {
             dst -= 1;
             if enc(slice[l - 1]) > enc(buf[r - 1]) {
