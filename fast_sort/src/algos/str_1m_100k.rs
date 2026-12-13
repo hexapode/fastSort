@@ -1202,6 +1202,9 @@ fn brp_try<'a>(data: &mut [&'a str], scratch: &mut [u8], body: fn(&mut [&'a str]
 
 #[inline(never)]
 pub fn sort_str_1m_100k<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+    if front_try(data) {
+        return;
+    }
     if nfu_try_str(data, scratch, sort_str_1m_100k_pre_nfu) {
         return;
     }
@@ -1348,6 +1351,175 @@ fn nfu_try_str<'a>(
         data[w] = data[t];
         w += 1;
         t += 1;
+    }
+    true
+}
+
+/// Shared front probe for the two cold specialists below: 32 sampled positions
+/// each compare one adjacent pair and hash the left string (already loaded),
+/// so random inputs pay for a single pass over 64 strings. Few descents send
+/// the input to `nsl_try`; a repeated hash sends it to `fus_count`.
+#[inline(never)]
+fn front_try(data: &mut [&str]) -> bool {
+    let n = data.len();
+    if n < 4096 {
+        return false;
+    }
+    let step = (n - 1) / 32;
+    let mut tab = [0u64; 64];
+    let mut dup = 0u32;
+    let mut desc = 0u32;
+    for k in 0..32 {
+        let i = k * step;
+        let a = data[i];
+        desc += (a > data[i + 1]) as u32;
+        let h = fus_hash(a) | 1;
+        let s = (h >> 58) as usize;
+        dup += (tab[s] == h) as u32;
+        tab[s] = h;
+    }
+    if desc <= 4 && nsl_try(data) {
+        return true;
+    }
+    dup != 0 && fus_count(data)
+}
+
+#[inline(always)]
+fn fus_hash(s: &str) -> u64 {
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut t = 0u64;
+    if n >= 8 {
+        let mut a = [0u8; 8];
+        a.copy_from_slice(&b[n - 8..]);
+        t = u64::from_le_bytes(a);
+    } else {
+        for &c in b {
+            t = (t << 8) | c as u64;
+        }
+    }
+    (t ^ (n as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+#[cold]
+#[inline(never)]
+fn fus_count(data: &mut [&str]) -> bool {
+    let mut keys = [""; 2048];
+    let mut cnt = [0u32; 2048];
+    let mut used = 0usize;
+    for (pos, &x) in data.iter().enumerate() {
+        let mut s = (fus_hash(x) >> 53) as usize;
+        loop {
+            if cnt[s] == 0 {
+                if used == 1024 || (pos >= 256 && used * 2 > pos) {
+                    return false;
+                }
+                keys[s] = x;
+                cnt[s] = 1;
+                used += 1;
+                break;
+            }
+            if keys[s] == x {
+                cnt[s] += 1;
+                break;
+            }
+            s = (s + 1) & 2047;
+        }
+    }
+    let mut uk = [""; 1024];
+    let mut uc = [0u32; 1024];
+    let mut m = 0usize;
+    for s in 0..2048 {
+        if cnt[s] != 0 {
+            uk[m] = keys[s];
+            uc[m] = cnt[s];
+            m += 1;
+        }
+    }
+    for &gap in &[701usize, 301, 132, 57, 23, 10, 4, 1] {
+        if gap >= m {
+            continue;
+        }
+        for i in gap..m {
+            let k = uk[i];
+            let c = uc[i];
+            let mut j = i;
+            while j >= gap && uk[j - gap] > k {
+                uk[j] = uk[j - gap];
+                uc[j] = uc[j - gap];
+                j -= gap;
+            }
+            uk[j] = k;
+            uc[j] = c;
+        }
+    }
+    let mut w = 0usize;
+    for j in 0..m {
+        let c = uc[j] as usize;
+        data[w..w + c].fill(uk[j]);
+        w += c;
+    }
+    true
+}
+
+/// Nearly sorted inputs (a few short-range swaps): 255 sampled adjacent pairs
+/// (the first 64 with <= 8) must show <= 24 descents (not all in the last quarter), then a straight
+/// insertion sort runs while it has moved at most 2i + 4096 references by
+/// position i. Past that it stops; the slice is still a permutation of
+/// the input and the regular sort takes over.
+#[cold]
+#[inline(never)]
+fn nsl_try(data: &mut [&str]) -> bool {
+    let n = data.len();
+    if n < 4096 {
+        return false;
+    }
+    let step = (n - 1) / 256;
+    let mut desc = 0usize;
+    // Random inputs descend at about half the pairs: bail after 64 samples.
+    for k in 0..64 {
+        let i = k * step;
+        desc += (data[i] > data[i + 1]) as usize;
+    }
+    if desc > 8 {
+        return false;
+    }
+    let mut head = desc;
+    for k in 64..255 {
+        let i = k * step;
+        let d = (data[i] > data[i + 1]) as usize;
+        desc += d;
+        if k < 192 {
+            head += d;
+        }
+    }
+    // Descents only in the last quarter: a sorted run with an appended tail.
+    if desc > 24 || head == 0 {
+        return false;
+    }
+    nsl_insert(data)
+}
+
+#[cold]
+#[inline(never)]
+fn nsl_insert(data: &mut [&str]) -> bool {
+    let n = data.len();
+    let mut moves = 0usize;
+    for i in 1..n {
+        let x = data[i];
+        if x < data[i - 1] {
+            let mut j = i;
+            while j > 0 && data[j - 1] > x {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            moves += i - j;
+            // Local disorder costs O(1) moves per position; a far-reaching tail does not.
+            if moves > 2 * i + 4096 {
+                return false;
+            }
+        }
     }
     true
 }
