@@ -1101,7 +1101,7 @@ fn natural_runs_i100k_cold(data: &mut [i64], first_e: usize, mut desc: u64) -> b
     if runs <= 1 {
         return true;
     }
-    let mut buf = [0i64; 12800];
+    let mut buf = [data[0]; 12800];
     let mut cur = runs;
     let mut from_data = true;
     while cur > 1 {
@@ -1288,7 +1288,7 @@ fn nfu_try_i100k_512(data: &mut [i64], scratch: &mut [u8]) -> bool {
     let n = data.len();
     // Fast 128-sample gate: if > 96 distinct in 128 samples, bail out immediately
     let step = (n >> 7).max(1);
-    let mut keys = [0i64; 1024];
+    let mut keys = [data[0]; 1024];
     let mut cnt = [0u32; 1024];
     let mut uniq = 0usize;
     let mut idx = 0usize;
@@ -1316,7 +1316,7 @@ fn nfu_try_i100k_512(data: &mut [i64], scratch: &mut [u8]) -> bool {
     // Reset counts for full pass
     cnt.fill(0);
     uniq = 0;
-    let mut ex = [0i64; 2048];
+    let mut ex = [data[0]; 2048];
     let mut ne = 0usize;
     let max_ex = (n >> 3).min(2048);
     for &k in data.iter() {
@@ -1345,7 +1345,7 @@ fn nfu_try_i100k_512(data: &mut [i64], scratch: &mut [u8]) -> bool {
         }
     }
     // Gather (key, count) pairs and sort them (uniq <= 512)
-    let mut pairs = [(0i64, 0u32); 512];
+    let mut pairs = [(data[0], 0u32); 512];
     let mut m = 0usize;
     for h in 0..1024 {
         let c = cnt[h];
