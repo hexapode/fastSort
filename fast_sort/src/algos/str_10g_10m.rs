@@ -2,7 +2,7 @@
 //! Fixed control stacks and caller scratch keep heap allocation at zero.
 
 #[inline(never)]
-pub fn sort_str_10g_10m(data: &mut [&str], scratch: &mut [u8]) {
+fn sort_str_10g_10m_ebody(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() >= 4 * FEW_CAP {
         if data.windows(2).all(|p| p[0] <= p[1]) {
             return;
@@ -893,4 +893,50 @@ fn few_distinct_mid(data: &mut [&str], scratch: &mut [u8]) -> bool {
         end -= c;
     }
     end == 0
+}
+
+#[inline(never)]
+pub fn sort_str_10g_10m(data: &mut [&str], scratch: &mut [u8]) {
+    let len = repeated_period_s(data);
+    if len != 0 {
+        sort_str_10g_10m_ebody(&mut data[..len], scratch);
+        expand_repeated_s(data, len);
+        return;
+    }
+    sort_str_10g_10m_ebody(data, scratch);
+}
+
+#[inline(never)]
+fn repeated_period_s(data: &[&str]) -> usize {
+    let n = data.len();
+    if n < 64 {
+        return 0;
+    }
+    for r in (2..=16).rev() {
+        if n % r != 0 {
+            continue;
+        }
+        let l = n / r;
+        if data[l] != data[0] {
+            continue;
+        }
+        let (head, rest) = data.split_at(l);
+        if rest.chunks(l).all(|c| c.iter().zip(head.iter()).all(|(a, b)| a == b)) {
+            return l;
+        }
+    }
+    0
+}
+
+#[inline(never)]
+fn expand_repeated_s(data: &mut [&str], len: usize) {
+    let r = data.len() / len;
+    let mut p = len;
+    while p > 0 {
+        p -= 1;
+        let v = data[p];
+        for o in data[p * r..p * r + r].iter_mut() {
+            *o = v;
+        }
+    }
 }
