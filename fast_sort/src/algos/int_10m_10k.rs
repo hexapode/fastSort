@@ -7,7 +7,7 @@
 //! - 4-lane overlapped MSD radix + L1/L2 buffered MSD for sub-buckets <= 16384 (2 passes total!)
 
 #[inline(never)]
-pub fn sort_int_10m_10k(data: &mut [i64], scratch: &mut [u8]) {
+fn sort_int_10m_10k_hbody(data: &mut [i64], scratch: &mut [u8]) {
     if repeated_scan_i(data) {
         return;
     }
@@ -38,7 +38,7 @@ pub fn sort_int_10m_10k(data: &mut [i64], scratch: &mut [u8]) {
         if hi < n {
             if data[hi] < data[hi - 1] {
                 hi += 1;
-                while hi < n && data[hi] < data[hi - 1] {
+                while hi < n && data[hi] <= data[hi - 1] {
                     hi += 1;
                 }
                 data[lo..hi].reverse();
@@ -112,7 +112,8 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
         return;
     }
     if n <= 24576 {
-        msd_stack_buffered(data, diff);
+        let mut buf = [0i64; 24576];
+        msd_stack_buffered(data, diff, &mut buf);
         return;
     }
     msd_radix(data, diff);
@@ -279,26 +280,37 @@ fn count_range_4lane(data: &mut [i64], min: i64, range: usize) {
 /// Fast 8-bit buffered MSD radix for slices <= 16384 elements (128 KiB stack).
 /// Typically finishes in 1 buffered pass + L1 insertion sort!
 #[inline(never)]
-fn msd_stack_buffered(all: &mut [i64], root_diff: u64) {
-    let mut buf = [0i64; 24576]; // 192 KiB stack
-    let mut stack = [(0usize, 0usize, 0u64); 512];
-    stack[0] = (0, all.len(), root_diff);
-    let mut sp = 1;
+fn msd_stack_buffered(all: &mut [i64], root_diff: u64, buf: &mut [i64; 24576]) {
+    let mut stack = [(0usize, 0usize, 0u64, true); 256];
+    stack[0] = (0, all.len(), root_diff, true);
+    let mut sp = 1usize;
     while sp > 0 {
         sp -= 1;
-        let (lo, hi, mut diff) = stack[sp];
-        let slice = &mut all[lo..hi];
-        let n = slice.len();
+        let (lo, hi, mut diff, in_all) = stack[sp];
+        let n = hi - lo;
+        if n <= 1 {
+            if !in_all && n == 1 {
+                all[lo] = buf[lo];
+            }
+            continue;
+        }
         if n <= 32 {
-            insertion(slice);
+            if !in_all {
+                all[lo..hi].copy_from_slice(&buf[lo..hi]);
+            }
+            insertion(&mut all[lo..hi]);
             continue;
         }
         if diff == 0 {
-            let first = (slice[0] as u64) ^ (1u64 << 63);
-            for &x in slice.iter() {
+            let src = if in_all { &all[lo..hi] } else { &buf[lo..hi] };
+            let first = (src[0] as u64) ^ (1u64 << 63);
+            for &x in src.iter() {
                 diff |= ((x as u64) ^ (1u64 << 63)) ^ first;
             }
             if diff == 0 {
+                if !in_all {
+                    all[lo..hi].copy_from_slice(&buf[lo..hi]);
+                }
                 continue;
             }
         }
@@ -307,59 +319,97 @@ fn msd_stack_buffered(all: &mut [i64], root_diff: u64) {
         let next_diff = diff & !((0xffu64) << shift);
 
         let mut counts = [0u16; 256];
-        for &x in slice.iter() {
-            counts[((((x as u64) ^ (1u64 << 63)) >> shift) & 0xff) as usize] += 1;
+        if in_all {
+            for &x in &all[lo..hi] {
+                counts[((((x as u64) ^ (1u64 << 63)) >> shift) & 0xff) as usize] += 1;
+            }
+        } else {
+            for &x in &buf[lo..hi] {
+                counts[((((x as u64) ^ (1u64 << 63)) >> shift) & 0xff) as usize] += 1;
+            }
         }
-        let mut offsets = [0u16; 256];
-        let mut sum = 0u16;
+        let mut offsets = [0usize; 256];
+        let mut sum = lo;
         let mut non_empty = 0usize;
+        let mut max_c = 0u16;
         for b in 0..256 {
             let c = counts[b];
+            if c > max_c { max_c = c; }
             offsets[b] = sum;
-            sum += c;
+            sum += c as usize;
             if c > 0 {
                 non_empty += 1;
             }
         }
         if non_empty <= 1 {
-            if next_diff != 0 {
-                stack[sp] = (lo, hi, next_diff);
+            if next_diff != 0 && sp < stack.len() {
+                stack[sp] = (lo, hi, next_diff, in_all);
                 sp += 1;
+            } else if !in_all {
+                all[lo..hi].copy_from_slice(&buf[lo..hi]);
             }
             continue;
         }
-        for &x in slice.iter() {
-            let b = ((((x as u64) ^ (1u64 << 63)) >> shift) & 0xff) as usize;
-            let dst = offsets[b] as usize;
-            offsets[b] += 1;
-            buf[dst] = x;
+        let mut w = offsets;
+        if in_all {
+            for &x in &all[lo..hi] {
+                let d = ((((x as u64) ^ (1u64 << 63)) >> shift) & 0xff) as usize;
+                buf[w[d]] = x;
+                w[d] += 1;
+            }
+        } else {
+            for &x in &buf[lo..hi] {
+                let d = ((((x as u64) ^ (1u64 << 63)) >> shift) & 0xff) as usize;
+                all[w[d]] = x;
+                w[d] += 1;
+            }
         }
-        slice.copy_from_slice(&buf[..n]);
-        if next_diff == 0 {
+        let next_in_all = !in_all;
+        if shift == 0 || next_diff == 0 {
+            if !next_in_all {
+                all[lo..hi].copy_from_slice(&buf[lo..hi]);
+            }
             continue;
         }
-        let mut start = 0usize;
-        for b in 0..256 {
-            let len = counts[b] as usize;
-            let end = start + len;
-            if len > 1 {
-                if len <= 32 {
-                    insertion(&mut slice[start..end]);
-                } else if sp < stack.len() {
-                    stack[sp] = (lo + start, lo + end, next_diff);
-                    sp += 1;
-                } else {
-                    heapsort(&mut slice[start..end]);
+        // If every bucket is tiny (<= 24), one linear insertion pass finishes ALL buckets at once!
+        if max_c <= 24 {
+            if !next_in_all {
+                all[lo..hi].copy_from_slice(&buf[lo..hi]);
+            }
+            insertion(&mut all[lo..hi]);
+            continue;
+        }
+        for b in (0..256).rev() {
+            let c = counts[b] as usize;
+            if c == 0 { continue; }
+            let blo = offsets[b];
+            let bhi = blo + c;
+            if c == 1 {
+                if !next_in_all {
+                    all[blo] = buf[blo];
                 }
+            } else if c <= 32 {
+                if !next_in_all {
+                    all[blo..bhi].copy_from_slice(&buf[blo..bhi]);
+                }
+                insertion(&mut all[blo..bhi]);
+            } else if sp < stack.len() {
+                stack[sp] = (blo, bhi, next_diff, next_in_all);
+                sp += 1;
+            } else {
+                if !next_in_all {
+                    all[blo..bhi].copy_from_slice(&buf[blo..bhi]);
+                }
+                heapsort(&mut all[blo..bhi]);
             }
-            start = end;
         }
     }
 }
 
 #[inline(never)]
 fn msd_radix(data: &mut [i64], root_diff: u64) {
-    let mut stack = [(0usize, 0usize, 0u64); 2048];
+    let mut buf = [0i64; 24576];
+    let mut stack = [(0usize, 0usize, 0u64); 256];
     stack[0] = (0, data.len(), root_diff);
     let mut sp = 1;
     while sp > 0 {
@@ -390,7 +440,7 @@ fn msd_radix(data: &mut [i64], root_diff: u64) {
             }
         }
         if n <= 24576 {
-            msd_stack_buffered(slice, diff);
+            msd_stack_buffered(slice, diff, &mut buf);
             continue;
         }
         let highest = 63 - diff.leading_zeros();
@@ -490,7 +540,7 @@ fn msd_radix(data: &mut [i64], root_diff: u64) {
                 if len <= 32 {
                     insertion(&mut slice[start..end]);
                 } else if len <= 24576 {
-                    msd_stack_buffered(&mut slice[start..end], next_diff);
+                    msd_stack_buffered(&mut slice[start..end], next_diff, &mut buf);
                 } else if sp < stack.len() {
                     // Pass 0 so large skewed sub-buckets (Zipf!) recompute exact diff & range!
                     stack[sp] = (lo + start, lo + end, 0);
@@ -700,4 +750,144 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
     }
     bounds[runs] = n;
     repeated_runs_i(data, &bounds[..runs + 1])
+}
+
+#[inline(never)]
+pub fn sort_int_10m_10k(data: &mut [i64], scratch: &mut [u8]) {
+    if let Some(mid) = neon_few_unique_hash_i(data) {
+        if mid < data.len() {
+            sort_int_10m_10k_hbody(&mut data[mid..], scratch);
+            merge_two(data, mid);
+        }
+        return;
+    }
+    sort_int_10m_10k_hbody(data, scratch);
+}
+
+/// O(1)-exit open-addressed stack hash counting for arbitrary 64-bit i64 inputs
+/// with <= 4096 distinct values. Uses 96 KiB stack, zero heap, zero mutation on bailout.
+#[inline(never)]
+fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
+    let n = data.len();
+    if n < 2048 || n > u32::MAX as usize {
+        return None;
+    }
+    // O(1) 64-sample strided probe: exit immediately on uniform_random without touching 96 KiB table!
+    {
+        let mut pkeys = [0i64; 128];
+        let mut pused = [0u8; 128];
+        let mut pdist = 0usize;
+        let step = (n / 64).max(1);
+        let mut idx = 0usize;
+        for _ in 0..64 {
+            let k = data[idx];
+            let mut s = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 57) as usize;
+            loop {
+                if pused[s] == 0 {
+                    pused[s] = 1;
+                    pkeys[s] = k;
+                    pdist += 1;
+                    break;
+                }
+                if pkeys[s] == k {
+                    break;
+                }
+                s = (s + 1) & 127;
+            }
+            idx += step;
+            if idx >= n { break; }
+        }
+        if pdist >= 56 {
+            return None;
+        }
+    }
+
+    let mut keys = [0i64; 8192];
+    let mut counts = [0u32; 8192];
+    let mut ordered = [0i64; 4096];
+    let mut distinct = 0usize;
+    let mut exc_cnt = 0usize;
+    let max_exc = n / 4;
+
+    for &k in data.iter() {
+        let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+        let mut probes = 0usize;
+        let mut found = false;
+        while counts[slot] != 0 {
+            if keys[slot] == k {
+                counts[slot] += 1;
+                found = true;
+                break;
+            }
+            probes += 1;
+            if probes > 48 {
+                break;
+            }
+            slot = (slot + 1) & 8191;
+        }
+        if !found {
+            if counts[slot] == 0 && distinct < 4096 {
+                keys[slot] = k;
+                ordered[distinct] = k;
+                distinct += 1;
+                counts[slot] = 1;
+            } else {
+                exc_cnt += 1;
+                if exc_cnt > max_exc {
+                    return None;
+                }
+            }
+        }
+    }
+
+    if exc_cnt > 0 {
+        let mut dst = n;
+        for i in (0..n).rev() {
+            let k = data[i];
+            let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+            let mut probes = 0usize;
+            let mut in_tbl = false;
+            while counts[slot] != 0 {
+                if keys[slot] == k {
+                    in_tbl = true;
+                    break;
+                }
+                probes += 1;
+                if probes > 48 {
+                    break;
+                }
+                slot = (slot + 1) & 8191;
+            }
+            if !in_tbl {
+                dst -= 1;
+                data[dst] = k;
+            }
+        }
+    }
+
+    for &gap in &[1750usize, 701, 301, 132, 57, 23, 10, 4, 1] {
+        if gap >= distinct { continue; }
+        for i in gap..distinct {
+            let key = ordered[i];
+            let mut j = i;
+            while j >= gap && key < ordered[j - gap] {
+                ordered[j] = ordered[j - gap];
+                j -= gap;
+            }
+            ordered[j] = key;
+        }
+    }
+
+    let mut out = 0usize;
+    for &k in &ordered[..distinct] {
+        let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+        while keys[slot] != k {
+            slot = (slot + 1) & 8191;
+        }
+        let end = out + counts[slot] as usize;
+        data[out..end].fill(k);
+        out = end;
+    }
+
+    Some(n - exc_cnt)
 }
