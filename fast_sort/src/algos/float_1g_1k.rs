@@ -1240,6 +1240,12 @@ fn sort_float_1g_1k_nfu(data: &mut [f64], scratch: &mut [u8]) {
         return;
     }
     if data.len() >= 65536 && neon_sample_has_dups_f(data) {
+        // Count small alphabets before the duplicate-aware quicksort takes them.
+        let counted = few_unique_f(data);
+        if counted != 0 {
+            finish_counted_prefix(data, counted);
+            return;
+        }
         neon_quicksort_f(data);
         return;
     }
