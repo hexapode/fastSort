@@ -31,7 +31,7 @@ pub fn sort_int_100k_10k(data: &mut [i64], scratch: &mut [u8]) {
     if n <= 12800 && natural_runs_i100k(data) {
         return;
     }
-    if n >= 256 && nfu_gate_i100k(data) && nfu_try_i100k(data, scratch) {
+    if n >= 256 && nfu_gate_i100k(data) && nfu_try_i100k_512(data, scratch) {
         return;
     }
     if n >= 256 && local_ins_gate_i100k(data) {
@@ -1003,7 +1003,7 @@ fn local_ins_i100k_cold(data: &mut [i64], is_asc: bool) -> bool {
         }
         data.reverse();
     }
-    let budget = n * 4;
+    let budget = n * 16;
     let mut shifts = 0usize;
     for i in 1..n {
         let v = data[i];
@@ -1262,6 +1262,130 @@ fn nfu_try_i100k(data: &mut [i64], scratch: &mut [u8]) -> bool {
         data[w] = data[t];
         w += 1;
         t += 1;
+    }
+    true
+}
+
+
+#[inline(always)]
+fn nfu512_hash(k: i64) -> usize {
+    (((k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 54) as usize
+}
+
+#[cold]
+#[inline(never)]
+fn nfu_try_i100k_512(data: &mut [i64], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    // Fast 128-sample gate: if > 96 distinct in 128 samples, bail out immediately
+    let step = (n >> 7).max(1);
+    let mut keys = [0i64; 1024];
+    let mut cnt = [0u32; 1024];
+    let mut uniq = 0usize;
+    let mut idx = 0usize;
+    for _ in 0..128 {
+        let k = data[idx];
+        let mut h = nfu512_hash(k);
+        loop {
+            if cnt[h] == 0 {
+                keys[h] = k;
+                cnt[h] = 1;
+                uniq += 1;
+                if uniq > 96 {
+                    return false;
+                }
+                break;
+            }
+            if keys[h] == k {
+                break;
+            }
+            h = (h + 1) & 1023;
+        }
+        idx += step;
+        if idx >= n { idx -= n; }
+    }
+    // Reset counts for full pass
+    cnt.fill(0);
+    uniq = 0;
+    let mut ex = [0i64; 2048];
+    let mut ne = 0usize;
+    let max_ex = (n >> 3).min(2048);
+    for &k in data.iter() {
+        let mut h = nfu512_hash(k);
+        loop {
+            let c = cnt[h];
+            if c == 0 {
+                if uniq < 512 {
+                    keys[h] = k;
+                    cnt[h] = 1;
+                    uniq += 1;
+                    break;
+                }
+                if ne >= max_ex {
+                    return false;
+                }
+                ex[ne] = k;
+                ne += 1;
+                break;
+            }
+            if keys[h] == k {
+                cnt[h] = c + 1;
+                break;
+            }
+            h = (h + 1) & 1023;
+        }
+    }
+    // Gather (key, count) pairs and sort them (uniq <= 512)
+    let mut pairs = [(0i64, 0u32); 512];
+    let mut m = 0usize;
+    for h in 0..1024 {
+        let c = cnt[h];
+        if c != 0 {
+            pairs[m] = (keys[h], c);
+            m += 1;
+        }
+    }
+    // Insertion/shell sort pairs[..m] by key
+    let mut gap = m >> 1;
+    while gap > 0 {
+        for i in gap..m {
+            let p = pairs[i];
+            let mut j = i;
+            while j >= gap && pairs[j - gap].0 > p.0 {
+                pairs[j] = pairs[j - gap];
+                j -= gap;
+            }
+            pairs[j] = p;
+        }
+        gap >>= 1;
+    }
+    if ne == 0 {
+        let mut w = 0usize;
+        for i in 0..m {
+            let (k, c) = pairs[i];
+            let c = c as usize;
+            data[w..w + c].fill(k);
+            w += c;
+        }
+        return true;
+    }
+    sort_int_100k_10k(&mut ex[..ne], scratch);
+    let mut w = 0usize;
+    let mut ei = 0usize;
+    for i in 0..m {
+        let (k, c) = pairs[i];
+        while ei < ne && ex[ei] < k {
+            data[w] = ex[ei];
+            w += 1;
+            ei += 1;
+        }
+        let c = c as usize;
+        data[w..w + c].fill(k);
+        w += c;
+    }
+    while ei < ne {
+        data[w] = ex[ei];
+        w += 1;
+        ei += 1;
     }
     true
 }
