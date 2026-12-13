@@ -428,9 +428,9 @@ fn count_small_alphabet(data: &mut [f64]) -> Option<usize> {
     let mut ordered = [0u64; 4096];
     let mut distinct = 0usize;
     let mut exc_cnt = 0usize;
-    let max_exc = n / 4;
+    let max_exc = n / 16;
 
-    for &value in data.iter() {
+    for (fux_pos, &value) in data.iter().enumerate() {
         let key = sortable(value.to_bits());
         let mut slot = hash(key);
         let mut probes = 0usize;
@@ -455,7 +455,7 @@ fn count_small_alphabet(data: &mut [f64]) -> Option<usize> {
                 counts[slot] = 1;
             } else {
                 exc_cnt += 1;
-                if exc_cnt > max_exc {
+                if exc_cnt > max_exc || (fux_pos >= 65536 && exc_cnt * 16 > fux_pos) {
                     return None;
                 }
             }
@@ -1485,7 +1485,10 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
     }
 }
 
-fn sort_float_10m_100k_brp(data: &mut [f64], scratch: &mut [u8]) {
+pub fn sort_float_10m_100k(data: &mut [f64], scratch: &mut [u8]) {
+    if brp_try(data, scratch, sort_float_10m_100k) {
+        return;
+    }
     if nfu_try(data, scratch, sort_float_10m_100k_nfu) {
         return;
     }
@@ -1615,13 +1618,6 @@ fn nfu_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
     true
 }
 
-pub fn sort_float_10m_100k(data: &mut [f64], scratch: &mut [u8]) {
-    if brp_try(data, scratch, sort_float_10m_100k_brp) {
-        return;
-    }
-    sort_float_10m_100k_brp(data, scratch);
-}
-
 #[inline(always)]
 fn brp_key(x: f64) -> u64 {
     let b = x.to_bits();
@@ -1644,6 +1640,8 @@ fn brp_ins(v: &mut [f64]) {
 /// One block repeated r (2..=16) times with a few changed elements: sort only
 /// the first block, then expand it in place (backward) with the short leftover
 /// tail and the exceptions. Anything else bails after a few sampled compares.
+#[cold]
+#[inline(never)]
 fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])) -> bool {
     let n = data.len();
     if n < 65536 {
