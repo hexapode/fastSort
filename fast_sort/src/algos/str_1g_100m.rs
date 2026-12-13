@@ -260,7 +260,7 @@ pub fn buffered_sort_str_1g_100m(data: &mut [&str], scratch: &mut [u8], initial_
     for i in 0..n {
         buffered_set_index(indices, i, i);
     }
-    let mut stack = [(0usize, 0usize, 0usize); 64];
+    let mut stack = [(0usize, 0usize, 0usize); 512];
     stack[0] = (0, n, initial_depth);
     let mut sp = 1;
     while sp != 0 {
@@ -449,7 +449,7 @@ fn buffered_introsort<'a>(data: &mut [&'a str]) {
         return;
     }
     let max_depth = 2 * (usize::BITS - len.leading_zeros()) as usize;
-    let mut stack = [(0usize, 0usize, 0usize); 128];
+    let mut stack = [(0usize, 0usize, 0usize); 512];
     let mut sp = 0usize;
     stack[sp] = (0, len, max_depth);
     sp += 1;
@@ -1258,7 +1258,7 @@ fn neon_merge_two_str<'a>(data: &mut [&'a str], mid: usize) {
         }
         return;
     }
-    let mut stack = [(0usize, 0usize, 0usize); 64];
+    let mut stack = [(0usize, 0usize, 0usize); 512];
     let mut sp = 1usize;
     stack[0] = (0, m, slen);
     while sp > 0 {
