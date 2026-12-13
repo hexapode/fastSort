@@ -2028,6 +2028,18 @@ where
     if runs <= 1 {
         return true;
     }
+    if runs >= 8 && n <= 4096 {
+        let mut overlaps = 0usize;
+        for r in 1..runs {
+            if compare(&data[ends[r] - 1], &data[ends[r]]) == Ordering::Greater {
+                overlaps += 1;
+            }
+        }
+        if overlaps * 2 >= runs {
+            neon_merge_u16_by(data, &mut ends, runs, compare);
+            return true;
+        }
+    }
     neon_merge_runs_by(data, &mut ends, runs, compare);
     true
 }
@@ -2172,3 +2184,89 @@ where
     }
 }
 
+
+#[cold]
+#[inline(never)]
+fn neon_merge_u16_by<T, F>(data: &mut [T], ends: &mut [usize; 65], mut runs: usize, compare: &mut F)
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    let n = data.len();
+    let mut a = [0u16; 4096];
+    let mut b = [0u16; 4096];
+    for i in 0..n {
+        a[i] = i as u16;
+    }
+    let mut in_a = true;
+    while runs > 1 {
+        let (src, dst) = if in_a { (&a[..n], &mut b[..n]) } else { (&b[..n], &mut a[..n]) };
+        let mut out = 0usize;
+        let mut r = 0usize;
+        while r + 1 < runs {
+            let lo = ends[r];
+            let mid = ends[r + 1];
+            let hi = ends[r + 2];
+            if compare(&data[src[mid - 1] as usize], &data[src[mid] as usize]) != Ordering::Greater {
+                dst[lo..hi].copy_from_slice(&src[lo..hi]);
+            } else if compare(&data[src[hi - 1] as usize], &data[src[lo] as usize]) == Ordering::Less {
+                let rlen = hi - mid;
+                dst[lo..lo + rlen].copy_from_slice(&src[mid..hi]);
+                dst[lo + rlen..hi].copy_from_slice(&src[lo..mid]);
+            } else {
+                let (mut i, mut j, mut k) = (lo, mid, lo);
+                while i + 8 <= mid && j + 8 <= hi {
+                    if compare(&data[src[i + 7] as usize], &data[src[j] as usize]) != Ordering::Greater {
+                        dst[k..k + 8].copy_from_slice(&src[i..i + 8]);
+                        i += 8; k += 8;
+                    } else if compare(&data[src[j + 7] as usize], &data[src[i] as usize]) == Ordering::Less {
+                        dst[k..k + 8].copy_from_slice(&src[j..j + 8]);
+                        j += 8; k += 8;
+                    } else if compare(&data[src[i + 3] as usize], &data[src[j] as usize]) != Ordering::Greater {
+                        dst[k..k + 4].copy_from_slice(&src[i..i + 4]);
+                        i += 4; k += 4;
+                    } else if compare(&data[src[j + 3] as usize], &data[src[i] as usize]) == Ordering::Less {
+                        dst[k..k + 4].copy_from_slice(&src[j..j + 4]);
+                        j += 4; k += 4;
+                    } else if compare(&data[src[i] as usize], &data[src[j] as usize]) != Ordering::Greater {
+                        dst[k] = src[i]; i += 1; k += 1;
+                    } else {
+                        dst[k] = src[j]; j += 1; k += 1;
+                    }
+                }
+                while i < mid && j < hi {
+                    if compare(&data[src[i] as usize], &data[src[j] as usize]) != Ordering::Greater {
+                        dst[k] = src[i]; i += 1;
+                    } else {
+                        dst[k] = src[j]; j += 1;
+                    }
+                    k += 1;
+                }
+                if i < mid { dst[k..hi].copy_from_slice(&src[i..mid]); }
+                else if j < hi { dst[k..hi].copy_from_slice(&src[j..hi]); }
+            }
+            out += 1;
+            ends[out] = hi;
+            r += 2;
+        }
+        if r < runs {
+            let lo = ends[r];
+            let hi = ends[runs];
+            dst[lo..hi].copy_from_slice(&src[lo..hi]);
+            out += 1;
+            ends[out] = hi;
+        }
+        runs = out;
+        in_a = !in_a;
+    }
+    let idx = if in_a { &mut a[..n] } else { &mut b[..n] };
+    for i in 0..n {
+        let mut at = i;
+        while idx[at] as usize != i {
+            let next = idx[at] as usize;
+            idx[at] = at as u16;
+            data.swap(at, next);
+            at = next;
+        }
+        idx[at] = at as u16;
+    }
+}
