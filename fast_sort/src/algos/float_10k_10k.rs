@@ -976,29 +976,68 @@ fn nr_merge(src: &[f64], dst: &mut [f64], lo: usize, mid: usize, hi: usize) {
     let l = &src[lo..mid];
     let r = &src[mid..hi];
     let out = &mut dst[lo..hi];
+    let ln = l.len();
+    let rn = r.len();
+    if ln == 0 { out.copy_from_slice(r); return; }
+    if rn == 0 { out.copy_from_slice(l); return; }
+    if l[ln - 1].to_bits() <= r[0].to_bits() {
+        out[..ln].copy_from_slice(l);
+        out[ln..].copy_from_slice(r);
+        return;
+    }
+    if r[rn - 1].to_bits() < l[0].to_bits() {
+        out[..rn].copy_from_slice(r);
+        out[rn..].copy_from_slice(l);
+        return;
+    }
     let mut i = 0;
     let mut j = 0;
     let mut k = 0;
-    while i < l.len() && j < r.len() {
-        let a = l[i].to_bits();
-        let b = r[j].to_bits();
-        let tb = b < a;
-        // Mask select keeps this a data dependency instead of a branch.
-        let m = (tb as u64).wrapping_neg();
-        out[k] = f64::from_bits((b & m) | (a & !m));
-        j += tb as usize;
-        i += 1 - tb as usize;
+    while i + 8 <= ln && j + 8 <= rn {
+        let a = l[i];
+        let b = r[j];
+        if l[i + 7].to_bits() <= b.to_bits() {
+            out[k..k + 8].copy_from_slice(&l[i..i + 8]);
+            i += 8;
+            k += 8;
+        } else if r[j + 7].to_bits() < a.to_bits() {
+            out[k..k + 8].copy_from_slice(&r[j..j + 8]);
+            j += 8;
+            k += 8;
+        } else if l[i + 3].to_bits() <= b.to_bits() {
+            out[k..k + 4].copy_from_slice(&l[i..i + 4]);
+            i += 4;
+            k += 4;
+        } else if r[j + 3].to_bits() < a.to_bits() {
+            out[k..k + 4].copy_from_slice(&r[j..j + 4]);
+            j += 4;
+            k += 4;
+        } else if a.to_bits() <= b.to_bits() {
+            out[k] = a;
+            i += 1;
+            k += 1;
+        } else {
+            out[k] = b;
+            j += 1;
+            k += 1;
+        }
+    }
+    while i < ln && j < rn {
+        let a = l[i];
+        let b = r[j];
+        if a.to_bits() <= b.to_bits() {
+            out[k] = a;
+            i += 1;
+        } else {
+            out[k] = b;
+            j += 1;
+        }
         k += 1;
     }
-    while i < l.len() {
-        out[k] = l[i];
-        i += 1;
-        k += 1;
-    }
-    while j < r.len() {
-        out[k] = r[j];
-        j += 1;
-        k += 1;
+    if i < ln {
+        out[k..k + (ln - i)].copy_from_slice(&l[i..ln]);
+    } else if j < rn {
+        out[k..k + (rn - j)].copy_from_slice(&r[j..rn]);
     }
 }
 
