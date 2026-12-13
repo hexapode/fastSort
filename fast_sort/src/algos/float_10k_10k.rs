@@ -993,6 +993,43 @@ fn nr_merge(src: &[f64], dst: &mut [f64], lo: usize, mid: usize, hi: usize) {
     let mut i = 0;
     let mut j = 0;
     let mut k = 0;
+    while i + 16 <= ln && j + 16 <= rn {
+        let a = l[i];
+        let b = r[j];
+        if l[i + 15].to_bits() <= b.to_bits() {
+            out[k..k + 16].copy_from_slice(&l[i..i + 16]);
+            i += 16;
+            k += 16;
+        } else if r[j + 15].to_bits() < a.to_bits() {
+            out[k..k + 16].copy_from_slice(&r[j..j + 16]);
+            j += 16;
+            k += 16;
+        } else if l[i + 7].to_bits() <= b.to_bits() {
+            out[k..k + 8].copy_from_slice(&l[i..i + 8]);
+            i += 8;
+            k += 8;
+        } else if r[j + 7].to_bits() < a.to_bits() {
+            out[k..k + 8].copy_from_slice(&r[j..j + 8]);
+            j += 8;
+            k += 8;
+        } else if l[i + 3].to_bits() <= b.to_bits() {
+            out[k..k + 4].copy_from_slice(&l[i..i + 4]);
+            i += 4;
+            k += 4;
+        } else if r[j + 3].to_bits() < a.to_bits() {
+            out[k..k + 4].copy_from_slice(&r[j..j + 4]);
+            j += 4;
+            k += 4;
+        } else if a.to_bits() <= b.to_bits() {
+            out[k] = a;
+            i += 1;
+            k += 1;
+        } else {
+            out[k] = b;
+            j += 1;
+            k += 1;
+        }
+    }
     while i + 8 <= ln && j + 8 <= rn {
         let a = l[i];
         let b = r[j];
