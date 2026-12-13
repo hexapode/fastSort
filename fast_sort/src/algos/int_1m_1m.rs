@@ -94,7 +94,7 @@ fn sort_int_1m_1m_neon_cg_core(data: &mut [i64], scratch: &mut [u8]) {
         }
     }
     if n <= u32::MAX as usize && scratch.len() / 8 >= n {
-        msd_pingpong(data, scratch, diff_hint);
+        fast_bucket14_pingpong(data, scratch, diff_hint);
         return;
     }
     radix_inplace(data, diff_hint);
@@ -1191,3 +1191,88 @@ fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])
     true
 }
 
+
+
+#[inline(never)]
+fn fast_bucket14_pingpong(data: &mut [i64], scratch: &mut [u8], different: u64) {
+    let n = data.len();
+    if n <= 32 {
+        insertion(data);
+        return;
+    }
+    // Compute exact min/max so shift uses the top 14 varying bits of (x - min) -> ~8 elems/bucket for n=131072!
+    let mut min = data[0];
+    let mut max = min;
+    for &x in &data[1..] {
+        if x < min { min = x; }
+        if x > max { max = x; }
+    }
+    let range = (max as u64).wrapping_sub(min as u64);
+    if range == 0 {
+        return;
+    }
+    const BITS: u32 = 14;
+    const B: usize = 1 << BITS; // 16384 buckets -> 64 KiB on stack (<< 256 KiB)
+    let bits = 64 - range.leading_zeros();
+    let shift = bits.saturating_sub(BITS);
+    let mn = min as u64;
+
+    let mut counts = [0u32; B];
+    for &x in data.iter() {
+        let k = ((x as u64).wrapping_sub(mn) >> shift) as usize;
+        counts[k] += 1;
+    }
+
+    let top = (range >> shift) as usize;
+    let mut sum = 0u32;
+    for c in counts[..=top].iter_mut() {
+        let cnt = *c;
+        *c = sum;
+        sum += cnt;
+    }
+
+    // Scatter into scratch (8 bytes per i64)
+    for &x in data.iter() {
+        let k = ((x as u64).wrapping_sub(mn) >> shift) as usize;
+        let d = counts[k] as usize;
+        counts[k] = (d + 1) as u32;
+        let off = d * 8;
+        scratch[off..off + 8].copy_from_slice(&x.to_ne_bytes());
+    }
+
+    // Copy back from scratch to data in one sequential pass
+    for (i, chunk) in scratch[..n * 8].chunks_exact(8).enumerate() {
+        data[i] = i64::from_ne_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3],
+            chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+    }
+
+    if shift == 0 {
+        return;
+    }
+
+    // Refine each bucket in-place (average 8 elements -> tiny insertion sort; crowded -> radix_inplace)
+    let mut lo = 0usize;
+    for &end in &counts[..=top] {
+        let hi = end as usize;
+        let len = hi - lo;
+        if len > 1 {
+            if len <= 48 {
+                insertion(&mut data[lo..hi]);
+            } else {
+                let s = &mut data[lo..hi];
+                let first = s[0] as u64;
+                let mut diff = 0u64;
+                for &x in &s[1..] {
+                    diff |= (x as u64) ^ first;
+                }
+                if diff != 0 {
+                    radix_inplace(s, diff);
+                }
+            }
+        }
+        lo = hi;
+    }
+    let _ = different;
+}
