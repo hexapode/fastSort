@@ -7,8 +7,8 @@
 //! - 4-lane overlapped MSD radix + L1/L2 buffered MSD for sub-buckets <= 16384 (2 passes total!)
 
 #[inline(never)]
-fn sort_int_100m_1k_rbody(data: &mut [i64], scratch: &mut [u8]) {
-    if repeated_scan_i(data) {
+pub fn sort_int_100m_1k(data: &mut [i64], scratch: &mut [u8]) {
+    if dense_place_scale(data) {
         return;
     }
     let n = data.len();
@@ -20,10 +20,10 @@ fn sort_int_100m_1k_rbody(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
     // Fast vectorized sorted / reversed check (exits at i=1 on random data in ~2ns)
-    if data[0] <= data[1] && is_ordered_blk::<false>(data) {
+    if data[0] <= data[1] && data.windows(2).all(|p| p[0] <= p[1]) {
         return;
     }
-    if data[0] >= data[1] && is_ordered_blk::<true>(data) {
+    if data[0] >= data[1] && data.windows(2).all(|p| p[0] >= p[1]) {
         data.reverse();
         return;
     }
@@ -87,6 +87,10 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
         insertion(data);
         return;
     }
+    if n >= 65536 && sample_has_dups(data) {
+        quicksort(data);
+        return;
+    }
     let mut min = data[0];
     let mut max = min;
     let first_key = (min as u64) ^ (1u64 << 63);
@@ -104,11 +108,12 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
         return;
     }
     let range = (max as u64).wrapping_sub(min as u64);
-    if range == (n as u64 - 1) && place_dense_permutation(data, min) {
-        return;
-    }
     if range < 16384 && n <= u32::MAX as usize {
         count_range_4lane(data, min, range as usize + 1);
+        return;
+    }
+    if diff.leading_zeros() < 24 && n >= (1 << 23) && n < (1 << 26) {
+        quicksort(data);
         return;
     }
     if n <= 24576 {
@@ -586,157 +591,219 @@ fn sift(data: &mut [i64], mut root: usize, end: usize) {
     }
 }
 
+/// Keys forming a permutation of n consecutive integers (sorted with swaps): cheap
+/// gate on the first 64 keys (distinct, some adjacent pair one apart) and 16 samples
+/// spanning most of n; vectorized strict sorted/reversed exits; exact min/max with
+/// span n - 1; then cycle each key to `key - min`, stopping on a duplicate (data stays
+/// a permutation of the input for the fallback). A completed placement is sorted.
 #[inline(never)]
-fn place_dense_permutation(data: &mut [i64], min: i64) -> bool {
+fn dense_place_scale(data: &mut [i64]) -> bool {
     let n = data.len();
+    if n < 4096 || n > u32::MAX as usize {
+        return false;
+    }
+    let mut unit = false;
+    for w in data[..64].windows(2) {
+        let d = w[1].wrapping_sub(w[0]);
+        if d == 0 {
+            return false;
+        }
+        unit |= d == 1 || d == -1;
+    }
+    if !unit {
+        return false;
+    }
+    let b0 = data[0];
+    let step = n / 16;
+    let span = n as i64;
+    let mut lo = 0i64;
+    let mut hi = 0i64;
+    let mut i = 1;
+    while i < 16 {
+        let t = data[i * step].wrapping_sub(b0);
+        if t <= -span || t >= span {
+            return false;
+        }
+        if t < lo { lo = t; }
+        if t > hi { hi = t; }
+        i += 1;
+    }
+    if hi - lo < span - span / 4 {
+        return false;
+    }
+    if data.windows(2).all(|p| p[0] < p[1]) {
+        return true;
+    }
+    if data.windows(2).all(|p| p[0] > p[1]) {
+        data.reverse();
+        return true;
+    }
+    let mut mn = data[0];
+    let mut mx = mn;
+    for &x in data.iter() {
+        mn = mn.min(x);
+        mx = mx.max(x);
+    }
+    if (mx as u64).wrapping_sub(mn as u64) != n as u64 - 1 {
+        return false;
+    }
     for i in 0..n {
-        let target = min.wrapping_add(i as i64);
-        while data[i] != target {
-            let v = data[i];
-            let dst = (v as u64).wrapping_sub(min as u64) as usize;
-            if dst >= n || data[dst] == v {
+        loop {
+            let x = data[i];
+            let k = (x as u64).wrapping_sub(mn as u64) as usize;
+            if k == i {
+                break;
+            }
+            let y = data[k];
+            if y == x {
                 return false;
             }
-            data.swap(i, dst);
+            data[i] = y;
+            data[k] = x;
         }
     }
     true
 }
 
-// Check independent comparisons in blocks so the compiler can vectorize long
-// ordered stretches while random data still exits within the first block.
-fn is_ordered_blk<const DESC: bool>(data: &[i64]) -> bool {
-    let mut start = 0;
-    while start + 32 < data.len() {
-        let block = &data[start..start + 33];
-        let mut ordered = true;
-        for i in 0..32 {
-            ordered &= if DESC { block[i] >= block[i + 1] } else { block[i] <= block[i + 1] };
-        }
-        if !ordered {
-            return false;
-        }
-        start += 32;
+#[inline(always)]
+fn qs_median3(v: &[i64], a: usize, b: usize, c: usize) -> usize {
+    let x = v[a] < v[b];
+    let y = v[a] < v[c];
+    if x == y {
+        let z = v[b] < v[c];
+        if z ^ x { c } else { b }
+    } else {
+        a
     }
-    data[start..].windows(2).all(|w| if DESC { w[0] >= w[1] } else { w[0] <= w[1] })
 }
 
-/// Ascending runs that all repeat the first run (the last may be a prefix of it):
-/// the merge writes each first-run key once per run that contains it. Verified
-/// bitwise, then expanded in place from the back (output start of key p is at least
-/// p, so unread keys are never overwritten).
-#[inline(never)]
-fn repeated_runs_i(data: &mut [i64], bounds: &[usize]) -> bool {
-    let runs = bounds.len() - 1;
-    let n = data.len();
-    let len = bounds[1];
-    if runs < 2 || len == 0 {
-        return false;
+fn qs_median3_rec(v: &[i64], mut a: usize, mut b: usize, mut c: usize, n: usize) -> usize {
+    if n * 8 >= 64 {
+        let n8 = n / 8;
+        a = qs_median3_rec(v, a, a + n8 * 4, a + n8 * 7, n8);
+        b = qs_median3_rec(v, b, b + n8 * 4, b + n8 * 7, n8);
+        c = qs_median3_rec(v, c, c + n8 * 4, c + n8 * 7, n8);
     }
-    for r in 1..runs {
-        if bounds[r] != r * len {
-            return false;
-        }
-    }
-    let last = n - bounds[runs - 1];
-    if last > len {
-        return false;
-    }
-    let (head, rest) = data.split_at(len);
-    for c in rest.chunks(len) {
-        if c.iter().zip(head.iter()).any(|(a, b)| a != b) {
-            return false;
-        }
-    }
-    // Keys p < last appear `runs` times, the rest `runs - 1` times.
-    let full = runs;
-    let mut p = len;
-    while p > 0 {
-        p -= 1;
-        let v = data[p];
-        let (start, cnt) = if p < last {
-            (p * full, full)
-        } else {
-            (last * full + (p - last) * (full - 1), full - 1)
-        };
-        for o in data[start..start + cnt].iter_mut() {
-            *o = v;
-        }
-    }
-    true
+    qs_median3(v, a, b, c)
 }
 
-/// Inputs made of r <= 16 copies of one ascending run (the last may be cut short):
-/// probe the r candidate periods ceil(n / r) at their boundary (descent onto a copy
-/// of the first key), check the first run ascends, then `repeated_runs_i` verifies
-/// every copy and expands in place.
-#[inline(never)]
-fn repeated_scan_i(data: &mut [i64]) -> bool {
-    let n = data.len();
-    if n < 4096 {
-        return false;
+#[inline(always)]
+fn choose_pivot(v: &[i64]) -> usize {
+    let len = v.len();
+    let l8 = len / 8;
+    if len < 64 {
+        qs_median3(v, 0, l8 * 4, l8 * 7)
+    } else {
+        qs_median3_rec(v, 0, l8 * 4, l8 * 7, l8)
     }
-    let first = data[0];
-    let mut len = 0;
-    // Shortest candidate period first: a multiple of the true period also lands
-    // on a copy of the first key but its first "run" does not ascend.
-    for r in (2..=16).rev() {
-        let l = (n + r - 1) / r;
-        if data[l] == first && data[l] < data[l - 1] {
-            len = l;
-            break;
+}
+
+/// Branchless Lomuto: moves elements with `pred` to the front, returns their count.
+#[inline(always)]
+fn partition_lt(v: &mut [i64], pivot: i64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let less = x < pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += less as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn partition_le(v: &mut [i64], pivot: i64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let le = x <= pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += le as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn qs_insertion(v: &mut [i64]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && x < v[j - 1] {
+            v[j] = v[j - 1];
+            j -= 1;
         }
+        v[j] = x;
     }
-    if len == 0 || data[..len].windows(2).any(|p| p[1] < p[0]) {
-        return false;
-    }
-    let mut bounds = [0usize; 18];
-    let mut runs = 0;
-    let mut s = 0;
-    while s < n {
-        bounds[runs] = s;
-        runs += 1;
-        s = (s + len).min(n);
-    }
-    bounds[runs] = n;
-    repeated_runs_i(data, &bounds[..runs + 1])
 }
 
-/// Reversed inputs are reversed in one checked pass; everything else takes the
-/// unchanged specialist.
-#[inline(never)]
-pub fn sort_int_100m_1k(data: &mut [i64], scratch: &mut [u8]) {
-    if reverse_if_descending_i(data) {
-        return;
-    }
-    sort_int_100m_1k_rbody(data, scratch);
+fn qs_heapsort(v: &mut [i64]) {
+    let n = v.len();
+    let sift = |v: &mut [i64], mut root: usize, end: usize| loop {
+        let mut child = 2 * root + 1;
+        if child >= end { break; }
+        if child + 1 < end && v[child] < v[child + 1] { child += 1; }
+        if v[root] >= v[child] { break; }
+        v.swap(root, child);
+        root = child;
+    };
+    for i in (0..n / 2).rev() { sift(v, i, n); }
+    for end in (1..n).rev() { v.swap(0, end); sift(v, 0, end); }
 }
 
-/// Non-ascending inputs are reversed in a single pass that checks order while
-/// it swaps from both ends; the first out-of-order pair undoes the swaps made
-/// so far and returns false with the input unchanged.
-#[inline(never)]
-fn reverse_if_descending_i(data: &mut [i64]) -> bool {
-    let n = data.len();
-    if n < (1 << 23) || data[0] < data[1] || data[n - 2] < data[n - 1] || data[0] < data[n - 1] {
-        return false;
-    }
-    let (mut i, mut j) = (0usize, n - 1);
-    while i < j {
-        let (a, a1, b0, b) = (data[i], data[i + 1], data[j - 1], data[j]);
-        if a < a1 || b0 < b {
-            let (mut p, mut q) = (0usize, n - 1);
-            while p < i {
-                data.swap(p, q);
-                p += 1;
-                q -= 1;
+fn qs(mut v: &mut [i64], mut ancestor: Option<i64>, mut limit: u32) {
+    loop {
+        let n = v.len();
+        if n <= 20 {
+            qs_insertion(v);
+            return;
+        }
+        if limit == 0 {
+            qs_heapsort(v);
+            return;
+        }
+        limit -= 1;
+        let pidx = choose_pivot(v);
+        let pivot = v[pidx];
+        v.swap(0, pidx);
+        if let Some(a) = ancestor {
+            if !(a < pivot) {
+                let le = partition_le(&mut v[1..], pivot);
+                let rest = core::mem::take(&mut v);
+                v = &mut rest[le + 1..];
+                ancestor = None;
+                continue;
             }
-            return false;
         }
-        data[i] = b;
-        data[j] = a;
-        i += 1;
-        j -= 1;
+        let mid = partition_lt(&mut v[1..], pivot);
+        v.swap(0, mid);
+        let rest = core::mem::take(&mut v);
+        let (left, right) = rest.split_at_mut(mid);
+        qs(left, ancestor, limit);
+        ancestor = Some(pivot);
+        v = &mut right[1..];
     }
-    true
+}
+
+fn quicksort(v: &mut [i64]) {
+    let limit = 2 * (usize::BITS - v.len().leading_zeros());
+    qs(v, None, limit);
+}
+
+/// Sample 512 keys; true if any value repeats (duplicate-heavy inputs go to quicksort).
+#[inline(never)]
+fn sample_has_dups(data: &[i64]) -> bool {
+    let n = data.len();
+    let mut s = [0i64; 512];
+    let step = n / 512;
+    for k in 0..512 {
+        s[k] = data[k * step + (k * 7919) % step.max(1)];
+    }
+    qs_insertion(&mut s);
+    let mut d = 0;
+    for k in 1..512 {
+        d += (s[k] == s[k - 1]) as usize;
+    }
+    d >= 2
 }
