@@ -4,7 +4,7 @@
 
 <!-- HEADLINE_METRIC_START -->
 ### ⚡ Overall Speedup vs Default Rust: **1.18x**
-> Geometric mean across all **120** `(type, input_size, mem_budget)` frontier cells (**45** scored, **75** unscored counted as `1.00x`; **44/45** scored cells beat Rust `slice::sort_unstable`).
+> Geometric mean across all **120** `(type, input_size, mem_budget)` frontier cells (**46** scored, **74** unscored counted as `1.00x`; **45/46** scored cells beat Rust `slice::sort_unstable`).
 <!-- HEADLINE_METRIC_END -->
 
 `fast_sort` gives you drop-in, `#![no_std]`, `#![forbid(unsafe_code)]`, zero-allocation sorting functions specialized for your exact **data type**, **input size**, and **available RAM budget**—from `1 KB` embedded buffers up to `100 GB` datasets with at most `10 GB` scratch RAM.
@@ -115,7 +115,7 @@ _Scoring suite **v2** (see [Scoring history](#scoring-history)): `vs std` is the
 | [`int_10g_1g`](fast_sort/src/algos/int_10g_1g.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [#1229](https://github.com/hexapode/fastSort/pull/1229) | 2026-12-13 |
 | [`int_10g_10g`](fast_sort/src/algos/int_10g_10g.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [#1230](https://github.com/hexapode/fastSort/pull/1230) | 2026-12-13 |
 | [`float_1k_1k`](fast_sort/src/algos/float_1k_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [#730](https://github.com/hexapode/fastSort/pull/730) | 2026-12-12 |
-| [`float_10k_1k`](fast_sort/src/algos/float_10k_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [#951](https://github.com/hexapode/fastSort/pull/951) | 2026-12-12 |
+| [`float_10k_1k`](fast_sort/src/algos/float_10k_1k.rs) | `7,501,732,113 cyc` | `1,860,503,278 cyc` | **1.07x** | [@hexapode](https://github.com/hexapode) | [#1275](https://github.com/hexapode/fastSort/pull/1275) | 2026-12-13 |
 | [`float_10k_10k`](fast_sort/src/algos/float_10k_10k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [#952](https://github.com/hexapode/fastSort/pull/952) | 2026-12-12 |
 | [`float_100k_1k`](fast_sort/src/algos/float_100k_1k.rs) | `6,300,017,077 cyc` | `2,361,921,217 cyc` | **1.44x** | [@hexapode](https://github.com/hexapode) | [#1273](https://github.com/hexapode/fastSort/pull/1273) | 2026-12-13 |
 | [`float_100k_10k`](fast_sort/src/algos/float_100k_10k.rs) | `6,300,578,133 cyc` | `2,361,921,217 cyc` | **1.44x** | [@hexapode](https://github.com/hexapode) | [#1272](https://github.com/hexapode/fastSort/pull/1272) | 2026-12-13 |
