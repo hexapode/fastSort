@@ -128,6 +128,41 @@ jobs:
       - name: Anti-cheat & strict isolation lint
         run: ./target/release/harness lint
 
+      - name: Priority rescore of stale baselines (main's version of the target cells)
+        if: github.event_name == 'pull_request'
+        run: |
+          if [ "$EVAL_TIER" = "scale" ]; then
+            BASE_FILE="scorecard.scale.json"; MODE="native_capped_weighted_v2"
+          else
+            BASE_FILE="scorecard.callgrind.json"; MODE="callgrind_capped_weighted_v2"
+          fi
+          SEED_ID="$(./target/release/harness seed-id --seed "$EVAL_SEED")"
+          STALE="$(python3 scripts/gate_tools.py stale "$BASE_FILE" "$MODE" "$SEED_ID" "$EVAL_TARGETS")"
+          echo "Targets needing a fresh baseline under the current suite/seed: ${STALE:-none}"
+          echo "{\"mode\": \"$MODE\", \"seed\": $SEED_ID, \"entries\": {}}" > measured_base.json
+          if [ -n "$STALE" ]; then
+            mkdir -p pr_files
+            for T in $STALE; do
+              cp "fast_sort/src/algos/$T.rs" pr_files/
+              git show "origin/main:fast_sort/src/algos/$T.rs" > "fast_sort/src/algos/$T.rs"
+            done
+            cargo build --release --bin harness
+            if [ "$EVAL_TIER" = "scale" ]; then
+              for T in $STALE; do
+                ./target/release/harness bench --seed "$EVAL_SEED" --include-100m --include-1g --include-10g \
+                  --filter "$T" --out "base_${T}.json"
+                python3 scripts/scorecard_tools.py merge-into measured_base.json "base_${T}.json" "$T"
+              done
+            else
+              FASTSORT_ONLY_TARGETS="$STALE" ./scripts/eval_callgrind.sh "$EVAL_SEED" measured_base.json ""
+            fi
+            for T in $STALE; do cp "pr_files/$T.rs" "fast_sort/src/algos/$T.rs"; done
+            git diff --quiet -- fast_sort/src/algos || { echo "PR files not restored"; exit 1; }
+            cargo build --release --bin harness
+          fi
+          python3 scripts/gate_tools.py gate-base "$BASE_FILE" measured_base.json "$MODE" "$SEED_ID" "$EVAL_TARGETS" gate_base.json
+          cat gate_base.json
+
       - name: Incremental Callgrind Eval (1k-1m, per distribution, 0.00% host-load noise)
         if: github.event_name != 'pull_request' || env.EVAL_TIER == 'callgrind'
         run: |
@@ -164,9 +199,9 @@ jobs:
           for attempt in 1 2 3 4 5; do
             git fetch origin main
             git checkout -B main origin/main
-            python3 scripts/scorecard_tools.py merge scorecard.callgrind.json scorecard.candidate.json ""
+            cp scorecard.candidate.json scorecard.callgrind.json
             python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
-            git add scorecard.callgrind.json README.md docs/progress.svg
+            git add scorecard.callgrind.json scorecard.std.json README.md docs/progress.svg
             if git diff --cached --quiet; then
               break
             fi
@@ -196,13 +231,14 @@ jobs:
             MAX_RAND_REGRESS="0.0025"
           fi
 
-          if [ ! -f "$BASE_FILE" ]; then
-            echo "Missing baseline $BASE_FILE on main."
+          if [ ! -f gate_base.json ]; then
+            echo "Missing gate baseline (gate_base.json)."
             exit 1
           fi
+          python3 scripts/gate_tools.py only "$CAND_FILE" "$EVAL_TARGETS" gate_cand.json
 
           set +e
-          DIFF_OUT="$(./target/release/harness compare "$BASE_FILE" "$CAND_FILE" --min-gain "$MIN_GAIN" --max-regress "$MAX_REGRESS" --max-rand-regress "$MAX_RAND_REGRESS" 2>&1)"
+          DIFF_OUT="$(./target/release/harness compare gate_base.json gate_cand.json --min-gain "$MIN_GAIN" --max-regress "$MAX_REGRESS" --max-rand-regress "$MAX_RAND_REGRESS" 2>&1)"
           GATE_RC=$?
           set -e
 
@@ -233,10 +269,8 @@ jobs:
           # PR for the same target can never overwrite a faster PR that landed while we ran.
           git fetch origin main
           git show "origin/main:${BASE_FILE}" > latest_base.json
-          python3 scripts/scorecard_tools.py rebase latest_base.json "$CAND_FILE" "${EVAL_TARGETS:-}" cand_rebased.json
-
           set +e
-          RECHECK_OUT="$(./target/release/harness compare latest_base.json cand_rebased.json --min-gain "$MIN_GAIN" --max-regress "$MAX_REGRESS" --max-rand-regress "$MAX_RAND_REGRESS" 2>&1)"
+          RECHECK_OUT="$(python3 scripts/gate_tools.py recheck latest_base.json gate_base.json gate_cand.json "${EVAL_TARGETS:-}" "$MIN_GAIN" 2>&1)"
           RECHECK_RC=$?
           set -e
           if [ "$RECHECK_RC" -ne 0 ]; then
@@ -295,7 +329,7 @@ jobs:
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
             git fetch origin main
             git checkout -B main origin/main
-            python3 scripts/scorecard_tools.py merge "$BASE_FILE" "$CAND_FILE" "${EVAL_TARGETS:-}"
+            python3 scripts/gate_tools.py sync "$BASE_FILE" gate_cand.json "${EVAL_TARGETS:-}"
             python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
             git add "$BASE_FILE" README.md docs/progress.svg
             if git diff --cached --quiet; then

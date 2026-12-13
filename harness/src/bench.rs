@@ -418,12 +418,17 @@ pub fn run_exec_single(target_name: &str, seed: u64, std_mode: bool, only_dist: 
     let spec = find_target(target_name)
         .ok_or_else(|| format!("Unknown target `{}`", target_name))?;
     let mut scratch = vec![0u8; spec.scratch_bytes];
+    // Smoke tests only (never set in CI): cap samples per distribution to exercise the pipeline fast.
+    let samples = std::env::var("FASTSORT_SMOKE_SAMPLES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .map_or(spec.samples_per_dist, |c| c.min(spec.samples_per_dist));
 
     for &dist in Distribution::ALL {
         if only_dist.map_or(false, |d| d != dist) {
             continue;
         }
-        for s in 0..spec.samples_per_dist {
+        for s in 0..samples {
             let sample_seed = seed.wrapping_add((s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
             if spec.name.starts_with("int_") {
                 let mut data = gen_ints(spec.elem_count, dist, sample_seed);

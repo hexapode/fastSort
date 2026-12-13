@@ -187,9 +187,26 @@ jobs:
       - name: Commit (workflow_dispatch with commit=true only)
         if: github.event_name == 'workflow_dispatch' && inputs.commit
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "fastSort-bot"
           git config user.email "fastsort-bot@users.noreply.github.com"
-          git add scorecard.callgrind.json scorecard.scale.json scorecard.std.json README.md docs/progress.svg docs/rescore-v2.md
-          git commit -m "chore(leaderboard): full rescore with the current suite and seed [skip ci]" || exit 0
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          mkdir -p rescored
+          cp scorecard.callgrind.json scorecard.scale.json scorecard.std.json rescored/
+          cp docs/rescore-v2.md rescored/ 2>/dev/null || true
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            git fetch origin "${GITHUB_REF_NAME}"
+            git checkout -f -B work "origin/${GITHUB_REF_NAME}"
+            # PRs merged while the rescore ran measured their own cells: keep those (matched by file hash).
+            python3 scripts/gate_tools.py rescore-merge scorecard.callgrind.json rescored/scorecard.callgrind.json scorecard.callgrind.json
+            python3 scripts/gate_tools.py rescore-merge scorecard.scale.json rescored/scorecard.scale.json scorecard.scale.json
+            cp rescored/scorecard.std.json scorecard.std.json
+            mkdir -p docs && cp rescored/rescore-v2.md docs/rescore-v2.md 2>/dev/null || true
+            python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
+            git add scorecard.callgrind.json scorecard.scale.json scorecard.std.json README.md docs/progress.svg docs/rescore-v2.md
+            git commit -m "chore(leaderboard): full rescore with the current suite and seed [skip ci]" || exit 0
+            if git push origin "HEAD:${GITHUB_REF_NAME}"; then exit 0; fi
+            sleep $(( attempt * 3 ))
+          done
+          exit 1
