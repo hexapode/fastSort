@@ -1417,6 +1417,13 @@ fn front_try(data: &mut [&str]) -> bool {
     if n < 4096 {
         return false;
     }
+    if data[0] <= data[1] && data[n - 2] <= data[n - 1] && data.windows(2).all(|p| p[0] <= p[1]) {
+        return true;
+    }
+    if data[0] >= data[1] && data[n - 2] >= data[n - 1] && data.windows(2).all(|p| p[0] >= p[1]) {
+        data.reverse();
+        return true;
+    }
     let step = (n - 1) / 32;
     let mut tab = [0u64; 64];
     let mut dup = 0u32;
