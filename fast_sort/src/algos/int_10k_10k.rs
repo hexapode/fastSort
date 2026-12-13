@@ -17,7 +17,7 @@ pub fn sort_int_10k_10k(data: &mut [i64], _scratch: &mut [u8]) {
         insertion(data);
         return;
     }
-    if n <= 1280 && brp_gate(data) && brp_try_i10k(data) {
+    if n <= 1280 && brp_try_i10k(data) {
         return;
     }
     if data[0] <= data[1] && append_tail::<256>(data) {
@@ -596,6 +596,35 @@ fn merge_two_i_buf(data: &mut [i64], mid: usize, buf: &mut [i64]) {
         let mut i = 0;
         let mut j = mid;
         let mut k = 0;
+        while i + 8 <= mid && j + 8 <= n {
+            let bv = buf[i];
+            let dv = data[j];
+            if buf[i + 7] <= dv {
+                data[k..k + 8].copy_from_slice(&buf[i..i + 8]);
+                i += 8;
+                k += 8;
+            } else if data[j + 7] < bv {
+                data.copy_within(j..j + 8, k);
+                j += 8;
+                k += 8;
+            } else if buf[i + 3] <= dv {
+                data[k..k + 4].copy_from_slice(&buf[i..i + 4]);
+                i += 4;
+                k += 4;
+            } else if data[j + 3] < bv {
+                data.copy_within(j..j + 4, k);
+                j += 4;
+                k += 4;
+            } else if bv <= dv {
+                data[k] = bv;
+                i += 1;
+                k += 1;
+            } else {
+                data[k] = dv;
+                j += 1;
+                k += 1;
+            }
+        }
         while i < mid && j < n {
             if buf[i] <= data[j] {
                 data[k] = buf[i];
@@ -614,6 +643,35 @@ fn merge_two_i_buf(data: &mut [i64], mid: usize, buf: &mut [i64]) {
         let mut i = mid;
         let mut j = right_len;
         let mut k = n;
+        while i >= 8 && j >= 8 {
+            let dv = data[i - 1];
+            let bv = buf[j - 1];
+            if data[i - 8] > bv {
+                data.copy_within(i - 8..i, k - 8);
+                i -= 8;
+                k -= 8;
+            } else if buf[j - 8] >= dv {
+                data[k - 8..k].copy_from_slice(&buf[j - 8..j]);
+                j -= 8;
+                k -= 8;
+            } else if data[i - 4] > bv {
+                data.copy_within(i - 4..i, k - 4);
+                i -= 4;
+                k -= 4;
+            } else if buf[j - 4] >= dv {
+                data[k - 4..k].copy_from_slice(&buf[j - 4..j]);
+                j -= 4;
+                k -= 4;
+            } else if dv > bv {
+                i -= 1;
+                k -= 1;
+                data[k] = dv;
+            } else {
+                j -= 1;
+                k -= 1;
+                data[k] = bv;
+            }
+        }
         while i > 0 && j > 0 {
             k -= 1;
             if data[i - 1] > buf[j - 1] {
@@ -1117,20 +1175,4 @@ fn nfu_try_i10k(data: &mut [i64]) -> bool {
         t += 1;
     }
     true
-}
-
-/// Block repeats put data[0] at a block start n / r (r = 2..=16). At the cell's
-/// size those starts are constants: one branch-free pass over them gates the probe.
-#[inline(always)]
-fn brp_gate(data: &[i64]) -> bool {
-    const STARTS: [usize; 15] = [640, 426, 320, 256, 213, 182, 160, 142, 128, 116, 106, 98, 91, 85, 80];
-    if data.len() != 1280 {
-        return true;
-    }
-    let x = data[0];
-    let mut hit = false;
-    for &b in STARTS.iter() {
-        hit |= data[b] == x;
-    }
-    hit
 }
