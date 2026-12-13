@@ -892,7 +892,7 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
     Some(n - exc_cnt)
 }
 
-pub fn sort_int_10m_10m(data: &mut [i64], scratch: &mut [u8]) {
+fn sort_int_10m_10m_core(data: &mut [i64], scratch: &mut [u8]) {
     if brp_try(data, scratch, sort_int_10m_10m_brp) {
         return;
     }
@@ -1030,3 +1030,233 @@ fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])
     }
     true
 }
+
+pub fn sort_int_10m_10m(data: &mut [i64], scratch: &mut [u8]) {
+    let n = data.len();
+    if n >= 4096 && nw4_sampled_nearly_sorted_i(data) && nw4_partial_insertion_i(data, n * 8) {
+        return;
+    }
+    if n >= 65536 && nw4_sample_has_dups_i(data) {
+        quicksort(data);
+        return;
+    }
+    sort_int_10m_10m_core(data, scratch);
+}
+
+#[cold]
+#[inline(never)]
+fn nw4_sampled_nearly_sorted_i(data: &[i64]) -> bool {
+    let n = data.len();
+    let step = (n / 128).max(1);
+    let mut c_inv = 0usize;
+    let mut prev = data[0];
+    let mut k = step;
+    while k < n {
+        let cur = data[k];
+        if prev > cur {
+            c_inv += 1;
+            if c_inv > 16 {
+                return false;
+            }
+        }
+        prev = cur;
+        k += step;
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn nw4_partial_insertion_i(data: &mut [i64], budget: usize) -> bool {
+    let n = data.len();
+    let mut shifts = 0usize;
+    let early_n = n.min(8192);
+    let early_budget = early_n * 8;
+    for i in 1..early_n {
+        let x = data[i];
+        if x < data[i - 1] {
+            let mut j = i;
+            while j > 0 && x < data[j - 1] {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            shifts += i - j;
+            if shifts > early_budget {
+                return false;
+            }
+        }
+    }
+    for i in early_n..n {
+        let x = data[i];
+        if x < data[i - 1] {
+            let mut j = i;
+            while j > 0 && x < data[j - 1] {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            shifts += i - j;
+            if shifts > budget {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn nw4_sample_has_dups_i(data: &[i64]) -> bool {
+    let n = data.len();
+    let mut s = [0i64; 64];
+    let step = n / 64;
+    for i in 0..64 {
+        s[i] = data[i * step];
+    }
+    for i in 1..64 {
+        let x = s[i];
+        let mut j = i;
+        while j > 0 && x < s[j - 1] {
+            s[j] = s[j - 1];
+            j -= 1;
+        }
+        s[j] = x;
+    }
+    let mut dups = 0usize;
+    for i in 1..64 {
+        if s[i] == s[i - 1] {
+            dups += 1;
+        }
+    }
+    dups >= 2
+}
+
+
+#[inline(always)]
+fn qs_median3(v: &[i64], a: usize, b: usize, c: usize) -> usize {
+    let x = v[a] < v[b];
+    let y = v[a] < v[c];
+    if x == y {
+        let z = v[b] < v[c];
+        if z ^ x { c } else { b }
+    } else {
+        a
+    }
+}
+
+fn qs_median3_rec(v: &[i64], mut a: usize, mut b: usize, mut c: usize, n: usize) -> usize {
+    if n * 8 >= 64 {
+        let n8 = n / 8;
+        a = qs_median3_rec(v, a, a + n8 * 4, a + n8 * 7, n8);
+        b = qs_median3_rec(v, b, b + n8 * 4, b + n8 * 7, n8);
+        c = qs_median3_rec(v, c, c + n8 * 4, c + n8 * 7, n8);
+    }
+    qs_median3(v, a, b, c)
+}
+
+#[inline(always)]
+fn choose_pivot(v: &[i64]) -> usize {
+    let len = v.len();
+    let l8 = len / 8;
+    if len < 64 {
+        qs_median3(v, 0, l8 * 4, l8 * 7)
+    } else {
+        qs_median3_rec(v, 0, l8 * 4, l8 * 7, l8)
+    }
+}
+
+/// Branchless Lomuto: moves elements with `pred` to the front, returns their count.
+#[inline(always)]
+fn partition_lt(v: &mut [i64], pivot: i64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let less = x < pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += less as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn partition_le(v: &mut [i64], pivot: i64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let le = x <= pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += le as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn qs_insertion(v: &mut [i64]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && x < v[j - 1] {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+fn qs_heapsort(v: &mut [i64]) {
+    let n = v.len();
+    let sift = |v: &mut [i64], mut root: usize, end: usize| loop {
+        let mut child = 2 * root + 1;
+        if child >= end { break; }
+        if child + 1 < end && v[child] < v[child + 1] { child += 1; }
+        if v[root] >= v[child] { break; }
+        v.swap(root, child);
+        root = child;
+    };
+    for i in (0..n / 2).rev() { sift(v, i, n); }
+    for end in (1..n).rev() { v.swap(0, end); sift(v, 0, end); }
+}
+
+fn qs(mut v: &mut [i64], mut ancestor: Option<i64>, mut limit: u32) {
+    loop {
+        let n = v.len();
+        if n <= 20 {
+            qs_insertion(v);
+            return;
+        }
+        if limit == 0 {
+            qs_heapsort(v);
+            return;
+        }
+        limit -= 1;
+        let pidx = choose_pivot(v);
+        let pivot = v[pidx];
+        v.swap(0, pidx);
+        if let Some(a) = ancestor {
+            if !(a < pivot) {
+                let le = partition_le(&mut v[1..], pivot);
+                let rest = core::mem::take(&mut v);
+                v = &mut rest[le + 1..];
+                ancestor = None;
+                continue;
+            }
+        }
+        let mid = partition_lt(&mut v[1..], pivot);
+        v.swap(0, mid);
+        let rest = core::mem::take(&mut v);
+        let (left, right) = rest.split_at_mut(mid);
+        qs(left, ancestor, limit);
+        ancestor = Some(pivot);
+        v = &mut right[1..];
+    }
+}
+
+fn quicksort(v: &mut [i64]) {
+    let limit = 2 * (usize::BITS - v.len().leading_zeros());
+    qs(v, None, limit);
+}
+
+
