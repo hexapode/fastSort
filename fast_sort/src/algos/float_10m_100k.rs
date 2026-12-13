@@ -10,6 +10,13 @@ fn sort_float_10m_100k_fbody(data: &mut [f64], scratch: &mut [u8]) {
     if few_unique_f(data) {
         return;
     }
+    if data.len() >= 4096 && neon_sampled_nearly_sorted_f(data) && neon_partial_insertion_f(data, data.len() * 8) {
+        return;
+    }
+    if data.len() >= 65536 && neon_sample_has_dups_f(data) {
+        neon_quicksort_f(data);
+        return;
+    }
     if arith_place_scale(data) {
         return;
     }
@@ -1754,3 +1761,241 @@ fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
     }
     true
 }
+
+#[cold]
+#[inline(never)]
+fn neon_sampled_nearly_sorted_f(data: &[f64]) -> bool {
+    let n = data.len();
+    let step = (n / 128).max(1);
+    let mut c_inv = 0usize;
+    let mut prev = nf_key(data[0]);
+    let mut k = step;
+    while k < n {
+        let cur = nf_key(data[k]);
+        if prev > cur {
+            c_inv += 1;
+            if c_inv > 16 {
+                return false;
+            }
+        }
+        prev = cur;
+        k += step;
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn neon_partial_insertion_f(data: &mut [f64], budget: usize) -> bool {
+    let n = data.len();
+    let mut shifts = 0usize;
+    // Fast-abort if early local disorder is too high (e.g., global swaps or long-range noise)
+    let early_n = n.min(8192);
+    let early_budget = early_n * 8;
+    for i in 1..early_n {
+        let x = data[i];
+        let xk = nf_key(x);
+        if xk < nf_key(data[i - 1]) {
+            let mut j = i;
+            while j > 0 && xk < nf_key(data[j - 1]) {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            shifts += i - j;
+            if shifts > early_budget {
+                return false;
+            }
+        }
+    }
+    for i in early_n..n {
+        let x = data[i];
+        let xk = nf_key(x);
+        if xk < nf_key(data[i - 1]) {
+            let mut j = i;
+            while j > 0 && xk < nf_key(data[j - 1]) {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            shifts += i - j;
+            if shifts > budget {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn neon_sample_has_dups_f(data: &[f64]) -> bool {
+    let n = data.len();
+    let mut s = [0u64; 64];
+    let step = n / 64;
+    for i in 0..64 {
+        s[i] = nf_key(data[i * step]);
+    }
+    for i in 1..64 {
+        let x = s[i];
+        let mut j = i;
+        while j > 0 && x < s[j - 1] {
+            s[j] = s[j - 1];
+            j -= 1;
+        }
+        s[j] = x;
+    }
+    let mut dups = 0usize;
+    for i in 1..64 {
+        if s[i] == s[i - 1] {
+            dups += 1;
+        }
+    }
+    dups >= 2
+}
+
+#[inline(always)]
+fn nqs_median3(v: &[f64], a: usize, b: usize, c: usize) -> usize {
+    let ka = nf_key(v[a]);
+    let kb = nf_key(v[b]);
+    let kc = nf_key(v[c]);
+    let x = ka < kb;
+    let y = ka < kc;
+    if x == y {
+        let z = kb < kc;
+        if z ^ x { c } else { b }
+    } else {
+        a
+    }
+}
+
+fn nqs_median3_rec(v: &[f64], mut a: usize, mut b: usize, mut c: usize, n: usize) -> usize {
+    if n * 8 >= 64 {
+        let n8 = n / 8;
+        a = nqs_median3_rec(v, a, a + n8 * 4, a + n8 * 7, n8);
+        b = nqs_median3_rec(v, b, b + n8 * 4, b + n8 * 7, n8);
+        c = nqs_median3_rec(v, c, c + n8 * 4, c + n8 * 7, n8);
+    }
+    nqs_median3(v, a, b, c)
+}
+
+#[inline(always)]
+fn nqs_choose_pivot(v: &[f64]) -> usize {
+    let len = v.len();
+    let l8 = len / 8;
+    if len < 64 {
+        nqs_median3(v, 0, l8 * 4, l8 * 7)
+    } else {
+        nqs_median3_rec(v, 0, l8 * 4, l8 * 7, l8)
+    }
+}
+
+#[inline(always)]
+fn nqs_partition_lt(v: &mut [f64], pivot: u64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let less = nf_key(x) < pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += less as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn nqs_partition_le(v: &mut [f64], pivot: u64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let le = nf_key(x) <= pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += le as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn nqs_insertion(v: &mut [f64]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let xk = nf_key(x);
+        let mut j = i;
+        while j > 0 && xk < nf_key(v[j - 1]) {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+fn nqs_heapsort(v: &mut [f64]) {
+    let n = v.len();
+    let sift = |v: &mut [f64], mut root: usize, end: usize| loop {
+        let mut child = 2 * root + 1;
+        if child >= end { break; }
+        if child + 1 < end && nf_key(v[child]) < nf_key(v[child + 1]) { child += 1; }
+        if nf_key(v[root]) >= nf_key(v[child]) { break; }
+        v.swap(root, child);
+        root = child;
+    };
+    for i in (0..n / 2).rev() { sift(v, i, n); }
+    for end in (1..n).rev() { v.swap(0, end); sift(v, 0, end); }
+}
+
+fn nqs_recurse(mut v: &mut [f64], mut pred: Option<u64>, mut limit: u32) {
+    loop {
+        let n = v.len();
+        if n <= 24 {
+            nqs_insertion(v);
+            return;
+        }
+        if limit == 0 {
+            nqs_heapsort(v);
+            return;
+        }
+        let pi = nqs_choose_pivot(v);
+        let pivot = nf_key(v[pi]);
+        if let Some(p) = pred {
+            if p == pivot {
+                let le = nqs_partition_le(v, pivot);
+                v = &mut v[le..];
+                continue;
+            }
+        }
+        v.swap(0, pi);
+        let lt = nqs_partition_lt(&mut v[1..], pivot);
+        v.swap(0, lt);
+        let (left, right_with_piv) = v.split_at_mut(lt);
+        let right = &mut right_with_piv[1..];
+        let bad = left.len() < n / 8 || right.len() < n / 8;
+        if bad {
+            limit -= 1;
+            if left.len() > 24 {
+                left.swap(0, left.len() / 4);
+                left.swap(left.len() - 1, left.len() - left.len() / 4);
+            }
+            if right.len() > 24 {
+                right.swap(0, right.len() / 4);
+                right.swap(right.len() - 1, right.len() - right.len() / 4);
+            }
+        }
+        if left.len() < right.len() {
+            nqs_recurse(left, pred, limit);
+            pred = Some(pivot);
+            v = right;
+        } else {
+            nqs_recurse(right, Some(pivot), limit);
+            v = left;
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn neon_quicksort_f(v: &mut [f64]) {
+    let limit = (usize::BITS - v.len().leading_zeros()) * 2;
+    nqs_recurse(v, None, limit);
+}
+
