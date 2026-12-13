@@ -1036,11 +1036,21 @@ fn natural_runs_i10k_cold(data: &mut [i64], first_e: usize, mut desc: u64) -> bo
             let (mut i, mut j, mut k) = (lo, mid, lo);
             while i + 8 <= mid && j + 8 <= hi {
                 if src[i + 7] <= src[j] {
-                    dst[k..k + 8].copy_from_slice(&src[i..i + 8]);
-                    i += 8; k += 8;
+                    if i + 16 <= mid && src[i + 15] <= src[j] {
+                        dst[k..k + 16].copy_from_slice(&src[i..i + 16]);
+                        i += 16; k += 16;
+                    } else {
+                        dst[k..k + 8].copy_from_slice(&src[i..i + 8]);
+                        i += 8; k += 8;
+                    }
                 } else if src[j + 7] < src[i] {
-                    dst[k..k + 8].copy_from_slice(&src[j..j + 8]);
-                    j += 8; k += 8;
+                    if j + 16 <= hi && src[j + 15] < src[i] {
+                        dst[k..k + 16].copy_from_slice(&src[j..j + 16]);
+                        j += 16; k += 16;
+                    } else {
+                        dst[k..k + 8].copy_from_slice(&src[j..j + 8]);
+                        j += 8; k += 8;
+                    }
                 } else if src[i + 3] <= src[j] {
                     dst[k..k + 4].copy_from_slice(&src[i..i + 4]);
                     i += 4; k += 4;
