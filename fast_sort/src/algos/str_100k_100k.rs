@@ -232,6 +232,12 @@ fn digit(value: &str, depth: usize) -> usize {
 
 #[inline(always)]
 fn insertion(data: &mut [&str], depth: usize) {
+    if data.len() == 2 {
+        if data[0].as_bytes()[depth..] > data[1].as_bytes()[depth..] {
+            data.swap(0, 1);
+        }
+        return;
+    }
     let mut keys = [0u64; 32];
     for (i, value) in data.iter().enumerate() {
         let bytes = &value.as_bytes()[depth..];
@@ -303,17 +309,27 @@ fn common_prefix(data: &[&str], depth: usize) -> usize {
 #[inline(always)]
 fn prefix_histogram(data: &[&str], initial_depth: usize, depth: usize, verify: bool,
     counts: &mut [u16; 257], digits: &mut [u8; 2048]) -> Option<(usize, usize)> {
-    let prefix = &data[0].as_bytes()[initial_depth..depth];
     let (mut minimum, mut maximum) = (256, 0);
-    for (value, cached) in data.iter().zip(digits.iter_mut()) {
-        if verify && depth > initial_depth && value.as_bytes().get(initial_depth..depth) != Some(prefix) {
-            return None;
+    if verify && depth > initial_depth {
+        let prefix = &data[0].as_bytes()[initial_depth..depth];
+        for (value, cached) in data.iter().zip(digits.iter_mut()) {
+            if value.as_bytes().get(initial_depth..depth) != Some(prefix) {
+                return None;
+            }
+            let b = digit(value, depth);
+            *cached = b as u8;
+            counts[b] += 1;
+            minimum = minimum.min(b);
+            maximum = maximum.max(b);
         }
-        let b = digit(value, depth);
-        *cached = b as u8;
-        counts[b] += 1;
-        minimum = minimum.min(b);
-        maximum = maximum.max(b);
+    } else {
+        for (value, cached) in data.iter().zip(digits.iter_mut()) {
+            let b = digit(value, depth);
+            *cached = b as u8;
+            counts[b] += 1;
+            minimum = minimum.min(b);
+            maximum = maximum.max(b);
+        }
     }
     Some((minimum, maximum))
 }
