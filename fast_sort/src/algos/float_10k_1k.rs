@@ -304,6 +304,9 @@ fn msd_stack_f(data: &mut [f64]) {
             insertion_u64(slice);
             continue;
         }
+        if slice[0] == slice[len - 1] && all_eq_u64(slice) {
+            continue;
+        }
         if diff == 0 {
             let f = slice[0];
             for &k in slice.iter() {
@@ -580,3 +583,11 @@ fn nfu_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
     true
 }
 
+
+
+#[cold]
+#[inline(never)]
+fn all_eq_u64(s: &[u64]) -> bool {
+    let f0 = s[0];
+    s.iter().all(|&k| k == f0)
+}
