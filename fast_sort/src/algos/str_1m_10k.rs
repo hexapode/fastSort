@@ -25,8 +25,9 @@ fn radix_sort(data: &mut [&str], scratch: &mut [u8]) {
     // Pending buckets use a fixed stack. Overflow falls back to heapsort rather
     // than dropping work or recursing with data-dependent stack consumption.
     // Fixed workspace independent of input length, within the 256 KiB stack cap.
-    let mut local_scratch = [0u8; 192 * 1024];
-    let mut stack = [(0usize, 0usize, 0usize); 512];
+    let z = data.len() as u8;
+    let mut local_scratch = [z; 81920];
+    let mut stack = [(data.len(), 0usize, 0usize); 512];
     let mut used = 1;
     stack[0] = (0, data.len(), 0);
     while used != 0 {
