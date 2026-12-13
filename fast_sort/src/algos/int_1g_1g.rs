@@ -979,7 +979,7 @@ fn oop_leaf(v: &mut [i64], mask: u64, buf: &mut [i64; 4096]) {
 
 
 #[inline(never)]
-pub fn sort_int_1g_1g(data: &mut [i64], scratch: &mut [u8]) {
+fn sort_int_1g_1g_brp(data: &mut [i64], scratch: &mut [u8]) {
     if neon_adaptive_runs_i(data, scratch) {
         return;
     }
@@ -988,6 +988,13 @@ pub fn sort_int_1g_1g(data: &mut [i64], scratch: &mut [u8]) {
             sort_int_1g_1g_neon_core(&mut data[mid..], scratch);
             neon_merge_two(data, mid);
         }
+        return;
+    }
+    if data.len() >= 4096 && nw4_sampled_nearly_sorted_i(data) && nw4_partial_insertion_i(data, data.len() * 8) {
+        return;
+    }
+    if data.len() >= 65536 && nw4_sample_has_dups_i(data) {
+        quicksort(data);
         return;
     }
     sort_int_1g_1g_neon_core(data, scratch);
@@ -1344,3 +1351,233 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
 
     Some(n - exc_cnt)
 }
+#[cold]
+#[inline(never)]
+fn nw4_sampled_nearly_sorted_i(data: &[i64]) -> bool {
+    let n = data.len();
+    let step = (n / 128).max(1);
+    let mut c_inv = 0usize;
+    let mut prev = data[0];
+    let mut k = step;
+    while k < n {
+        let cur = data[k];
+        if prev > cur {
+            c_inv += 1;
+            if c_inv > 16 {
+                return false;
+            }
+        }
+        prev = cur;
+        k += step;
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn nw4_partial_insertion_i(data: &mut [i64], budget: usize) -> bool {
+    let n = data.len();
+    let mut shifts = 0usize;
+    let early_n = n.min(8192);
+    let early_budget = early_n * 8;
+    for i in 1..early_n {
+        let x = data[i];
+        if x < data[i - 1] {
+            let mut j = i;
+            while j > 0 && x < data[j - 1] {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            shifts += i - j;
+            if shifts > early_budget {
+                return false;
+            }
+        }
+    }
+    for i in early_n..n {
+        let x = data[i];
+        if x < data[i - 1] {
+            let mut j = i;
+            while j > 0 && x < data[j - 1] {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            shifts += i - j;
+            if shifts > budget {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn nw4_sample_has_dups_i(data: &[i64]) -> bool {
+    let n = data.len();
+    let mut s = [0i64; 64];
+    let step = n / 64;
+    for i in 0..64 {
+        s[i] = data[i * step];
+    }
+    for i in 1..64 {
+        let x = s[i];
+        let mut j = i;
+        while j > 0 && x < s[j - 1] {
+            s[j] = s[j - 1];
+            j -= 1;
+        }
+        s[j] = x;
+    }
+    let mut dups = 0usize;
+    for i in 1..64 {
+        if s[i] == s[i - 1] {
+            dups += 1;
+        }
+    }
+    dups >= 2
+}
+
+pub fn sort_int_1g_1g(data: &mut [i64], scratch: &mut [u8]) {
+    if brp_try(data, scratch, sort_int_1g_1g_brp) {
+        return;
+    }
+    sort_int_1g_1g_brp(data, scratch);
+}
+
+#[inline(always)]
+fn brp_key(x: i64) -> i64 {
+    x
+}
+
+#[inline(always)]
+fn brp_ins(v: &mut [i64]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && brp_key(v[j - 1]) > brp_key(x) {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+/// One block repeated r (2..=16) times with a few changed elements: sort only
+/// the first block, then expand it in place (backward) with the short leftover
+/// tail and the exceptions. Anything else bails after a few sampled compares.
+#[cold]
+#[inline(never)]
+fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])) -> bool {
+    let n = data.len();
+    if n < 65536 {
+        return false;
+    }
+    let mut b = 0usize;
+    let mut r = 16usize;
+    while r >= 2 {
+        let bb = n / r;
+        let step = bb / 8;
+        let mut ok = true;
+        for k in 0..8 {
+            let i = k * step + 3;
+            let x = data[i];
+            if x != data[i + bb] || x != data[i + (r - 1) * bb] {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            b = bb;
+            break;
+        }
+        r -= 1;
+    }
+    if b == 0 {
+        return false;
+    }
+    let q = n / b;
+    let rem = n - q * b;
+    if rem > 16 {
+        return false;
+    }
+    let mut xp = [0i64; 8];
+    let mut ex = [0i64; 24];
+    let mut m = 0usize;
+    for c in 1..=q {
+        let lo = c * b;
+        let hi = (lo + b).min(n);
+        let len = hi - lo;
+        let (a, rest) = data.split_at(lo);
+        let mut off = 0usize;
+        while off < len {
+            let e = (off + 4096).min(len);
+            let src = &a[off..e];
+            let dst = &rest[off..e];
+            if src != dst {
+                for (k, (&x, &y)) in dst.iter().zip(src.iter()).enumerate() {
+                    if x != y {
+                        if m == 8 {
+                            return false;
+                        }
+                        let _ = k;
+                        xp[m] = y;
+                        ex[m] = x;
+                        m += 1;
+                    }
+                }
+            }
+            off = e;
+        }
+    }
+    // One removal per distinct value keeps every expanded count >= 1.
+    for i in 0..m {
+        for j in 0..i {
+            if xp[i] == xp[j] {
+                return false;
+            }
+        }
+    }
+    ex[m..m + rem].copy_from_slice(&data[..rem]);
+    let ne0 = m + rem;
+    body(&mut data[..b], scratch);
+    brp_ins(&mut xp[..m]);
+    brp_ins(&mut ex[..ne0]);
+    let hn = b.min(16);
+    let mut head = [0i64; 16];
+    head[..hn].copy_from_slice(&data[..hn]);
+    let mut w = n;
+    let mut ne = ne0;
+    let mut np = m;
+    let mut i = b;
+    while i > 0 {
+        i -= 1;
+        let s = if i < 16 { head[i] } else { data[i] };
+        let ks = brp_key(s);
+        while ne > 0 && brp_key(ex[ne - 1]) > ks {
+            ne -= 1;
+            w -= 1;
+            data[w] = ex[ne];
+        }
+        let mut c = q;
+        if ne > 0 && brp_key(ex[ne - 1]) == ks {
+            ne -= 1;
+            c += 1;
+        }
+        if np > 0 && brp_key(xp[np - 1]) == ks {
+            np -= 1;
+            c -= 1;
+        }
+        w -= c;
+        data[w..w + c].fill(s);
+    }
+    while ne > 0 {
+        ne -= 1;
+        w -= 1;
+        data[w] = ex[ne];
+    }
+    true
+}
+
