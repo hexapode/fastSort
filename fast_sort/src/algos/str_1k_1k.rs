@@ -175,6 +175,8 @@ fn cmp_elem<'a>(a: &&'a str, b: &&'a str) -> Ordering {
     a.cmp(b)
 }
 
+#[cold]
+#[inline(never)]
 fn insertion_sort<'a>(data: &mut [&'a str])
 {
     for i in 1..data.len() {
@@ -186,6 +188,8 @@ fn insertion_sort<'a>(data: &mut [&'a str])
     }
 }
 
+#[cold]
+#[inline(never)]
 fn heapsort<'a>(data: &mut [&'a str])
 {
     let len = data.len();
@@ -224,6 +228,8 @@ fn sift_down<'a>(data: &mut [&'a str], mut root: usize, end: usize)
     }
 }
 
+#[cold]
+#[inline(never)]
 fn introsort<'a>(data: &mut [&'a str])
 {
     let len = data.len();
