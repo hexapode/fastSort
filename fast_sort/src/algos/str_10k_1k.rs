@@ -63,7 +63,7 @@ fn insertion_str(data: &mut [&str], depth: usize) {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn sort_u64_ins(keys: &mut [u64]) {
     for i in 1..keys.len() {
         let x = keys[i];
@@ -217,6 +217,35 @@ fn merge_two_buf<'a>(data: &mut [&'a str], mid: usize, buf: &mut [&'a str]) {
         let mut i = 0;
         let mut j = mid;
         let mut k = 0;
+        while i + 8 <= mid && j + 8 <= n {
+            let bv = buf[i];
+            let dv = data[j];
+            if buf[i + 7] <= dv {
+                data[k..k + 8].copy_from_slice(&buf[i..i + 8]);
+                i += 8;
+                k += 8;
+            } else if data[j + 7] < bv {
+                data.copy_within(j..j + 8, k);
+                j += 8;
+                k += 8;
+            } else if buf[i + 3] <= dv {
+                data[k..k + 4].copy_from_slice(&buf[i..i + 4]);
+                i += 4;
+                k += 4;
+            } else if data[j + 3] < bv {
+                data.copy_within(j..j + 4, k);
+                j += 4;
+                k += 4;
+            } else if bv <= dv {
+                data[k] = bv;
+                i += 1;
+                k += 1;
+            } else {
+                data[k] = dv;
+                j += 1;
+                k += 1;
+            }
+        }
         while i < mid && j < n {
             if buf[i] <= data[j] {
                 data[k] = buf[i];
@@ -235,6 +264,35 @@ fn merge_two_buf<'a>(data: &mut [&'a str], mid: usize, buf: &mut [&'a str]) {
         let mut i = mid;
         let mut j = right_len;
         let mut k = n;
+        while i >= 8 && j >= 8 {
+            let dv = data[i - 1];
+            let bv = buf[j - 1];
+            if data[i - 8] > bv {
+                data.copy_within(i - 8..i, k - 8);
+                i -= 8;
+                k -= 8;
+            } else if buf[j - 8] >= dv {
+                data[k - 8..k].copy_from_slice(&buf[j - 8..j]);
+                j -= 8;
+                k -= 8;
+            } else if data[i - 4] > bv {
+                data.copy_within(i - 4..i, k - 4);
+                i -= 4;
+                k -= 4;
+            } else if buf[j - 4] >= dv {
+                data[k - 4..k].copy_from_slice(&buf[j - 4..j]);
+                j -= 4;
+                k -= 4;
+            } else if dv > bv {
+                i -= 1;
+                k -= 1;
+                data[k] = dv;
+            } else {
+                j -= 1;
+                k -= 1;
+                data[k] = bv;
+            }
+        }
         while i > 0 && j > 0 {
             k -= 1;
             if data[i - 1] > buf[j - 1] {
