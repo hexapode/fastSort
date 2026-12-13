@@ -148,6 +148,11 @@ fn sort_float_1g_1g_inner(data: &mut [f64], scratch: &mut [u8]) {
 
 
 
+    if n >= (1 << 22) && scratch.len() / 8 >= n && !sample_has_dups_keys(data) {
+        oop_msd_keys(data, scratch);
+        decode_slice(data);
+        return;
+    }
     sort_general(data, diff);
     decode_slice(data);
 }
@@ -2001,7 +2006,7 @@ fn sample_has_dups_keys(data: &[f64]) -> bool {
 /// Reversed inputs are reversed in one checked pass; everything else takes the
 /// unchanged specialist.
 #[inline(never)]
-pub fn sort_float_1g_1g(data: &mut [f64], scratch: &mut [u8]) {
+fn sort_float_1g_1g_nfu(data: &mut [f64], scratch: &mut [u8]) {
     if reverse_if_descending_f(data) {
         return;
     }
@@ -2034,6 +2039,430 @@ fn reverse_if_descending_f(data: &mut [f64]) -> bool {
         data[j] = a;
         i += 1;
         j -= 1;
+    }
+    true
+}
+
+/// Out-of-place MSD radix on encoded keys held in `f64` slots: one global
+/// 8..13-bit scatter of `key - min` (aligned down so leaves share their high
+/// bits) into scratch, a cache-resident 8-bit scatter of each bucket back
+/// into place, then tiny leaves.
+#[inline(never)]
+fn oop_msd_keys(data: &mut [f64], scratch: &mut [u8]) {
+    let n = data.len();
+    // Wider first digits keep second-level buckets cache-resident as n grows.
+    let lg = usize::BITS - 1 - n.leading_zeros();
+    let b1: u32 = lg.saturating_sub(13).clamp(8, 12).max(lg.saturating_sub(15).min(13));
+    let nb = 1usize << b1;
+    let mut kmin = u64::MAX;
+    let mut kmax = 0u64;
+    for x in data.iter() {
+        let k = x.to_bits();
+        if k < kmin {
+            kmin = k;
+        }
+        if k > kmax {
+            kmax = k;
+        }
+    }
+    if kmin == kmax {
+        return;
+    }
+    let mut top = 64 - (kmax - kmin).leading_zeros();
+    let mut mk;
+    loop {
+        let sh2 = top.saturating_sub(b1 + 8);
+        mk = if sh2 == 0 { kmin } else { kmin & !((1u64 << sh2) - 1) };
+        let t = 64 - (kmax - mk).leading_zeros();
+        if t == top {
+            break;
+        }
+        top = t;
+    }
+    let sh1 = top.saturating_sub(b1);
+    let sh2 = top.saturating_sub(b1 + 8);
+    let leaf = if sh2 == 0 { 0 } else { (1u64 << sh2) - 1 };
+    let mut c1 = [0u32; 8192];
+    for x in data.iter() {
+        c1[(((x.to_bits() - mk) >> sh1) as usize) & (nb - 1)] += 1;
+    }
+    let mut o1 = [0u32; 8192];
+    let mut acc = 0u32;
+    for b in 0..nb {
+        o1[b] = acc;
+        acc += c1[b];
+    }
+    let mut w = o1;
+    {
+        let s = &mut scratch[..n * 8];
+        for x in data.iter() {
+            let k = x.to_bits();
+            let d = (((k - mk) >> sh1) as usize) & (nb - 1);
+            let p = w[d] as usize * 8;
+            w[d] += 1;
+            s[p..p + 8].copy_from_slice(&k.to_le_bytes());
+        }
+    }
+    let mut buf = [0u64; 1024];
+    for b in 0..nb {
+        let lo = o1[b] as usize;
+        let hi = lo + c1[b] as usize;
+        if hi == lo {
+            continue;
+        }
+        let src = &scratch[lo * 8..hi * 8];
+        let dst = &mut data[lo..hi];
+        if sh1 == 0 || hi - lo <= 32 {
+            for (d, c) in dst.iter_mut().zip(src.chunks_exact(8)) {
+                *d = f64::from_bits(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+            }
+            if sh1 != 0 {
+                oop_ins_keys(dst);
+            }
+            continue;
+        }
+        let mut c2 = [0usize; 256];
+        for c in src.chunks_exact(8) {
+            let k = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            c2[(((k - mk) >> sh2) & 0xff) as usize] += 1;
+        }
+        let mut o2 = [0usize; 256];
+        let mut a2 = 0usize;
+        for k in 0..256 {
+            o2[k] = a2;
+            a2 += c2[k];
+        }
+        let mut w2 = o2;
+        for c in src.chunks_exact(8) {
+            let k = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            let d = (((k - mk) >> sh2) & 0xff) as usize;
+            dst[w2[d]] = f64::from_bits(k);
+            w2[d] += 1;
+        }
+        if leaf == 0 {
+            continue;
+        }
+        for k in 0..256 {
+            let m = c2[k];
+            if m <= 1 {
+                continue;
+            }
+            let sub = &mut dst[o2[k]..o2[k] + m];
+            if m <= 32 {
+                oop_ins_keys(sub);
+            } else if m <= 1024 {
+                oop_leaf_keys(sub, leaf, &mut buf);
+            } else {
+                oop_msd_keys8(sub, scratch);
+            }
+        }
+    }
+}
+
+/// Out-of-place MSD radix on encoded keys held in `f64` slots (8-bit first
+/// digit, small frame for recursion): one global 8-bit scatter of `key - min` (aligned down so leaves share their high
+/// bits) into scratch, a cache-resident 8-bit scatter of each bucket back
+/// into place, then tiny leaves.
+#[inline(never)]
+fn oop_msd_keys8(data: &mut [f64], scratch: &mut [u8]) {
+    let n = data.len();
+    let mut kmin = u64::MAX;
+    let mut kmax = 0u64;
+    for x in data.iter() {
+        let k = x.to_bits();
+        if k < kmin {
+            kmin = k;
+        }
+        if k > kmax {
+            kmax = k;
+        }
+    }
+    if kmin == kmax {
+        return;
+    }
+    let mut top = 64 - (kmax - kmin).leading_zeros();
+    let mut mk;
+    loop {
+        let sh2 = top.saturating_sub(16);
+        mk = if sh2 == 0 { kmin } else { kmin & !((1u64 << sh2) - 1) };
+        let t = 64 - (kmax - mk).leading_zeros();
+        if t == top {
+            break;
+        }
+        top = t;
+    }
+    let sh1 = top.saturating_sub(8);
+    let sh2 = top.saturating_sub(16);
+    let leaf = if sh2 == 0 { 0 } else { (1u64 << sh2) - 1 };
+    let mut c1 = [0usize; 256];
+    for x in data.iter() {
+        c1[(((x.to_bits() - mk) >> sh1) & 0xff) as usize] += 1;
+    }
+    let mut o1 = [0usize; 256];
+    let mut acc = 0usize;
+    for b in 0..256 {
+        o1[b] = acc;
+        acc += c1[b];
+    }
+    let mut w = o1;
+    {
+        let s = &mut scratch[..n * 8];
+        for x in data.iter() {
+            let k = x.to_bits();
+            let d = (((k - mk) >> sh1) & 0xff) as usize;
+            let p = w[d] * 8;
+            w[d] += 1;
+            s[p..p + 8].copy_from_slice(&k.to_le_bytes());
+        }
+    }
+    let mut buf = [0u64; 1024];
+    for b in 0..256 {
+        let lo = o1[b];
+        let hi = lo + c1[b];
+        if hi == lo {
+            continue;
+        }
+        let src = &scratch[lo * 8..hi * 8];
+        let dst = &mut data[lo..hi];
+        if sh1 == 0 || hi - lo <= 32 {
+            for (d, c) in dst.iter_mut().zip(src.chunks_exact(8)) {
+                *d = f64::from_bits(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+            }
+            if sh1 != 0 {
+                oop_ins_keys(dst);
+            }
+            continue;
+        }
+        let mut c2 = [0usize; 256];
+        for c in src.chunks_exact(8) {
+            let k = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            c2[(((k - mk) >> sh2) & 0xff) as usize] += 1;
+        }
+        let mut o2 = [0usize; 256];
+        let mut a2 = 0usize;
+        for k in 0..256 {
+            o2[k] = a2;
+            a2 += c2[k];
+        }
+        let mut w2 = o2;
+        for c in src.chunks_exact(8) {
+            let k = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            let d = (((k - mk) >> sh2) & 0xff) as usize;
+            dst[w2[d]] = f64::from_bits(k);
+            w2[d] += 1;
+        }
+        if leaf == 0 {
+            continue;
+        }
+        for k in 0..256 {
+            let m = c2[k];
+            if m <= 1 {
+                continue;
+            }
+            let sub = &mut dst[o2[k]..o2[k] + m];
+            if m <= 32 {
+                oop_ins_keys(sub);
+            } else if m <= 1024 {
+                oop_leaf_keys(sub, leaf, &mut buf);
+            } else {
+                oop_msd_keys8(sub, scratch);
+            }
+        }
+    }
+}
+
+fn oop_ins_keys(v: &mut [f64]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let k = x.to_bits();
+        let mut j = i;
+        while j > 0 && v[j - 1].to_bits() > k {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+/// Sorts a leaf of encoded keys that agree outside `mask`: one 8-bit counting
+/// scatter through `buf`, then one insertion pass when every bucket is tiny,
+/// else per-bucket recursion on the remaining bits.
+fn oop_leaf_keys(v: &mut [f64], mask: u64, buf: &mut [u64; 1024]) {
+    let m = v.len();
+    let top = 64 - mask.leading_zeros();
+    let sh = top.saturating_sub(8);
+    let mut c = [0u16; 256];
+    for x in v.iter() {
+        c[((x.to_bits() >> sh) & 0xff) as usize] += 1;
+    }
+    let mut o = [0u16; 256];
+    let mut a = 0u16;
+    let mut big = 0u16;
+    for k in 0..256 {
+        o[k] = a;
+        a += c[k];
+        if c[k] > big {
+            big = c[k];
+        }
+    }
+    let mut w = o;
+    for x in v.iter() {
+        let k = x.to_bits();
+        let d = ((k >> sh) & 0xff) as usize;
+        buf[w[d] as usize] = k;
+        w[d] += 1;
+    }
+    for (d, &k) in v.iter_mut().zip(buf[..m].iter()) {
+        *d = f64::from_bits(k);
+    }
+    if sh == 0 {
+        return;
+    }
+    if big <= 24 {
+        oop_ins_keys(v);
+        return;
+    }
+    let rest = mask & ((1u64 << sh) - 1);
+    for k in 0..256 {
+        let len = c[k] as usize;
+        if len <= 1 {
+            continue;
+        }
+        let s = &mut v[o[k] as usize..o[k] as usize + len];
+        if len <= 32 {
+            oop_ins_keys(s);
+        } else {
+            oop_leaf_keys(s, rest, buf);
+        }
+    }
+}
+
+pub fn sort_float_1g_1g(data: &mut [f64], scratch: &mut [u8]) {
+    if nfu_try(data, scratch, sort_float_1g_1g_nfu) {
+        return;
+    }
+    sort_float_1g_1g_nfu(data, scratch);
+}
+
+#[inline(always)]
+fn nfu_enc(bits: u64) -> u64 {
+    bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn nfu_dec(key: u64) -> u64 {
+    key ^ ((key >> 63).wrapping_sub(1) | (1u64 << 63))
+}
+
+/// Few distinct keys followed by a short tail of fresh values: count the
+/// prefix in a tiny hash table (read-only until it is known to apply), sort
+/// only the tail, then merge the counted keys with it.
+fn nfu_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])) -> bool {
+    let n = data.len();
+    if n < 4096 {
+        return false;
+    }
+    let mut keys = [0u64; 128];
+    let mut cnt = [0usize; 128];
+    let mut used = 0usize;
+    let mut p = n;
+    let mut last_k = nfu_enc(data[0].to_bits());
+    let mut last_s = usize::MAX;
+    // Cheap gates first: a head of few keys, and a tail of fresh ones.
+    for (i, x) in data[..4096].iter().enumerate() {
+        let k = nfu_enc(x.to_bits());
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        while cnt[s] != 0 && keys[s] != k {
+            s = (s + 1) & 127;
+        }
+        if cnt[s] == 0 {
+            if used == 64 {
+                return false;
+            }
+            keys[s] = k;
+            used += 1;
+        }
+        cnt[s] += 1;
+        if i == 4095 {
+            last_k = k;
+            last_s = s;
+        }
+    }
+    let mut fresh = 0;
+    for x in data[n - 16..].iter() {
+        let k = nfu_enc(x.to_bits());
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        while cnt[s] != 0 && keys[s] != k {
+            s = (s + 1) & 127;
+        }
+        fresh += (cnt[s] == 0) as usize;
+    }
+    if fresh < 8 {
+        return false;
+    }
+    'scan: for i in 4096..n {
+        let k = nfu_enc(data[i].to_bits());
+        if k == last_k && last_s != usize::MAX {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        loop {
+            if cnt[s] == 0 {
+                if used == 64 {
+                    p = i;
+                    break 'scan;
+                }
+                keys[s] = k;
+                cnt[s] = 1;
+                used += 1;
+                break;
+            }
+            if keys[s] == k {
+                cnt[s] += 1;
+                break;
+            }
+            s = (s + 1) & 127;
+        }
+        last_k = k;
+        last_s = s;
+    }
+    // No tail: the file's own few-unique path is faster. Long tail: not this shape.
+    if p == n || p < n - n / 8 {
+        return false;
+    }
+    let mut uk = [0u64; 64];
+    let mut uc = [0usize; 64];
+    let mut m = 0usize;
+    for s in 0..128 {
+        if cnt[s] != 0 {
+            let (k, c) = (keys[s], cnt[s]);
+            let mut j = m;
+            while j > 0 && uk[j - 1] > k {
+                uk[j] = uk[j - 1];
+                uc[j] = uc[j - 1];
+                j -= 1;
+            }
+            uk[j] = k;
+            uc[j] = c;
+            m += 1;
+        }
+    }
+    body(&mut data[p..], scratch);
+    // The counted prefix is free space now: merge forward, the write cursor
+    // never passes the tail read cursor (placed prefix keys <= p).
+    let mut w = 0usize;
+    let mut t = p;
+    for j in 0..m {
+        let k = uk[j];
+        while t < n && nfu_enc(data[t].to_bits()) < k {
+            data[w] = data[t];
+            w += 1;
+            t += 1;
+        }
+        let c = uc[j];
+        data[w..w + c].fill(f64::from_bits(nfu_dec(k)));
+        w += c;
     }
     true
 }
