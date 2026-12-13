@@ -26,32 +26,75 @@ fn cswap_u64(k: &mut [u64; 16], i: usize, j: usize) {
 #[cold]
 #[inline(never)]
 fn sort_common_prefix_16(data: &mut [&str; 16]) {
-    if data[0] <= data[1] {
-        let mut i = 1;
-        while i < 15 && data[i] <= data[i + 1] {
-            i += 1;
+    // Fast word-wise common-prefix skip across all 16 strings
+    let mut min_len = data[0].len();
+    for i in 1..16 {
+        let l = data[i].len();
+        if l < min_len { min_len = l; }
+    }
+    let b0 = data[0].as_bytes();
+    let mut off = 0usize;
+    while off + 8 <= min_len {
+        let w = u64::from_ne_bytes(b0[off..off + 8].try_into().unwrap());
+        let mut all_eq = true;
+        for i in 1..16 {
+            let bi = data[i].as_bytes();
+            if u64::from_ne_bytes(bi[off..off + 8].try_into().unwrap()) != w {
+                all_eq = false;
+                break;
+            }
         }
-        if i == 15 {
-            return;
-        }
-    } else {
-        let mut i = 1;
-        while i < 15 && data[i] >= data[i + 1] {
-            i += 1;
-        }
-        if i == 15 {
-            data.reverse();
-            return;
+        if !all_eq { break; }
+        off += 8;
+    }
+    // Load 8-byte BE keys starting at `off`
+    let mut k = [0u64; 16];
+    for i in 0..16 {
+        let b = &data[i].as_bytes()[off..];
+        k[i] = if b.len() >= 8 {
+            u64::from_be_bytes(b[..8].try_into().unwrap())
+        } else {
+            let mut a = [0u8; 8];
+            a[..b.len()].copy_from_slice(b);
+            u64::from_be_bytes(a)
+        };
+    }
+    // Fast sorted / reversed check using cached u64 keys
+    let mut sorted = true;
+    for i in 1..16 {
+        if k[i] < k[i - 1] || (k[i] == k[i - 1] && data[i].as_bytes()[off..] < data[i - 1].as_bytes()[off..]) {
+            sorted = false;
+            break;
         }
     }
+    if sorted {
+        return;
+    }
+    let mut rev = true;
     for i in 1..16 {
-        let v = data[i];
-        let mut j = i;
-        while j > 0 && v < data[j - 1] {
-            data[j] = data[j - 1];
-            j -= 1;
+        if k[i] > k[i - 1] || (k[i] == k[i - 1] && data[i].as_bytes()[off..] > data[i - 1].as_bytes()[off..]) {
+            rev = false;
+            break;
         }
-        data[j] = v;
+    }
+    if rev {
+        data.reverse();
+        return;
+    }
+    // Insertion sort with cached u64 keys at `off`
+    for i in 1..16 {
+        let kv = k[i];
+        let v = data[i];
+        if kv < k[i - 1] || (kv == k[i - 1] && v.as_bytes()[off..] < data[i - 1].as_bytes()[off..]) {
+            let mut j = i;
+            while j > 0 && (kv < k[j - 1] || (kv == k[j - 1] && v.as_bytes()[off..] < data[j - 1].as_bytes()[off..])) {
+                k[j] = k[j - 1];
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            k[j] = kv;
+            data[j] = v;
+        }
     }
 }
 
