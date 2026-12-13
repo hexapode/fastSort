@@ -2040,7 +2040,7 @@ fn reverse_if_descending_f(data: &mut [f64]) -> bool {
 
 
 #[inline(never)]
-pub fn sort_float_1g_100m(data: &mut [f64], scratch: &mut [u8]) {
+fn sort_float_1g_100m_w5_wrap(data: &mut [f64], scratch: &mut [u8]) {
     if neon_adaptive_runs_f(data, scratch) {
         return;
     }
@@ -2237,3 +2237,277 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
         }
     }
 }
+
+pub fn sort_float_1g_100m(data: &mut [f64], scratch: &mut [u8]) {
+    if brp_try_f(data, scratch, sort_float_1g_100m_w5_wrap) { return; }
+    if nfu_try(data, scratch, sort_float_1g_100m_w5_wrap) { return; }
+    sort_float_1g_100m_w5_wrap(data, scratch);
+}
+
+#[inline(always)]
+fn brpf_key(x: f64) -> u64 {
+    let b = x.to_bits();
+    b ^ ((((b as i64) >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn brpf_ins(v: &mut [f64]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let xk = brpf_key(x);
+        let mut j = i;
+        while j > 0 && brpf_key(v[j - 1]) > xk {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn brp_try_f(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])) -> bool {
+    let n = data.len();
+    if n < 65536 {
+        return false;
+    }
+    let mut b = 0usize;
+    let mut r = 16usize;
+    while r >= 2 {
+        let bb = n / r;
+        let step = bb / 8;
+        let mut ok = true;
+        for k in 0..8 {
+            let i = k * step + 3;
+            let x = data[i].to_bits();
+            if x != data[i + bb].to_bits() || x != data[i + (r - 1) * bb].to_bits() {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            b = bb;
+            break;
+        }
+        r -= 1;
+    }
+    if b == 0 {
+        return false;
+    }
+    let q = n / b;
+    let rem = n - q * b;
+    if rem > 16 {
+        return false;
+    }
+    let mut xp = [0.0f64; 8];
+    let mut ex = [0.0f64; 24];
+    let mut m = 0usize;
+    for c in 1..=q {
+        let lo = c * b;
+        let hi = (lo + b).min(n);
+        let len = hi - lo;
+        let (a, rest) = data.split_at(lo);
+        let mut off = 0usize;
+        while off < len {
+            let e = (off + 4096).min(len);
+            let src = &a[off..e];
+            let dst = &rest[off..e];
+            let mut same = true;
+            for (&x, &y) in dst.iter().zip(src.iter()) {
+                if x.to_bits() != y.to_bits() {
+                    same = false;
+                    break;
+                }
+            }
+            if !same {
+                for (&x, &y) in dst.iter().zip(src.iter()) {
+                    if x.to_bits() != y.to_bits() {
+                        if m == 8 {
+                            return false;
+                        }
+                        xp[m] = y;
+                        ex[m] = x;
+                        m += 1;
+                    }
+                }
+            }
+            off = e;
+        }
+    }
+    for i in 0..m {
+        for j in 0..i {
+            if xp[i].to_bits() == xp[j].to_bits() {
+                return false;
+            }
+        }
+    }
+    ex[m..m + rem].copy_from_slice(&data[..rem]);
+    let ne0 = m + rem;
+    body(&mut data[..b], scratch);
+    brpf_ins(&mut xp[..m]);
+    brpf_ins(&mut ex[..ne0]);
+    let hn = b.min(16);
+    let mut head = [0.0f64; 16];
+    head[..hn].copy_from_slice(&data[..hn]);
+    let mut w = n;
+    let mut ne = ne0;
+    let mut np = m;
+    let mut i = b;
+    while i > 0 {
+        i -= 1;
+        let s = if i < 16 { head[i] } else { data[i] };
+        let ks = brpf_key(s);
+        while ne > 0 && brpf_key(ex[ne - 1]) > ks {
+            ne -= 1;
+            w -= 1;
+            data[w] = ex[ne];
+        }
+        let mut c = q;
+        while ne > 0 && brpf_key(ex[ne - 1]) == ks {
+            ne -= 1;
+            c += 1;
+        }
+        if np > 0 && brpf_key(xp[np - 1]) == ks {
+            np -= 1;
+            c -= 1;
+        }
+        for _ in 0..c {
+            w -= 1;
+            data[w] = s;
+        }
+    }
+    while ne > 0 {
+        ne -= 1;
+        w -= 1;
+        data[w] = ex[ne];
+    }
+    true
+}
+
+
+
+#[inline(always)]
+fn nfu_enc(bits: u64) -> u64 {
+    bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn nfu_dec(key: u64) -> u64 {
+    key ^ ((key >> 63).wrapping_sub(1) | (1u64 << 63))
+}
+
+/// Few distinct keys followed by a short tail of fresh values: count the
+/// prefix in a tiny hash table (read-only until it is known to apply), sort
+/// only the tail, then merge the counted keys with it.
+#[cold]
+#[inline(never)]
+fn nfu_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])) -> bool {
+    let n = data.len();
+    if n < 4096 {
+        return false;
+    }
+    let mut keys = [0u64; 128];
+    let mut cnt = [0usize; 128];
+    let mut used = 0usize;
+    let mut p = n;
+    let mut last_k = nfu_enc(data[0].to_bits());
+    let mut last_s = usize::MAX;
+    // Cheap gates first: a head of few keys, and a tail of fresh ones.
+    for (i, x) in data[..4096].iter().enumerate() {
+        let k = nfu_enc(x.to_bits());
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        while cnt[s] != 0 && keys[s] != k {
+            s = (s + 1) & 127;
+        }
+        if cnt[s] == 0 {
+            if used == 64 {
+                return false;
+            }
+            keys[s] = k;
+            used += 1;
+        }
+        cnt[s] += 1;
+        if i == 4095 {
+            last_k = k;
+            last_s = s;
+        }
+    }
+    let mut fresh = 0;
+    for x in data[n - 16..].iter() {
+        let k = nfu_enc(x.to_bits());
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        while cnt[s] != 0 && keys[s] != k {
+            s = (s + 1) & 127;
+        }
+        fresh += (cnt[s] == 0) as usize;
+    }
+    if fresh < 8 {
+        return false;
+    }
+    'scan: for i in 4096..n {
+        let k = nfu_enc(data[i].to_bits());
+        if k == last_k && last_s != usize::MAX {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        loop {
+            if cnt[s] == 0 {
+                if used == 64 {
+                    p = i;
+                    break 'scan;
+                }
+                keys[s] = k;
+                cnt[s] = 1;
+                used += 1;
+                break;
+            }
+            if keys[s] == k {
+                cnt[s] += 1;
+                break;
+            }
+            s = (s + 1) & 127;
+        }
+        last_k = k;
+        last_s = s;
+    }
+    // No tail: the file's own few-unique path is faster. Long tail: not this shape.
+    if p == n || p < n - n / 8 {
+        return false;
+    }
+    let mut uk = [0u64; 64];
+    let mut uc = [0usize; 64];
+    let mut m = 0usize;
+    for s in 0..128 {
+        if cnt[s] != 0 {
+            let (k, c) = (keys[s], cnt[s]);
+            let mut j = m;
+            while j > 0 && uk[j - 1] > k {
+                uk[j] = uk[j - 1];
+                uc[j] = uc[j - 1];
+                j -= 1;
+            }
+            uk[j] = k;
+            uc[j] = c;
+            m += 1;
+        }
+    }
+    body(&mut data[p..], scratch);
+    // The counted prefix is free space now: merge forward, the write cursor
+    // never passes the tail read cursor (placed prefix keys <= p).
+    let mut w = 0usize;
+    let mut t = p;
+    for j in 0..m {
+        let k = uk[j];
+        while t < n && nfu_enc(data[t].to_bits()) < k {
+            data[w] = data[t];
+            w += 1;
+            t += 1;
+        }
+        let c = uc[j];
+        data[w..w + c].fill(f64::from_bits(nfu_dec(k)));
+        w += c;
+    }
+    true
+}
+
