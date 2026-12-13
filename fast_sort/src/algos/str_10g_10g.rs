@@ -1,7 +1,13 @@
 //! MSD string radix sort with carried references and scratch-backed bucket indices.
 //! Fixed control stacks and caller scratch keep heap allocation at zero.
 
-pub fn sort_str_10g_10g(data: &mut [&str], scratch: &mut [u8]) {
+fn sort_str_10g_10g_hot_inner(data: &mut [&str], scratch: &mut [u8]) {
+    if nsl_try(data) {
+        return;
+    }
+    if brp_try(data, scratch, sort_str_10g_10g) {
+        return;
+    }
     if neon_adaptive_str(data, scratch) {
         return;
     }
@@ -1181,5 +1187,356 @@ fn neon_merge_two_str<'a>(data: &mut [&'a str], mid: usize) {
                 sp += 1;
             }
         }
+    }
+}
+
+#[inline(always)]
+fn brp_key<'a>(x: &'a str) -> &'a str {
+    x
+}
+
+#[inline(always)]
+fn brp_ins<'a>(v: &mut [&'a str]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && brp_key(v[j - 1]) > brp_key(x) {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+/// One block repeated r (2..=16) times with a few changed elements: sort only
+/// the first block, then expand it in place (backward) with the short leftover
+/// tail and the exceptions. Anything else bails after a few sampled compares.
+#[cold]
+#[inline(never)]
+fn brp_try<'a>(data: &mut [&'a str], scratch: &mut [u8], body: fn(&mut [&'a str], &mut [u8])) -> bool {
+    let n = data.len();
+    if n < 65536 {
+        return false;
+    }
+    let mut b = 0usize;
+    let mut r = 16usize;
+    while r >= 2 {
+        let bb = n / r;
+        let step = bb / 8;
+        let mut ok = true;
+        for k in 0..8 {
+            let i = k * step + 3;
+            let x = data[i];
+            if x != data[i + bb] || x != data[i + (r - 1) * bb] {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            b = bb;
+            break;
+        }
+        r -= 1;
+    }
+    if b == 0 {
+        return false;
+    }
+    let q = n / b;
+    let rem = n - q * b;
+    if rem > 16 {
+        return false;
+    }
+    let mut xp = [""; 8];
+    let mut ex = [""; 24];
+    let mut m = 0usize;
+    for c in 1..=q {
+        let lo = c * b;
+        let hi = (lo + b).min(n);
+        let len = hi - lo;
+        let (a, rest) = data.split_at(lo);
+        let mut off = 0usize;
+        while off < len {
+            let e = (off + 4096).min(len);
+            let src = &a[off..e];
+            let dst = &rest[off..e];
+            if src != dst {
+                for (k, (&x, &y)) in dst.iter().zip(src.iter()).enumerate() {
+                    if x != y {
+                        if m == 8 {
+                            return false;
+                        }
+                        let _ = k;
+                        xp[m] = y;
+                        ex[m] = x;
+                        m += 1;
+                    }
+                }
+            }
+            off = e;
+        }
+    }
+    // One removal per distinct value keeps every expanded count >= 1.
+    for i in 0..m {
+        for j in 0..i {
+            if xp[i] == xp[j] {
+                return false;
+            }
+        }
+    }
+    ex[m..m + rem].copy_from_slice(&data[..rem]);
+    let ne0 = m + rem;
+    body(&mut data[..b], scratch);
+    brp_ins(&mut xp[..m]);
+    brp_ins(&mut ex[..ne0]);
+    let hn = b.min(16);
+    let mut head = [""; 16];
+    head[..hn].copy_from_slice(&data[..hn]);
+    let mut w = n;
+    let mut ne = ne0;
+    let mut np = m;
+    let mut i = b;
+    while i > 0 {
+        i -= 1;
+        let s = if i < 16 { head[i] } else { data[i] };
+        let ks = brp_key(s);
+        while ne > 0 && brp_key(ex[ne - 1]) > ks {
+            ne -= 1;
+            w -= 1;
+            data[w] = ex[ne];
+        }
+        let mut c = q;
+        if ne > 0 && brp_key(ex[ne - 1]) == ks {
+            ne -= 1;
+            c += 1;
+        }
+        if np > 0 && brp_key(xp[np - 1]) == ks {
+            np -= 1;
+            c -= 1;
+        }
+        w -= c;
+        data[w..w + c].fill(s);
+    }
+    while ne > 0 {
+        ne -= 1;
+        w -= 1;
+        data[w] = ex[ne];
+    }
+    true
+}
+
+/// Nearly sorted inputs (a few short-range swaps): 255 sampled adjacent pairs
+/// must show <= 24 descents (not all in the last quarter), then a straight
+/// insertion sort runs while it has moved at most 2i + 4096 references by
+/// position i. Past that it stops; the slice is still a permutation of
+/// the input and the regular sort takes over.
+#[inline(never)]
+fn nsl_try(data: &mut [&str]) -> bool {
+    let n = data.len();
+    if n < 4096 {
+        return false;
+    }
+    let step = (n - 1) / 256;
+    let mut desc = 0usize;
+    let mut head = 0usize;
+    for k in 0..255 {
+        let i = k * step;
+        let d = (data[i] > data[i + 1]) as usize;
+        desc += d;
+        if k < 192 {
+            head += d;
+        }
+    }
+    // Descents only in the last quarter: a sorted run with an appended tail.
+    if desc > 24 || head == 0 {
+        return false;
+    }
+    nsl_insert(data)
+}
+
+#[cold]
+#[inline(never)]
+fn nsl_insert(data: &mut [&str]) -> bool {
+    let n = data.len();
+    let mut moves = 0usize;
+    for i in 1..n {
+        let x = data[i];
+        if x < data[i - 1] {
+            let mut j = i;
+            while j > 0 && data[j - 1] > x {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            moves += i - j;
+            // Local disorder costs O(1) moves per position; a far-reaching tail does not.
+            if moves > 2 * i + 4096 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[inline(never)]
+pub fn sort_str_10g_10g(data: &mut [&str], scratch: &mut [u8]) {
+    let w = hot_part(data);
+    if w == data.len() {
+        sort_str_10g_10g_hot_inner(data, scratch);
+        return;
+    }
+    sort_str_10g_10g_hot_inner(&mut data[..w], scratch);
+    hot_merge(data, w);
+}
+
+#[inline(always)]
+fn hot_hash(s: &str) -> u64 {
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut t = 0u64;
+    if n >= 8 {
+        let mut a = [0u8; 8];
+        a.copy_from_slice(&b[n - 8..]);
+        t = u64::from_le_bytes(a);
+    } else {
+        for &c in b {
+            t = (t << 8) | c as u64;
+        }
+    }
+    (t ^ (n as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// Heavy hitters (zipf-like inputs, few-unique heads with a fresh tail): a
+/// 128-key sample must repeat itself at least 32 times; keys seen twice or
+/// more in it (up to 64) are hot. One pass moves every hot string behind the
+/// rest and returns the split; nothing is held on the stack while the caller
+/// sorts the rest, then `hot_merge` recounts the hot tail and merges it in
+/// from the end. Returns n when the input is not skewed.
+#[inline(never)]
+fn hot_part(data: &mut [&str]) -> usize {
+    let n = data.len();
+    if n < 65536 {
+        return n;
+    }
+    let mut sk = [""; 256];
+    let mut sc = [0u32; 256];
+    let step = n / 128;
+    let mut rep = 0usize;
+    for k in 0..128 {
+        let x = data[k * step];
+        let mut s = (hot_hash(x) >> 56) as usize;
+        loop {
+            if sc[s] == 0 {
+                sk[s] = x;
+                sc[s] = 1;
+                break;
+            }
+            if sk[s] == x {
+                sc[s] += 1;
+                rep += 1;
+                break;
+            }
+            s = (s + 1) & 255;
+        }
+    }
+    if rep < 32 {
+        return n;
+    }
+    hot_split(data, &sk, &sc)
+}
+
+#[cold]
+#[inline(never)]
+fn hot_split(data: &mut [&str], sk: &[&str; 256], sc: &[u32; 256]) -> usize {
+    let mut hk = [""; 128];
+    let mut hu = [false; 128];
+    let mut m = 0usize;
+    for s in 0..256 {
+        if sc[s] >= 2 && m < 64 {
+            let x = sk[s];
+            let mut t = (hot_hash(x) >> 57) as usize;
+            while hu[t] {
+                t = (t + 1) & 127;
+            }
+            hu[t] = true;
+            hk[t] = x;
+            m += 1;
+        }
+    }
+    let mut w = 0usize;
+    for i in 0..data.len() {
+        let x = data[i];
+        let mut t = (hot_hash(x) >> 57) as usize;
+        let mut hit = false;
+        while hu[t] {
+            if hk[t] == x {
+                hit = true;
+                break;
+            }
+            t = (t + 1) & 127;
+        }
+        if !hit {
+            data.swap(w, i);
+            w += 1;
+        }
+    }
+    w
+}
+
+/// data[..w] is sorted and data[w..] holds at most 64 distinct strings:
+/// count them, order the distinct ones, and merge backward into place.
+#[cold]
+#[inline(never)]
+fn hot_merge(data: &mut [&str], w: usize) {
+    let n = data.len();
+    let mut hk = [""; 128];
+    let mut hc = [0usize; 128];
+    for i in w..n {
+        let x = data[i];
+        let mut t = (hot_hash(x) >> 57) as usize;
+        loop {
+            if hc[t] == 0 {
+                hk[t] = x;
+                hc[t] = 1;
+                break;
+            }
+            if hk[t] == x {
+                hc[t] += 1;
+                break;
+            }
+            t = (t + 1) & 127;
+        }
+    }
+    let mut hot = [("", 0usize); 128];
+    let mut h = 0usize;
+    for t in 0..128 {
+        if hc[t] != 0 {
+            hot[h] = (hk[t], hc[t]);
+            h += 1;
+        }
+    }
+    for a in 1..h {
+        let x = hot[a];
+        let mut b = a;
+        while b > 0 && hot[b - 1].0 > x.0 {
+            hot[b] = hot[b - 1];
+            b -= 1;
+        }
+        hot[b] = x;
+    }
+    let mut i = w;
+    let mut out = n;
+    let mut j = h;
+    while j > 0 {
+        let (k, c) = hot[j - 1];
+        while i > 0 && data[i - 1] > k {
+            out -= 1;
+            i -= 1;
+            data[out] = data[i];
+        }
+        for _ in 0..c {
+            out -= 1;
+            data[out] = k;
+        }
+        j -= 1;
     }
 }
