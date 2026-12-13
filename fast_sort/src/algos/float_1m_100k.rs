@@ -3,7 +3,7 @@
 //! and allocation-free radix partitioning with bounded task storage.
 
 #[inline(never)]
-pub fn sort_float_1m_100k(data: &mut [f64], scratch: &mut [u8]) {
+fn sort_float_1m_100k_fbody(data: &mut [f64], scratch: &mut [u8]) {
     if data.len() < 2 || fo_ordered(data) {
         return;
     }
@@ -1107,4 +1107,204 @@ fn repeated_runs_f(data: &mut [f64], bounds: &[usize]) -> bool {
         }
     }
     true
+}
+
+#[inline(never)]
+pub fn sort_float_1m_100k(data: &mut [f64], scratch: &mut [u8]) {
+    if neon_adaptive_runs_f(data, scratch) {
+        return;
+    }
+    sort_float_1m_100k_fbody(data, scratch);
+}
+
+#[inline(always)]
+fn nf_key(x: f64) -> u64 {
+    let b = x.to_bits();
+    b ^ ((((b as i64) >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(never)]
+fn neon_adaptive_runs_f(data: &mut [f64], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    if n < 256 {
+        return false;
+    }
+    let mut ends = [0usize; 65];
+    let mut runs = 0usize;
+    let mut lo = 0usize;
+    let mut first_asc_end = 0usize;
+    while lo < n && runs < 64 {
+        let mut hi = lo + 1;
+        if hi < n {
+            if nf_key(data[hi]) < nf_key(data[hi - 1]) {
+                hi += 1;
+                while hi < n && nf_key(data[hi]) <= nf_key(data[hi - 1]) {
+                    hi += 1;
+                }
+                data[lo..hi].reverse();
+            } else {
+                hi += 1;
+                while hi < n && nf_key(data[hi]) >= nf_key(data[hi - 1]) {
+                    hi += 1;
+                }
+                if runs == 0 {
+                    first_asc_end = hi;
+                }
+            }
+        }
+        runs += 1;
+        ends[runs] = hi;
+        lo = hi;
+        if runs == 16 && lo < 256 {
+            return false;
+        }
+    }
+    if lo == n {
+        if runs <= 1 {
+            return true;
+        }
+        neon_merge_runs_f(data, &mut ends, runs);
+        return true;
+    }
+    if first_asc_end >= (n * 3) / 5 && first_asc_end < n {
+        sort_float_1m_100k_fbody(&mut data[first_asc_end..], scratch);
+        neon_merge_two_f(data, first_asc_end);
+        return true;
+    }
+    false
+}
+
+#[inline(never)]
+fn neon_merge_runs_f(data: &mut [f64], ends: &mut [usize; 65], mut runs: usize) {
+    while runs > 1 {
+        let mut out = 0usize;
+        let mut i = 0usize;
+        while i + 1 < runs {
+            let lo = ends[i];
+            let mid = ends[i + 1];
+            let hi = ends[i + 2];
+            neon_merge_two_f(&mut data[lo..hi], mid - lo);
+            out += 1;
+            ends[out] = hi;
+            i += 2;
+        }
+        if i < runs {
+            out += 1;
+            ends[out] = ends[runs];
+        }
+        runs = out;
+    }
+}
+
+#[inline(never)]
+fn neon_merge_two_f(data: &mut [f64], mid: usize) {
+    const BUF_CAP: usize = 8192;
+    let n = data.len();
+    if mid == 0 || mid == n || nf_key(data[mid - 1]) <= nf_key(data[mid]) {
+        return;
+    }
+    let fr = nf_key(data[mid]);
+    let lo = data[..mid].partition_point(|&x| nf_key(x) <= fr);
+    let ll = nf_key(data[mid - 1]);
+    let hi = mid + data[mid..].partition_point(|&x| nf_key(x) < ll);
+    let slice = &mut data[lo..hi];
+    let m = mid - lo;
+    let slen = slice.len();
+    let rlen = slen - m;
+    if m == 0 || rlen == 0 {
+        return;
+    }
+    if m <= BUF_CAP {
+        let mut buf = [0.0f64; BUF_CAP];
+        buf[..m].copy_from_slice(&slice[..m]);
+        let mut l = 0usize;
+        let mut r = m;
+        let mut dst = 0usize;
+        while l < m && r < slen {
+            if nf_key(buf[l]) <= nf_key(slice[r]) {
+                slice[dst] = buf[l];
+                l += 1;
+            } else {
+                slice[dst] = slice[r];
+                r += 1;
+            }
+            dst += 1;
+        }
+        if l < m {
+            slice[dst..dst + (m - l)].copy_from_slice(&buf[l..m]);
+        }
+        return;
+    }
+    if rlen <= BUF_CAP {
+        let mut buf = [0.0f64; BUF_CAP];
+        buf[..rlen].copy_from_slice(&slice[m..slen]);
+        let mut l = m;
+        let mut r = rlen;
+        let mut dst = slen;
+        while l > 0 && r > 0 {
+            dst -= 1;
+            if nf_key(slice[l - 1]) > nf_key(buf[r - 1]) {
+                l -= 1;
+                slice[dst] = slice[l];
+            } else {
+                r -= 1;
+                slice[dst] = buf[r];
+            }
+        }
+        if r > 0 {
+            slice[..r].copy_from_slice(&buf[..r]);
+        }
+        return;
+    }
+    let mut stack = [(0usize, 0usize, 0usize); 64];
+    let mut sp = 1usize;
+    stack[0] = (0, m, slen);
+    while sp > 0 {
+        sp -= 1;
+        let (a, b, c) = stack[sp];
+        let l_len = b - a;
+        let r_len = c - b;
+        if l_len == 0 || r_len == 0 || nf_key(slice[b - 1]) <= nf_key(slice[b]) {
+            continue;
+        }
+        if l_len <= BUF_CAP || r_len <= BUF_CAP {
+            neon_merge_two_f(&mut slice[a..c], l_len);
+            continue;
+        }
+        if l_len >= r_len {
+            let lm = a + l_len / 2;
+            let pk = nf_key(slice[lm]);
+            let rm = b + slice[b..c].partition_point(|&x| nf_key(x) < pk);
+            slice[lm..rm].rotate_left(b - lm);
+            let new_mid = lm + (rm - b);
+            if (new_mid - a) >= (c - new_mid) {
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+            } else {
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+            }
+        } else {
+            let rm = b + r_len / 2;
+            let pk = nf_key(slice[rm]);
+            let lm = a + slice[a..b].partition_point(|&x| nf_key(x) <= pk);
+            slice[lm..rm].rotate_left(b - lm);
+            let new_mid = lm + (rm - b);
+            if (new_mid - a) >= (c - new_mid) {
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+            } else {
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+            }
+        }
+    }
 }
