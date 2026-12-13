@@ -1726,7 +1726,7 @@ pub fn sort_by_100k_100k<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut
 where
     F: FnMut(&T, &T) -> Ordering,
 {
-    if interleave_blocks(data, compare) {
+    if interleave_blocks(data, compare) || interleave_organ_pipe(data, compare) {
         return;
     }
     sort_by_100k_100k_body(data, scratch, compare);
@@ -1787,6 +1787,63 @@ where
         loop {
             done[j >> 6] |= 1 << (j & 63);
             let k = (j % r) * p + j / r;
+            if k == s {
+                break;
+            }
+            data.swap(j, k);
+            j = k;
+        }
+    }
+    true
+}
+
+#[inline(never)]
+fn interleave_organ_pipe<T, F>(data: &mut [T], compare: &mut F) -> bool
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    const MAXN: usize = 1 << 16;
+    let n = data.len();
+    if n < 64 || (n & 1) != 0 || n > MAXN {
+        return false;
+    }
+    let h = n >> 1;
+    if compare(&data[0], &data[1]) == Ordering::Greater
+        || compare(&data[1], &data[n - 1]) == Ordering::Greater
+        || compare(&data[n - 1], &data[2]) == Ordering::Greater
+        || compare(&data[h - 1], &data[h]) == Ordering::Greater
+        || compare(&data[h + 1], &data[h]) == Ordering::Greater
+    {
+        return false;
+    }
+    for i in 1..h {
+        let right = n - i;
+        if compare(&data[i], &data[right]) == Ordering::Greater {
+            return false;
+        }
+        if i + 1 < h {
+            if compare(&data[right], &data[i + 1]) == Ordering::Greater {
+                return false;
+            }
+        } else if compare(&data[right], &data[h]) == Ordering::Greater {
+            return false;
+        }
+    }
+    let mut done = [0u64; MAXN / 64];
+    for s in 1..n {
+        if (done[s >> 6] >> (s & 63)) & 1 != 0 {
+            continue;
+        }
+        let mut j = s;
+        loop {
+            done[j >> 6] |= 1u64 << (j & 63);
+            let k = if j == n - 1 {
+                h
+            } else if (j & 1) == 1 {
+                (j + 1) >> 1
+            } else {
+                n - (j >> 1)
+            };
             if k == s {
                 break;
             }
