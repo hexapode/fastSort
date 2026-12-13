@@ -12,6 +12,7 @@ SEED="${1:-42}"
 OUT_JSON="${2:-scorecard.std.json}"
 BIN="./target/release/harness"
 JOBS="${FASTSORT_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
 NO_ASLR=""
 if command -v setarch >/dev/null 2>&1 && setarch "$(uname -m)" -R true 2>/dev/null; then
   NO_ASLR="setarch $(uname -m) -R"
@@ -43,11 +44,12 @@ eval_std_one() {
     --toggle-collect="harness::bench::std_sort_*" \
     --callgrind-out-file="$CG_OUT" \
     "$BIN" exec --target "$T" --seed "$SEED" --dist "$D" --mode std >/dev/null 2>&1
-  python3 "$(dirname "$0")/cg_cycles.py" "$CG_OUT" > "$TMP_DIR/${T}__${D}.res"
+  python3 "$SCRIPTS/cg_cycles.py" "$CG_OUT" > "$TMP_DIR/${T}__${D}.res"
+  rm -f "$CG_OUT"
   printf "  std %-16s %-22s -> %s est. cycles\n" "$T" "$D" "$(cat "$TMP_DIR/${T}__${D}.res")"
 }
 export -f eval_std_one
-export BIN SEED TMP_DIR NO_ASLR
+export BIN SEED TMP_DIR NO_ASLR SCRIPTS
 
 for T in "${PAIRS[@]}"; do for D in "${DISTS[@]}"; do echo "$T $D"; done; done \
   | xargs -P "$JOBS" -n 2 bash -c 'eval_std_one "$1" "$2"' _
