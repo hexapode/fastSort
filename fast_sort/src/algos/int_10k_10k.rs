@@ -928,7 +928,7 @@ fn natural_runs_i10k(data: &mut [i64]) -> bool {
     }
     let mut e = 1usize;
     let mut prev = data[0];
-    let mut desc = 0u32;
+    let mut desc = 0u64;
     if data[1] < prev {
         while e < n && data[e] < prev {
             prev = data[e];
@@ -941,7 +941,7 @@ fn natural_runs_i10k(data: &mut [i64]) -> bool {
             e += 1;
         }
     }
-    if e < 48 {
+    if e < 12 {
         return false;
     }
     natural_runs_i10k_cold(data, e, desc)
@@ -949,13 +949,13 @@ fn natural_runs_i10k(data: &mut [i64]) -> bool {
 
 #[cold]
 #[inline(never)]
-fn natural_runs_i10k_cold(data: &mut [i64], first_e: usize, mut desc: u32) -> bool {
+fn natural_runs_i10k_cold(data: &mut [i64], first_e: usize, mut desc: u64) -> bool {
     let n = data.len();
-    let mut bounds = [0usize; 33];
+    let mut bounds = [0usize; 65];
     let mut runs = 1usize;
     let mut s = first_e;
     while s < n {
-        if runs == 32 {
+        if runs == 48 {
             if desc & 1 == 0 && first_e * 4 >= n * 3 {
                 let tail = &mut data[first_e..];
                 if tail.len() <= 32 {
@@ -1008,7 +1008,7 @@ fn natural_runs_i10k_cold(data: &mut [i64], first_e: usize, mut desc: u32) -> bo
         bounds[runs] = s;
         runs += 1;
         s = e;
-        if runs == 4 && s < 192 {
+        if runs == 4 && s < 64 {
             return false;
         }
     }
@@ -1034,6 +1034,25 @@ fn natural_runs_i10k_cold(data: &mut [i64], first_e: usize, mut desc: u32) -> bo
             let hi = bounds[(r + 2 * width).min(runs)];
             let (src, dst) = if in_buf { (&buf[..n], &mut data[..n]) } else { (&data[..n], &mut buf[..n]) };
             let (mut i, mut j, mut k) = (lo, mid, lo);
+            while i + 8 <= mid && j + 8 <= hi {
+                if src[i + 7] <= src[j] {
+                    dst[k..k + 8].copy_from_slice(&src[i..i + 8]);
+                    i += 8; k += 8;
+                } else if src[j + 7] < src[i] {
+                    dst[k..k + 8].copy_from_slice(&src[j..j + 8]);
+                    j += 8; k += 8;
+                } else if src[i + 3] <= src[j] {
+                    dst[k..k + 4].copy_from_slice(&src[i..i + 4]);
+                    i += 4; k += 4;
+                } else if src[j + 3] < src[i] {
+                    dst[k..k + 4].copy_from_slice(&src[j..j + 4]);
+                    j += 4; k += 4;
+                } else if src[j] < src[i] {
+                    dst[k] = src[j]; j += 1; k += 1;
+                } else {
+                    dst[k] = src[i]; i += 1; k += 1;
+                }
+            }
             while i < mid && j < hi {
                 if src[j] < src[i] {
                     dst[k] = src[j]; j += 1;
