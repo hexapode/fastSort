@@ -127,25 +127,28 @@ fn sort_u64_fast(keys: &mut [u64]) {
                 if left_len > 1 { stack[sp] = (lo, lo + lt); sp += 1; }
             }
         } else {
-            let mut i = 0usize;
-            let mut j = last;
-            loop {
-                while s[i] < pivot { i += 1; }
-                while s[j] > pivot { j -= 1; }
-                if i >= j { break; }
-                s.swap(i, j);
+            // Move pivot to s[0]; branchless Lomuto over s[1..len] eliminates branch mispredicts!
+            s.swap(0, m);
+            let mut left = 1usize;
+            let mut i = 1usize;
+            while i < len {
+                let x = s[i];
+                let less = x < pivot;
+                s[i] = s[left];
+                s[left] = x;
+                left += less as usize;
                 i += 1;
-                j -= 1;
             }
-            let split = j + 1;
-            let left_len = split;
-            let right_len = len - split;
+            let ppos = left - 1;
+            s.swap(0, ppos);
+            let left_len = ppos;
+            let right_len = len - left;
             if left_len > right_len {
-                if left_len > 1 { stack[sp] = (lo, lo + split); sp += 1; }
-                if right_len > 1 { stack[sp] = (lo + split, hi); sp += 1; }
+                if left_len > 1 { stack[sp] = (lo, lo + ppos); sp += 1; }
+                if right_len > 1 { stack[sp] = (lo + left, hi); sp += 1; }
             } else {
-                if right_len > 1 { stack[sp] = (lo + split, hi); sp += 1; }
-                if left_len > 1 { stack[sp] = (lo, lo + split); sp += 1; }
+                if right_len > 1 { stack[sp] = (lo + left, hi); sp += 1; }
+                if left_len > 1 { stack[sp] = (lo, lo + ppos); sp += 1; }
             }
         }
     }
