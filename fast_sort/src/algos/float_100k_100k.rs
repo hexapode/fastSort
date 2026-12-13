@@ -220,8 +220,102 @@ fn partial_insertion_f(data: &mut [f64], limit: usize) -> bool {
     true
 }
 
+
 #[inline(never)]
 fn merge_runs_f(data: &mut [f64], ends: &mut [usize; 65], mut runs: usize) {
+    let n = data.len();
+    if runs >= 3 && n <= 12800 {
+        for x in data.iter_mut() {
+            *x = f64::from_bits(enc(*x));
+        }
+        let mut buf = [data[0]; 12800];
+        let mut in_buf = false;
+        while runs > 1 {
+            let mut out = 0usize;
+            let mut i = 0usize;
+            if !in_buf {
+                while i + 1 < runs {
+                    let lo = ends[i];
+                    let mid = ends[i + 1];
+                    let hi = ends[i + 2];
+                    let mut l = lo;
+                    let mut r = mid;
+                    let mut d = lo;
+                    while l < mid && r < hi {
+                        if data[l].to_bits() <= data[r].to_bits() {
+                            buf[d] = data[l];
+                            l += 1;
+                        } else {
+                            buf[d] = data[r];
+                            r += 1;
+                        }
+                        d += 1;
+                    }
+                    if l < mid {
+                        buf[d..hi].copy_from_slice(&data[l..mid]);
+                    } else if r < hi {
+                        buf[d..hi].copy_from_slice(&data[r..hi]);
+                    }
+                    out += 1;
+                    ends[out] = hi;
+                    i += 2;
+                }
+                if i < runs {
+                    let lo = ends[i];
+                    let hi = ends[runs];
+                    buf[lo..hi].copy_from_slice(&data[lo..hi]);
+                    out += 1;
+                    ends[out] = hi;
+                }
+            } else {
+                while i + 1 < runs {
+                    let lo = ends[i];
+                    let mid = ends[i + 1];
+                    let hi = ends[i + 2];
+                    let mut l = lo;
+                    let mut r = mid;
+                    let mut d = lo;
+                    while l < mid && r < hi {
+                        if buf[l].to_bits() <= buf[r].to_bits() {
+                            data[d] = buf[l];
+                            l += 1;
+                        } else {
+                            data[d] = buf[r];
+                            r += 1;
+                        }
+                        d += 1;
+                    }
+                    if l < mid {
+                        data[d..hi].copy_from_slice(&buf[l..mid]);
+                    } else if r < hi {
+                        data[d..hi].copy_from_slice(&buf[r..hi]);
+                    }
+                    out += 1;
+                    ends[out] = hi;
+                    i += 2;
+                }
+                if i < runs {
+                    let lo = ends[i];
+                    let hi = ends[runs];
+                    data[lo..hi].copy_from_slice(&buf[lo..hi]);
+                    out += 1;
+                    ends[out] = hi;
+                }
+            }
+            in_buf = !in_buf;
+            runs = out;
+        }
+        if in_buf {
+            for i in 0..n {
+                data[i] = dec(buf[i].to_bits());
+            }
+        } else {
+            for x in data.iter_mut() {
+                *x = dec(x.to_bits());
+            }
+        }
+        return;
+    }
     while runs > 1 {
         let mut out = 0usize;
         let mut i = 0usize;
@@ -261,7 +355,7 @@ fn merge_two_f(data: &mut [f64], mid: usize) {
         return;
     }
     if m <= BUF_CAP {
-        let mut buf = [0.0f64; BUF_CAP];
+        let mut buf = [slice[0]; BUF_CAP];
         buf[..m].copy_from_slice(&slice[..m]);
         let mut l = 0usize;
         let mut r = m;
@@ -282,7 +376,7 @@ fn merge_two_f(data: &mut [f64], mid: usize) {
         return;
     }
     if rlen <= BUF_CAP {
-        let mut buf = [0.0f64; BUF_CAP];
+        let mut buf = [slice[0]; BUF_CAP];
         buf[..rlen].copy_from_slice(&slice[m..slen]);
         let mut l = m;
         let mut r = rlen;
