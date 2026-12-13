@@ -676,7 +676,7 @@ where
     true
 }
 
-#[inline(always)]
+#[inline(never)]
 fn heapsort_by<T, F>(v: &mut [T], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
@@ -878,7 +878,7 @@ where
     (l, already)
 }
 
-#[inline(always)]
+#[inline(never)]
 fn pdqsort_by<T, F>(v: &mut [T], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
@@ -976,7 +976,7 @@ where
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn merge_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], mid: usize, compare: &mut F) {
     // Every subdivision halves the larger run, so a child loses at least
     // roughly a quarter of its elements. Depth-first traversal keeps one
@@ -1036,7 +1036,7 @@ fn merge_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], mid: usize, compa
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn merge_buffered<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     mid: usize,
@@ -1183,6 +1183,7 @@ where
     }
 }
 
+#[inline(never)]
 fn natural_compact<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
@@ -1232,7 +1233,7 @@ fn natural_compact<T, F: FnMut(&T, &T) -> Ordering>(
 }
 // A single u16 index buffer fits the 1 KiB budget at 320 records. Apply each
 // pair's completed permutation before moving to the next merge level.
-#[inline(always)]
+#[inline(never)]
 fn merge_compact_pairs<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
@@ -1305,7 +1306,7 @@ fn write16(bytes: &mut [u8], index: usize, value: usize) {
 
 // Keep one u16 index array plus a buffer for the shorter half of a merge.
 // Three bytes per input element suffice, including the final permutation.
-#[inline(always)]
+#[inline(never)]
 fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
@@ -1402,6 +1403,7 @@ fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
 }
 
 // Merge references before moving records; bounded independently of input size.
+#[inline(never)]
 fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &mut [usize; 17], runs: usize, descending: u16, compare: &mut F) {
     if data.len() <= 320 {
         merge_reference_bounded::<T, F, 320, 160>(data, ends, runs, descending, compare);
@@ -1409,6 +1411,7 @@ fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &
         merge_reference_bounded::<T, F, 512, 256>(data, ends, runs, descending, compare);
     }
 }
+#[inline(never)]
 fn merge_reference_bounded<T, F: FnMut(&T, &T) -> Ordering, const N: usize, const M: usize>(data: &mut [T], ends: &mut [usize; 17], mut runs: usize, descending: u16, compare: &mut F) {
     let n = data.len();
     let base = data.as_ptr() as usize;
