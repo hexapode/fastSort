@@ -15,6 +15,13 @@ pub fn sort_str_10k_1k(data: &mut [&str], scratch: &mut [u8]) {
     if group_sort::<160>(data) {
         return;
     }
+    if data[0] <= data[1] && data[1] <= data[2] && data.windows(2).all(|p| p[0] <= p[1]) {
+        return;
+    }
+    if data[0] >= data[1] && data[1] >= data[2] && data.windows(2).all(|p| p[0] >= p[1]) {
+        data.reverse();
+        return;
+    }
     let mut buffer = [""; 256];
     if data.len() >= 64 && template_sort(data, &mut buffer) {
         return;
@@ -190,6 +197,14 @@ fn digit(value: &str, depth: usize) -> usize {
 
 #[inline(always)]
 fn insertion(data: &mut [&str], depth: usize) {
+    let n = data.len();
+    if n < 2 { return; }
+    if n == 2 {
+        if data[0].as_bytes()[depth..] > data[1].as_bytes()[depth..] {
+            data.swap(0, 1);
+        }
+        return;
+    }
     let mut keys = [0u64; 32];
     for (i, value) in data.iter().enumerate() {
         let bytes = &value.as_bytes()[depth..];
