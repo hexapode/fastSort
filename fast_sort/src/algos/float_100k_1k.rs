@@ -1238,6 +1238,43 @@ fn merge_slice_f(left: &[f64], right: &[f64], dst: &mut [f64]) {
     let mut l = 0usize;
     let mut r = 0usize;
     let mut w = 0usize;
+    while l + 16 <= ln && r + 16 <= rn {
+        let lv = left[l];
+        let rv = right[r];
+        if left[l + 15].to_bits() <= rv.to_bits() {
+            dst[w..w + 16].copy_from_slice(&left[l..l + 16]);
+            l += 16;
+            w += 16;
+        } else if right[r + 15].to_bits() < lv.to_bits() {
+            dst[w..w + 16].copy_from_slice(&right[r..r + 16]);
+            r += 16;
+            w += 16;
+        } else if left[l + 7].to_bits() <= rv.to_bits() {
+            dst[w..w + 8].copy_from_slice(&left[l..l + 8]);
+            l += 8;
+            w += 8;
+        } else if right[r + 7].to_bits() < lv.to_bits() {
+            dst[w..w + 8].copy_from_slice(&right[r..r + 8]);
+            r += 8;
+            w += 8;
+        } else if left[l + 3].to_bits() <= rv.to_bits() {
+            dst[w..w + 4].copy_from_slice(&left[l..l + 4]);
+            l += 4;
+            w += 4;
+        } else if right[r + 3].to_bits() < lv.to_bits() {
+            dst[w..w + 4].copy_from_slice(&right[r..r + 4]);
+            r += 4;
+            w += 4;
+        } else if lv.to_bits() <= rv.to_bits() {
+            dst[w] = lv;
+            l += 1;
+            w += 1;
+        } else {
+            dst[w] = rv;
+            r += 1;
+            w += 1;
+        }
+    }
     while l + 8 <= ln && r + 8 <= rn {
         let lv = left[l];
         let rv = right[r];
