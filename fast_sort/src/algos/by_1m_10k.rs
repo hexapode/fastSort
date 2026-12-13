@@ -462,7 +462,14 @@ where
                 heapsort_by(&mut v[lo..hi], compare);
                 break;
             }
-            if random && slen <= 1024 && try_indirect(&mut v[lo..hi], compare) {
+            if random
+                && slen <= 1024
+                && (0..8).filter(|&k| {
+                    let i = lo + k * slen / 8;
+                    compare(&v[i], &v[i + 1]) == Ordering::Greater
+                }).count() >= 3
+                && indirect(&mut v[lo..hi], compare)
+            {
                 break;
             }
 
@@ -1714,19 +1721,6 @@ fn apply_indices<T>(data: &mut [T], indices: &mut [u16; 1024]) {
         }
         indices[at] = at as u16;
     }
-}
-
-#[inline(never)]
-fn try_indirect<T, F: FnMut(&T, &T) -> Ordering>(v: &mut [T], compare: &mut F) -> bool {
-    let slen = v.len();
-    (0..8)
-        .filter(|&k| {
-            let i = k * slen / 8;
-            compare(&v[i], &v[i + 1]) == Ordering::Greater
-        })
-        .count()
-        >= 3
-        && indirect(v, compare)
 }
 
 #[inline(always)]
