@@ -596,14 +596,15 @@ fn scatter_scratch(data: &mut [f64], sb: &mut [u8]) -> bool {
     }
     let off = 4503599627370496.0 - mn * scale;
     let mut counts = [0u8; 256];
-    let mut max_c = 0u8;
     for &x in data.iter() {
         let k = (x * scale + off).to_bits() as u8;
-        let c = counts[k as usize] + 1;
-        counts[k as usize] = c;
-        if c > max_c { max_c = c; }
+        counts[k as usize] += 1;
     }
-    if max_c > 24 {
+    let mut hi = 0u64;
+    for c in counts.chunks_exact(8) {
+        hi |= u64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+    }
+    if (hi & 0xE0E0_E0E0_E0E0_E0E0) != 0 {
         return false;
     }
     let mut base = 0u64;
