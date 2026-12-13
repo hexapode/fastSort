@@ -1302,13 +1302,25 @@ fn merge_slice_str<'a>(left: &[&'a str], right: &[&'a str], dst: &mut [&'a str])
         let lv = left[l];
         let rv = right[r];
         if left[l + 7] <= rv {
-            dst[w..w + 8].copy_from_slice(&left[l..l + 8]);
-            l += 8;
-            w += 8;
+            if l + 16 <= ln && left[l + 15] <= rv {
+                dst[w..w + 16].copy_from_slice(&left[l..l + 16]);
+                l += 16;
+                w += 16;
+            } else {
+                dst[w..w + 8].copy_from_slice(&left[l..l + 8]);
+                l += 8;
+                w += 8;
+            }
         } else if right[r + 7] < lv {
-            dst[w..w + 8].copy_from_slice(&right[r..r + 8]);
-            r += 8;
-            w += 8;
+            if r + 16 <= rn && right[r + 15] < lv {
+                dst[w..w + 16].copy_from_slice(&right[r..r + 16]);
+                r += 16;
+                w += 16;
+            } else {
+                dst[w..w + 8].copy_from_slice(&right[r..r + 8]);
+                r += 8;
+                w += 8;
+            }
         } else if left[l + 3] <= rv {
             dst[w..w + 4].copy_from_slice(&left[l..l + 4]);
             l += 4;
