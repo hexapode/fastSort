@@ -305,6 +305,10 @@ fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
                     j -= 1;
                 }
                 buf[j] = x;
+                if i - j > 64 {
+                    cold_fallback(data, min, range);
+                    return;
+                }
             }
         }
     }
@@ -526,4 +530,11 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
     }
     bounds[runs] = n;
     repeated_runs_i(data, &bounds[..runs + 1])
+}
+
+#[cold]
+#[inline(never)]
+fn cold_fallback(data: &mut [i64], min: i64, range: u64) {
+    let max = (min as u64).wrapping_add(range) as i64;
+    buffered_radix(data, (min as u64) ^ (max as u64));
 }
