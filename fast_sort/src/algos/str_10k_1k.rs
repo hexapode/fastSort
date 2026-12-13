@@ -98,25 +98,55 @@ fn sort_u64_fast(keys: &mut [u64]) {
             if s[m] < s[0] { s.swap(0, m); }
         }
         let pivot = s[m];
-        let mut i = 0usize;
-        let mut j = last;
-        loop {
-            while s[i] < pivot { i += 1; }
-            while s[j] > pivot { j -= 1; }
-            if i >= j { break; }
-            s.swap(i, j);
-            i += 1;
-            j -= 1;
-        }
-        let split = j + 1;
-        let left_len = split;
-        let right_len = len - split;
-        if left_len > right_len {
-            if left_len > 1 { stack[sp] = (lo, lo + split); sp += 1; }
-            if right_len > 1 { stack[sp] = (lo + split, hi); sp += 1; }
+        let pfx = pivot & !0xFFu64;
+        if (s[0] & !0xFFu64) == pfx || (s[last] & !0xFFu64) == pfx {
+            // Duplicate 7-byte prefix detected: 3-way DNF on top 56 bits!
+            let mut lt = 0usize;
+            let mut i = 0usize;
+            let mut gt = len;
+            while i < gt {
+                let kp = s[i] & !0xFFu64;
+                if kp < pfx {
+                    s.swap(lt, i);
+                    lt += 1;
+                    i += 1;
+                } else if kp > pfx {
+                    gt -= 1;
+                    s.swap(i, gt);
+                } else {
+                    i += 1;
+                }
+            }
+            let left_len = lt;
+            let right_len = len - gt;
+            if left_len > right_len {
+                if left_len > 1 { stack[sp] = (lo, lo + lt); sp += 1; }
+                if right_len > 1 { stack[sp] = (lo + gt, hi); sp += 1; }
+            } else {
+                if right_len > 1 { stack[sp] = (lo + gt, hi); sp += 1; }
+                if left_len > 1 { stack[sp] = (lo, lo + lt); sp += 1; }
+            }
         } else {
-            if right_len > 1 { stack[sp] = (lo + split, hi); sp += 1; }
-            if left_len > 1 { stack[sp] = (lo, lo + split); sp += 1; }
+            let mut i = 0usize;
+            let mut j = last;
+            loop {
+                while s[i] < pivot { i += 1; }
+                while s[j] > pivot { j -= 1; }
+                if i >= j { break; }
+                s.swap(i, j);
+                i += 1;
+                j -= 1;
+            }
+            let split = j + 1;
+            let left_len = split;
+            let right_len = len - split;
+            if left_len > right_len {
+                if left_len > 1 { stack[sp] = (lo, lo + split); sp += 1; }
+                if right_len > 1 { stack[sp] = (lo + split, hi); sp += 1; }
+            } else {
+                if right_len > 1 { stack[sp] = (lo + split, hi); sp += 1; }
+                if left_len > 1 { stack[sp] = (lo, lo + split); sp += 1; }
+            }
         }
     }
 }
