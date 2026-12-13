@@ -1,6 +1,12 @@
 //! Head-grouped tail radix (exact, falls back on any unsupported shape), then stable MSD radix partitioning with a template radix fast path.
 #[inline(never)]
 pub fn sort_str_10k_1k(data: &mut [&str], scratch: &mut [u8]) {
+    if brp_try(data, scratch, sort_str_10k_1k) {
+        return;
+    }
+    if fus_try(data) {
+        return;
+    }
     if data.len() > 256 {
         fallback_sort(data, scratch);
         return;
@@ -763,5 +769,250 @@ fn group_sort<'a, const MAX: usize>(data: &mut [&'a str]) -> bool {
         out[i] = data[(keys[i] & 4095) as usize];
     }
     data.copy_from_slice(&out[..n]);
+    true
+}
+
+#[inline(always)]
+fn fus_hash(s: &str) -> u64 {
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut t = 0u64;
+    if n >= 8 {
+        let mut a = [0u8; 8];
+        a.copy_from_slice(&b[n - 8..]);
+        t = u64::from_le_bytes(a);
+    } else {
+        for &c in b {
+            t = (t << 8) | c as u64;
+        }
+    }
+    (t ^ (n as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// Small alphabets (<= 512 distinct strings): a 64-sample probe needs a
+/// repeated string, then every string is counted in a 1024-slot table
+/// (read-only until the table is known to hold the whole input), the distinct
+/// strings are sorted and the input is rewritten from the counts.
+#[cold]
+#[inline(never)]
+fn fus_try(data: &mut [&str]) -> bool {
+    let n = data.len();
+    if n < 256 {
+        return false;
+    }
+    {
+        let mut pk = [""; 128];
+        let mut pu = [false; 128];
+        let step = n / 64;
+        let mut dup = false;
+        for k in 0..64 {
+            let x = data[k * step];
+            let mut s = (fus_hash(x) >> 57) as usize;
+            while pu[s] {
+                if pk[s] == x {
+                    dup = true;
+                    break;
+                }
+                s = (s + 1) & 127;
+            }
+            if dup {
+                break;
+            }
+            pu[s] = true;
+            pk[s] = x;
+        }
+        if !dup {
+            return false;
+        }
+    }
+    let mut keys = [""; 1024];
+    let mut cnt = [0u32; 1024];
+    let mut used = 0usize;
+    for (pos, &x) in data.iter().enumerate() {
+        let mut s = (fus_hash(x) >> 54) as usize;
+        loop {
+            if cnt[s] == 0 {
+                if used == 512 || (pos >= 256 && used * 2 > pos) {
+                    return false;
+                }
+                keys[s] = x;
+                cnt[s] = 1;
+                used += 1;
+                break;
+            }
+            if keys[s] == x {
+                cnt[s] += 1;
+                break;
+            }
+            s = (s + 1) & 1023;
+        }
+    }
+    let mut uk = [""; 512];
+    let mut uc = [0u32; 512];
+    let mut m = 0usize;
+    for s in 0..1024 {
+        if cnt[s] != 0 {
+            uk[m] = keys[s];
+            uc[m] = cnt[s];
+            m += 1;
+        }
+    }
+    for &gap in &[301usize, 132, 57, 23, 10, 4, 1] {
+        if gap >= m {
+            continue;
+        }
+        for i in gap..m {
+            let k = uk[i];
+            let c = uc[i];
+            let mut j = i;
+            while j >= gap && uk[j - gap] > k {
+                uk[j] = uk[j - gap];
+                uc[j] = uc[j - gap];
+                j -= gap;
+            }
+            uk[j] = k;
+            uc[j] = c;
+        }
+    }
+    let mut w = 0usize;
+    for j in 0..m {
+        let c = uc[j] as usize;
+        data[w..w + c].fill(uk[j]);
+        w += c;
+    }
+    true
+}
+
+#[inline(always)]
+fn brp_key<'a>(x: &'a str) -> &'a str {
+    x
+}
+
+#[inline(always)]
+fn brp_ins<'a>(v: &mut [&'a str]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && brp_key(v[j - 1]) > brp_key(x) {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+/// One block repeated r (2..=16) times with a few changed elements: sort only
+/// the first block, then expand it in place (backward) with the short leftover
+/// tail and the exceptions. Anything else bails after a few sampled compares.
+#[cold]
+#[inline(never)]
+fn brp_try<'a>(data: &mut [&'a str], scratch: &mut [u8], body: fn(&mut [&'a str], &mut [u8])) -> bool {
+    let n = data.len();
+    if n < 1024 {
+        return false;
+    }
+    let mut b = 0usize;
+    let mut r = 16usize;
+    while r >= 2 {
+        let bb = n / r;
+        let step = bb / 8;
+        let mut ok = true;
+        for k in 0..8 {
+            let i = k * step + 3;
+            let x = data[i];
+            if x != data[i + bb] || x != data[i + (r - 1) * bb] {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            b = bb;
+            break;
+        }
+        r -= 1;
+    }
+    if b == 0 {
+        return false;
+    }
+    let q = n / b;
+    let rem = n - q * b;
+    if rem > 16 {
+        return false;
+    }
+    let mut xp = [""; 8];
+    let mut ex = [""; 24];
+    let mut m = 0usize;
+    for c in 1..=q {
+        let lo = c * b;
+        let hi = (lo + b).min(n);
+        let len = hi - lo;
+        let (a, rest) = data.split_at(lo);
+        let mut off = 0usize;
+        while off < len {
+            let e = (off + 4096).min(len);
+            let src = &a[off..e];
+            let dst = &rest[off..e];
+            if src != dst {
+                for (k, (&x, &y)) in dst.iter().zip(src.iter()).enumerate() {
+                    if x != y {
+                        if m == 8 {
+                            return false;
+                        }
+                        let _ = k;
+                        xp[m] = y;
+                        ex[m] = x;
+                        m += 1;
+                    }
+                }
+            }
+            off = e;
+        }
+    }
+    // One removal per distinct value keeps every expanded count >= 1.
+    for i in 0..m {
+        for j in 0..i {
+            if xp[i] == xp[j] {
+                return false;
+            }
+        }
+    }
+    ex[m..m + rem].copy_from_slice(&data[..rem]);
+    let ne0 = m + rem;
+    body(&mut data[..b], scratch);
+    brp_ins(&mut xp[..m]);
+    brp_ins(&mut ex[..ne0]);
+    let hn = b.min(16);
+    let mut head = [""; 16];
+    head[..hn].copy_from_slice(&data[..hn]);
+    let mut w = n;
+    let mut ne = ne0;
+    let mut np = m;
+    let mut i = b;
+    while i > 0 {
+        i -= 1;
+        let s = if i < 16 { head[i] } else { data[i] };
+        let ks = brp_key(s);
+        while ne > 0 && brp_key(ex[ne - 1]) > ks {
+            ne -= 1;
+            w -= 1;
+            data[w] = ex[ne];
+        }
+        let mut c = q;
+        if ne > 0 && brp_key(ex[ne - 1]) == ks {
+            ne -= 1;
+            c += 1;
+        }
+        if np > 0 && brp_key(xp[np - 1]) == ks {
+            np -= 1;
+            c -= 1;
+        }
+        w -= c;
+        data[w..w + c].fill(s);
+    }
+    while ne > 0 {
+        ne -= 1;
+        w -= 1;
+        data[w] = ex[ne];
+    }
     true
 }
