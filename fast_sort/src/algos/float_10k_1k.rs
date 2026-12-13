@@ -997,13 +997,25 @@ fn nr_merge(src: &[f64], dst: &mut [f64], lo: usize, mid: usize, hi: usize) {
         let a = l[i];
         let b = r[j];
         if l[i + 15].to_bits() <= b.to_bits() {
-            out[k..k + 16].copy_from_slice(&l[i..i + 16]);
-            i += 16;
-            k += 16;
+            if i + 32 <= ln && l[i + 31].to_bits() <= b.to_bits() {
+                out[k..k + 32].copy_from_slice(&l[i..i + 32]);
+                i += 32;
+                k += 32;
+            } else {
+                out[k..k + 16].copy_from_slice(&l[i..i + 16]);
+                i += 16;
+                k += 16;
+            }
         } else if r[j + 15].to_bits() < a.to_bits() {
-            out[k..k + 16].copy_from_slice(&r[j..j + 16]);
-            j += 16;
-            k += 16;
+            if j + 32 <= rn && r[j + 31].to_bits() < a.to_bits() {
+                out[k..k + 32].copy_from_slice(&r[j..j + 32]);
+                j += 32;
+                k += 32;
+            } else {
+                out[k..k + 16].copy_from_slice(&r[j..j + 16]);
+                j += 16;
+                k += 16;
+            }
         } else if l[i + 7].to_bits() <= b.to_bits() {
             out[k..k + 8].copy_from_slice(&l[i..i + 8]);
             i += 8;
