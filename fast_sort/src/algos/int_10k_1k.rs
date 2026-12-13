@@ -97,7 +97,7 @@ fn insertion(data: &mut [i64]) {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn radix(data: &mut [i64]) {
     // Each partition fixes a byte, so depth is at most eight. There can be at
     // most 255 pending siblings per level; 2048 entries bound the work stack.
@@ -161,7 +161,7 @@ fn radix(data: &mut [i64]) {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn count_low16(data: &mut [i64], prefix: u64) -> bool {
     // Large buckets with a shared high prefix need only a low-word histogram.
     // Overflow aborts before any data is changed, leaving radix as the fallback.
@@ -185,7 +185,7 @@ fn count_low16(data: &mut [i64], prefix: u64) -> bool {
     true
 }
 
-#[inline(always)]
+#[inline(never)]
 fn buffered_radix(data: &mut [i64], mut known_difference: u64) {
     let mut buffer = [0i64; 2048];
     // Only disjoint buckets larger than 32 are queued: at most 2048 / 33.
@@ -255,7 +255,7 @@ fn count_compact<const N: usize>(data: &mut [i64], min: i64, range: usize) {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn dense_perm_2k(data: &mut [i64], min: i64) -> bool {
     let mut bits = [0u64; 32];
     for &x in data.iter() {
@@ -920,7 +920,7 @@ fn brp_try_i10k(data: &mut [i64]) -> bool {
     true
 }
 
-#[inline(always)]
+#[inline(never)]
 fn natural_runs_i10k(data: &mut [i64]) -> bool {
     let n = data.len();
     if n < 64 {
