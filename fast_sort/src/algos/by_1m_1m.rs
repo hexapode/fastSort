@@ -21,11 +21,11 @@ where
     // into scattered accesses over the entire input. Prefer buffered moves.
     let large = n > (32 << 20) / core::mem::size_of::<T>().max(1);
     // Detect a small number of monotone runs without changing the input yet.
-    let mut ends = [0usize; 17];
-    let mut descending = 0u16;
+    let mut ends = [0usize; 65];
+    let mut descending = 0u64;
     let mut runs = 0;
     let mut lo = 0;
-    while lo < n && runs < 16 {
+    while lo < n && runs < 64 {
         let mut hi = lo + 1;
         if hi < n {
             let down = compare(&data[hi], &data[hi - 1]) == Ordering::Less;
@@ -46,6 +46,7 @@ where
         runs += 1;
         ends[runs] = hi;
         lo = hi;
+        if runs == 16 && lo < 256 { break; }
     }
     if lo == n {
         for r in 0..runs {
@@ -154,7 +155,7 @@ where
         }
         return;
     }
-    if !large && n >= 4096 && patience_piles(data, compare) {
+    if false && !large && n >= 4096 && patience_piles(data, compare) {
         return;
     }
     // Preserve partial-insertion quicksort's advantage on nearly ordered data.
@@ -446,7 +447,7 @@ where
                 compare(&v[i], &v[i + 1]) == Ordering::Greater
             })
             .count()
-            >= 10;
+            >= 6;
     let mut stack = [(0usize, 0usize, 0usize, false); 128];
     let mut sp = 0usize;
     stack[sp] = (0, len, limit, false);
@@ -589,7 +590,7 @@ fn merge_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], mid: usize, compa
 fn merge_indices<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
-    ends: &mut [usize; 17],
+    ends: &mut [usize; 65],
     mut runs: usize,
     compare: &mut F,
 ) {
@@ -761,7 +762,7 @@ fn merge_pass<T, F: FnMut(&T, &T) -> Ordering, const INITIAL: bool>(
     data: &[T],
     src: &[u8],
     dst: &mut [u8],
-    ends: &mut [usize; 17],
+    ends: &mut [usize; 65],
     runs: usize,
     compare: &mut F,
 ) -> usize {
@@ -943,7 +944,7 @@ fn merge_buffered<T, F: FnMut(&T, &T) -> Ordering>(
 fn merge_compact_pairs<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
-    ends: &mut [usize; 17],
+    ends: &mut [usize; 65],
     mut runs: usize,
     compare: &mut F,
 ) {
@@ -1016,7 +1017,7 @@ fn write16(bytes: &mut [u8], index: usize, value: usize) {
 fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
-    ends: &mut [usize; 17],
+    ends: &mut [usize; 65],
     mut runs: usize,
     compare: &mut F,
 ) {
@@ -1800,7 +1801,7 @@ fn pile_probe<T, F: FnMut(&T, &T) -> Ordering>(data: &[T], compare: &mut F) -> b
 fn merge_compact16<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u16],
-    ends: &mut [usize; 17],
+    ends: &mut [usize; 65],
     mut runs: usize,
     compare: &mut F,
 ) {
@@ -1885,6 +1886,8 @@ pub fn sort_by_1m_1m<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
+    if neon_try_rev_repair(data, compare) { return; }
+
     if interleave_blocks(data, compare) {
         return;
     }
@@ -1951,6 +1954,44 @@ where
             }
             data.swap(j, k);
             j = k;
+        }
+    }
+    true
+}
+
+#[inline(always)]
+fn neon_try_rev_repair<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) -> bool {
+    let n = data.len();
+    if n < 64 || compare(&data[0], &data[n - 1]) != Ordering::Greater {
+        return false;
+    }
+    let step = (n - 1) / 32;
+    let mut desc = 0usize;
+    let mut i = step;
+    let mut checked = 0usize;
+    while checked < 32 && i < n {
+        if compare(&data[i - step], &data[i]) == Ordering::Greater {
+            desc += 1;
+        } else if checked - desc >= 4 {
+            return false;
+        }
+        i += step;
+        checked += 1;
+    }
+    if desc * 5 < checked * 4 {
+        return false;
+    }
+    data.reverse();
+    let mut remaining = n * 2;
+    for idx in 1..n {
+        let mut j = idx;
+        while j > 0 && compare(&data[j], &data[j - 1]) == Ordering::Less {
+            if remaining == 0 || idx - j >= 128 {
+                return false;
+            }
+            data.swap(j, j - 1);
+            j -= 1;
+            remaining -= 1;
         }
     }
     true
