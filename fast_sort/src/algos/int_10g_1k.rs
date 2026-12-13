@@ -772,16 +772,16 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
     if n < 2048 || n > u32::MAX as usize {
         return None;
     }
-    // O(1) 64-sample strided probe: exit immediately on uniform_random without touching 96 KiB table!
+    // O(1) 256-sample strided probe: catches up to 4096 distinct keys (few_unique_pow) while exiting in <1us on uniform_random!
     {
-        let mut pkeys = [0i64; 128];
-        let mut pused = [0u8; 128];
+        let mut pkeys = [0i64; 512];
+        let mut pused = [0u8; 512];
         let mut pdist = 0usize;
-        let step = (n / 64).max(1);
+        let step = (n / 256).max(1);
         let mut idx = 0usize;
-        for _ in 0..64 {
+        for _ in 0..256 {
             let k = data[idx];
-            let mut s = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 57) as usize;
+            let mut s = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 55) as usize;
             loop {
                 if pused[s] == 0 {
                     pused[s] = 1;
@@ -792,12 +792,12 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
                 if pkeys[s] == k {
                     break;
                 }
-                s = (s + 1) & 127;
+                s = (s + 1) & 511;
             }
             idx += step;
             if idx >= n { break; }
         }
-        if pdist >= 56 {
+        if pdist >= 254 {
             return None;
         }
     }
