@@ -435,9 +435,9 @@ fn count_small_alphabet(data: &mut [f64]) -> Option<usize> {
     let mut ordered = [0u64; 4096];
     let mut distinct = 0usize;
     let mut exc_cnt = 0usize;
-    let max_exc = n / 4;
+    let max_exc = n / 16;
 
-    for &value in data.iter() {
+    for (fux_pos, &value) in data.iter().enumerate() {
         let key = sortable(value.to_bits());
         let mut slot = hash(key);
         let mut probes = 0usize;
@@ -462,7 +462,7 @@ fn count_small_alphabet(data: &mut [f64]) -> Option<usize> {
                 counts[slot] = 1;
             } else {
                 exc_cnt += 1;
-                if exc_cnt > max_exc {
+                if exc_cnt > max_exc || (fux_pos >= 65536 && exc_cnt * 16 > fux_pos) {
                     return None;
                 }
             }
