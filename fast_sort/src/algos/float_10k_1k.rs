@@ -730,6 +730,23 @@ fn bucket_sort(data: &mut [f64]) {
         scale = 0.0;
     }
     let off = 4503599627370496.0 - mn * scale;
+    // Detect extreme-exponent / skewed inputs where linear interpolation collapses into 1-2 buckets.
+    if n >= 64 {
+        let step = n >> 4;
+        let b0 = (data[0] * scale + off).to_bits() as usize & (B - 1);
+        let b1 = (data[step] * scale + off).to_bits() as usize & (B - 1);
+        let mut hits = 0usize;
+        for t in 2..16 {
+            let bt = (data[t * step] * scale + off).to_bits() as usize & (B - 1);
+            if bt == b0 || bt == b1 {
+                hits += 1;
+            }
+        }
+        if hits >= 6 {
+            msd_stack_f8(data);
+            return;
+        }
+    }
     let mut counts = [0u16; B];
     for &x in data.iter() {
         let k = (x * scale + off).to_bits() as usize & (B - 1);
@@ -1465,4 +1482,176 @@ fn local_ins_f10k_cold(data: &mut [f64], is_asc: bool) -> bool {
         }
     }
     true
+}
+
+
+#[inline(always)]
+fn msd_enc8(x: f64) -> u64 {
+    let b = x.to_bits();
+    b ^ ((((b as i64) >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn msd_dec8(ord: u64) -> f64 {
+    let bits = if (ord >> 63) != 0 {
+        ord ^ (1u64 << 63)
+    } else {
+        !ord
+    };
+    f64::from_bits(bits)
+}
+
+#[inline(always)]
+fn insertion_enc_f8(data: &mut [f64]) {
+    for i in 1..data.len() {
+        let x = data[i];
+        let xk = x.to_bits();
+        let mut j = i;
+        while j > 0 && xk < data[j - 1].to_bits() {
+            data[j] = data[j - 1];
+            j -= 1;
+        }
+        data[j] = x;
+    }
+}
+
+#[inline(never)]
+fn msd_stack_f8(data: &mut [f64]) {
+    let n = data.len();
+
+    // In-place encode to reversible u64 total-order keys
+    let first_k = msd_enc8(data[0]);
+    let mut diff0 = 0u64;
+    for x in data.iter_mut() {
+        let k = msd_enc8(*x);
+        diff0 |= k ^ first_k;
+        *x = f64::from_bits(k);
+    }
+    if diff0 == 0 {
+        let v = msd_dec8(first_k);
+        data.fill(v);
+        return;
+    }
+    let mut buf = [data[0]; 1280];
+    let mut stack = [(0usize, 0usize, 0u64, false); 64];
+    stack[0] = (0, n, diff0, false);
+    let mut sp = 1usize;
+    let mut counts = [0u16; 256];
+    let mut offsets = [0u16; 256];
+
+    while sp > 0 {
+        sp -= 1;
+        let (lo, hi, mut diff, in_buf) = stack[sp];
+        let len = hi - lo;
+        if diff == 0 {
+            let f = if in_buf { buf[lo] } else { data[lo] };
+            let v = msd_dec8(f.to_bits());
+            data[lo..hi].fill(v);
+            continue;
+        }
+        if len <= 24 {
+            if in_buf {
+                data[lo..hi].copy_from_slice(&buf[lo..hi]);
+            }
+            insertion_enc_f8(&mut data[lo..hi]);
+            for x in data[lo..hi].iter_mut() {
+                *x = msd_dec8(x.to_bits());
+            }
+            continue;
+        }
+        let shift = (64 - diff.leading_zeros()).saturating_sub(8);
+        counts.fill(0);
+        let mut bmin = 255usize;
+        let mut bmax = 0usize;
+        if !in_buf {
+            for &x in &data[lo..hi] {
+                let b = ((x.to_bits() >> shift) & 255) as usize;
+                counts[b] += 1;
+                if b < bmin { bmin = b; }
+                if b > bmax { bmax = b; }
+            }
+            let mut sum = lo as u16;
+            for b in bmin..=bmax {
+                offsets[b] = sum;
+                sum += counts[b];
+            }
+            for &x in &data[lo..hi] {
+                let b = ((x.to_bits() >> shift) & 255) as usize;
+                let dst = offsets[b] as usize;
+                offsets[b] += 1;
+                buf[dst] = x;
+            }
+        } else {
+            for &x in &buf[lo..hi] {
+                let b = ((x.to_bits() >> shift) & 255) as usize;
+                counts[b] += 1;
+                if b < bmin { bmin = b; }
+                if b > bmax { bmax = b; }
+            }
+            let mut sum = lo as u16;
+            for b in bmin..=bmax {
+                offsets[b] = sum;
+                sum += counts[b];
+            }
+            for &x in &buf[lo..hi] {
+                let b = ((x.to_bits() >> shift) & 255) as usize;
+                let dst = offsets[b] as usize;
+                offsets[b] += 1;
+                data[dst] = x;
+            }
+        }
+        let next_in_buf = !in_buf;
+        if shift == 0 {
+            if next_in_buf {
+                for i in lo..hi {
+                    data[i] = msd_dec8(buf[i].to_bits());
+                }
+            } else {
+                for x in data[lo..hi].iter_mut() {
+                    *x = msd_dec8(x.to_bits());
+                }
+            }
+            continue;
+        }
+        let mut st = lo;
+        for b in bmin..=bmax {
+            let cnt = counts[b] as usize;
+            if cnt == 0 { continue; }
+            let en = st + cnt;
+            if cnt == 1 {
+                let v = if next_in_buf { buf[st] } else { data[st] };
+                data[st] = msd_dec8(v.to_bits());
+            } else if cnt <= 24 {
+                if next_in_buf {
+                    data[st..en].copy_from_slice(&buf[st..en]);
+                }
+                insertion_enc_f8(&mut data[st..en]);
+                for x in data[st..en].iter_mut() {
+                    *x = msd_dec8(x.to_bits());
+                }
+            } else {
+                let slice = if next_in_buf { &buf[st..en] } else { &data[st..en] };
+                let f = slice[0].to_bits();
+                let mut d = 0u64;
+                for &x in &slice[1..] {
+                    d |= x.to_bits() ^ f;
+                }
+                if d == 0 {
+                    data[st..en].fill(msd_dec8(f));
+                } else if sp < stack.len() {
+                    stack[sp] = (st, en, d, next_in_buf);
+                    sp += 1;
+                } else {
+                    if next_in_buf {
+                        data[st..en].copy_from_slice(&buf[st..en]);
+                    }
+                    insertion_enc_f8(&mut data[st..en]);
+                    for x in data[st..en].iter_mut() {
+                        *x = msd_dec8(x.to_bits());
+                    }
+                }
+            }
+            st = en;
+        }
+    }
 }
