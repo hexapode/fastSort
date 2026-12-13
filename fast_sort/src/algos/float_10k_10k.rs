@@ -6,7 +6,7 @@
 
 #[inline(never)]
 pub fn sort_float_10k_10k(data: &mut [f64], scratch: &mut [u8]) {
-    if brp_try(data, scratch, sort_float_10k_10k) {
+    if brp_gate_f(data) && brp_try(data, scratch, sort_float_10k_10k) {
         return;
     }
     if data.len() < 2 {
@@ -1730,4 +1730,18 @@ fn msd_stack_f8(data: &mut [f64]) {
             st = en;
         }
     }
+}
+
+#[inline(always)]
+fn brp_gate_f(data: &[f64]) -> bool {
+    const STARTS: [usize; 15] = [640, 426, 320, 256, 213, 182, 160, 142, 128, 116, 106, 98, 91, 85, 80];
+    if data.len() != 1280 {
+        return true;
+    }
+    let x = data[3].to_bits();
+    let mut hit = false;
+    for &b in STARTS.iter() {
+        hit |= data[b + 3].to_bits() == x;
+    }
+    hit
 }
