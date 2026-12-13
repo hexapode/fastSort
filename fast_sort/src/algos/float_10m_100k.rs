@@ -7,7 +7,9 @@ fn sort_float_10m_100k_fbody(data: &mut [f64], scratch: &mut [u8]) {
     if repeated_scan_f(data) {
         return;
     }
-    if few_unique_f(data) {
+    let counted = few_unique_f(data);
+    if counted != 0 {
+        finish_counted_prefix(data, counted);
         return;
     }
     if arith_place_scale(data) {
@@ -25,34 +27,7 @@ fn sort_float_10m_100k_fbody(data: &mut [f64], scratch: &mut [u8]) {
     }
     if data.len() >= 4096 && data.len() <= u32::MAX as usize {
         if let Some(mid) = count_small_alphabet(data) {
-            if mid < data.len() {
-                let tail = &mut data[mid..];
-                if tail.len() <= 32 {
-                    for i in 1..tail.len() {
-                        let x = tail[i];
-                        let xk = nf_key(x);
-                        let mut j = i;
-                        while j > 0 && xk < nf_key(tail[j - 1]) {
-                            tail[j] = tail[j - 1];
-                            j -= 1;
-                        }
-                        tail[j] = x;
-                    }
-                } else {
-                    let first = encode(tail[0].to_bits());
-                    let mut diff = 0u64;
-                    for v in tail.iter_mut() {
-                        let k = encode(v.to_bits());
-                        diff |= k ^ first;
-                        *v = f64::from_bits(k);
-                    }
-                    radix(tail, diff);
-                    for v in tail.iter_mut() {
-                        *v = f64::from_bits(unsortable(v.to_bits()));
-                    }
-                }
-                neon_merge_two_f(data, mid);
-            }
+            finish_counted_prefix(data, mid);
             return;
         }
     }
@@ -1121,81 +1096,52 @@ fn repeated_scan_f(data: &mut [f64]) -> bool {
     repeated_runs_f(data, &bounds[..runs + 1])
 }
 
-/// Inputs with at most FEW_MAX distinct bit patterns are counted in a stack
-/// hash table, the distinct keys are ordered by `total_cmp`, and the slice is
-/// rewritten from the counts. Equal keys are bitwise identical, so the result
-/// is exactly the sorted input. Returns false (input untouched) as soon as
-/// the table would exceed its load limit.
+/// Count a low-cardinality prefix. If fresh keys start arriving late,
+/// retain the work already done and leave the remaining suffix untouched.
+/// Zero means no progress and guarantees that the input is unchanged.
 #[inline(never)]
-fn few_unique_f(data: &mut [f64]) -> bool {
+fn few_unique_f(data: &mut [f64]) -> usize {
     const BITS: u32 = 14;
     const CAP: usize = 1 << BITS;
-    const FEW_MAX: usize = CAP * 3 / 4;
-    const FEW_DEFER: usize = 0;
     let n = data.len();
-    if n < (1 << 20) {
-        return false;
-    }
-    if !few_prefix_f(&data[..2048]) {
-        return false;
+    if n < (1 << 20) || !few_prefix_f(&data[..2048]) {
+        return 0;
     }
     let mut keys = [0u64; CAP];
     let mut counts = [0u32; CAP];
     let mut distinct = 0usize;
-    let warm = 1 << 16;
-    for &x in data[..warm].iter() {
+    let mut limit = CAP * 3 / 4;
+    let mut late = false;
+    let mut mid = n;
+    for (i, &x) in data.iter().enumerate() {
         let b = x.to_bits();
         let mut h = (b.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - BITS)) as usize;
-        loop {
-            let c = counts[h];
-            if c == 0 {
-                if distinct == FEW_MAX {
-                    return false;
-                }
-                distinct += 1;
-                keys[h] = b;
-                counts[h] = 1;
-                break;
-            }
-            if keys[h] == b {
-                if c == u32::MAX {
-                    return false;
-                }
-                counts[h] = c + 1;
-                break;
-            }
+        while counts[h] != 0 && keys[h] != b {
             h = (h + 1) & (CAP - 1);
         }
-    }
-    if distinct <= FEW_DEFER {
-        return false;
-    }
-    for &x in data[warm..].iter() {
-        let b = x.to_bits();
-        let mut h = (b.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - BITS)) as usize;
-        loop {
-            let c = counts[h];
-            if c == 0 {
-                if distinct == FEW_MAX {
-                    return false;
+        if counts[h] == 0 {
+            // Bound the cost of sorting new keys after a long counted prefix.
+            if !late && i >= n - n / 4 {
+                late = true;
+                limit = limit.min(distinct + 64);
+            }
+            if distinct == limit {
+                if i < n - n / 4 {
+                    return 0;
                 }
-                distinct += 1;
-                keys[h] = b;
-                counts[h] = 1;
+                mid = i;
                 break;
             }
-            if keys[h] == b {
-                if c == u32::MAX {
-                    return false;
-                }
-                counts[h] = c + 1;
-                break;
-            }
-            h = (h + 1) & (CAP - 1);
+            distinct += 1;
+            keys[h] = b;
         }
+        if counts[h] == u32::MAX {
+            return 0;
+        }
+        counts[h] += 1;
     }
-    finish_few_f(data, &mut keys, &mut counts);
-    true
+    finish_few_f(&mut data[..mid], &mut keys, &mut counts);
+    mid
 }
 
 /// Orders the distinct keys (unused slots have count 0 and are dropped) and
@@ -1482,5 +1428,39 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
                 sp += 1;
             }
         }
+    }
+}
+
+// The counting table has already left the stack, so the tail can use
+// the full radix workspace even if the prefix used a large histogram.
+#[inline(never)]
+fn finish_counted_prefix(data: &mut [f64], mid: usize) {
+    if mid < data.len() {
+        let tail = &mut data[mid..];
+        if tail.len() <= 32 {
+            for i in 1..tail.len() {
+                let x = tail[i];
+                let xk = nf_key(x);
+                let mut j = i;
+                while j > 0 && xk < nf_key(tail[j - 1]) {
+                    tail[j] = tail[j - 1];
+                    j -= 1;
+                }
+                tail[j] = x;
+            }
+        } else {
+            let first = encode(tail[0].to_bits());
+            let mut diff = 0u64;
+            for v in tail.iter_mut() {
+                let k = encode(v.to_bits());
+                diff |= k ^ first;
+                *v = f64::from_bits(k);
+            }
+            radix(tail, diff);
+            for v in tail.iter_mut() {
+                *v = f64::from_bits(unsortable(v.to_bits()));
+            }
+        }
+        neon_merge_two_f(data, mid);
     }
 }
