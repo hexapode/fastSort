@@ -81,7 +81,7 @@ fn sort_int_100m_100m_nbody(data: &mut [i64], scratch: &mut [u8]) {
 }
 
 #[inline(never)]
-fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
+fn sort_general(data: &mut [i64], scratch: &mut [u8]) {
     let n = data.len();
     if n <= 32 {
         insertion(data);
@@ -113,6 +113,10 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
     }
     if range < 16384 && n <= u32::MAX as usize {
         count_range_4lane(data, min, range as usize + 1);
+        return;
+    }
+    if n >= (1 << 22) && scratch.len() / 8 >= n {
+        oop_msd(data, scratch, min, max);
         return;
     }
     if diff.leading_zeros() < 24 && n >= (1 << 23) && n < (1 << 26) {
@@ -914,4 +918,150 @@ fn sample_has_dups(data: &[i64]) -> bool {
         d += (s[k] == s[k - 1]) as usize;
     }
     d >= 2
+}
+
+/// Out-of-place MSD radix through caller scratch: one global 8-bit scatter of
+/// `x - min` into scratch, then a cache-resident 8-bit scatter of each bucket
+/// back into place, then tiny leaves.
+#[inline(never)]
+fn oop_msd(data: &mut [i64], scratch: &mut [u8], min: i64, max: i64) {
+    let n = data.len();
+    let s = &mut scratch[..n * 8];
+    let kmin = (min as u64) ^ (1u64 << 63);
+    let kmax = (max as u64) ^ (1u64 << 63);
+    let mut top = 64 - (kmax - kmin).leading_zeros();
+    let mut mk = kmin;
+    loop {
+        let sh2 = top.saturating_sub(16);
+        mk = if sh2 == 0 { kmin } else { kmin & !((1u64 << sh2) - 1) };
+        let t = 64 - (kmax - mk).leading_zeros();
+        if t == top {
+            break;
+        }
+        top = t;
+    }
+    let sh1 = top.saturating_sub(8);
+    let mut c1 = [0usize; 256];
+    for &x in data.iter() {
+        c1[(((((x as u64) ^ (1u64 << 63)) - mk) >> sh1) & 0xff) as usize] += 1;
+    }
+    let mut o1 = [0usize; 256];
+    let mut acc = 0usize;
+    for b in 0..256 {
+        o1[b] = acc;
+        acc += c1[b];
+    }
+    let mut w = o1;
+    for &x in data.iter() {
+        let d = (((((x as u64) ^ (1u64 << 63)) - mk) >> sh1) & 0xff) as usize;
+        let p = w[d] * 8;
+        w[d] += 1;
+        s[p..p + 8].copy_from_slice(&x.to_le_bytes());
+    }
+    let sh2 = top.saturating_sub(16);
+    let leaf = if sh2 == 0 { 0 } else { (1u64 << sh2) - 1 };
+    let mut buf = [0i64; 4096];
+    for b in 0..256 {
+        let lo = o1[b];
+        let hi = lo + c1[b];
+        if hi == lo {
+            continue;
+        }
+        let src = &s[lo * 8..hi * 8];
+        let dst = &mut data[lo..hi];
+        if sh1 == 0 || hi - lo <= 32 {
+            for (d, c) in dst.iter_mut().zip(src.chunks_exact(8)) {
+                *d = i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            }
+            if sh1 != 0 {
+                insertion(dst);
+            }
+            continue;
+        }
+        let mut c2 = [0usize; 256];
+        for c in src.chunks_exact(8) {
+            let x = i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            c2[(((((x as u64) ^ (1u64 << 63)) - mk) >> sh2) & 0xff) as usize] += 1;
+        }
+        let mut o2 = [0usize; 256];
+        let mut a2 = 0usize;
+        for k in 0..256 {
+            o2[k] = a2;
+            a2 += c2[k];
+        }
+        let mut w2 = o2;
+        for c in src.chunks_exact(8) {
+            let x = i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            let d = (((((x as u64) ^ (1u64 << 63)) - mk) >> sh2) & 0xff) as usize;
+            dst[w2[d]] = x;
+            w2[d] += 1;
+        }
+        if leaf == 0 {
+            continue;
+        }
+        for k in 0..256 {
+            let m = c2[k];
+            if m <= 1 {
+                continue;
+            }
+            let sub = &mut dst[o2[k]..o2[k] + m];
+            if m <= 32 {
+                insertion(sub);
+            } else if m <= 4096 {
+                oop_leaf(sub, leaf, &mut buf);
+            } else {
+                quicksort(sub);
+            }
+        }
+    }
+}
+
+/// Sorts a leaf whose keys agree on every bit outside `mask`: one 8-bit
+/// counting scatter through `buf`, then one insertion pass when every bucket
+/// is tiny, else per-bucket recursion on the remaining bits.
+fn oop_leaf(v: &mut [i64], mask: u64, buf: &mut [i64; 4096]) {
+    let m = v.len();
+    let top = 64 - mask.leading_zeros();
+    let sh = top.saturating_sub(8);
+    let mut c = [0u16; 256];
+    for &x in v.iter() {
+        c[((((x as u64) ^ (1u64 << 63)) >> sh) & 0xff) as usize] += 1;
+    }
+    let mut o = [0u16; 256];
+    let mut a = 0u16;
+    let mut big = 0u16;
+    for k in 0..256 {
+        o[k] = a;
+        a += c[k];
+        if c[k] > big {
+            big = c[k];
+        }
+    }
+    let mut w = o;
+    for &x in v.iter() {
+        let k = ((((x as u64) ^ (1u64 << 63)) >> sh) & 0xff) as usize;
+        buf[w[k] as usize] = x;
+        w[k] += 1;
+    }
+    v.copy_from_slice(&buf[..m]);
+    if sh == 0 {
+        return;
+    }
+    if big <= 24 {
+        insertion(v);
+        return;
+    }
+    let rest = mask & ((1u64 << sh) - 1);
+    for k in 0..256 {
+        let len = c[k] as usize;
+        if len <= 1 {
+            continue;
+        }
+        let s = &mut v[o[k] as usize..o[k] as usize + len];
+        if len <= 32 {
+            insertion(s);
+        } else {
+            oop_leaf(s, rest, buf);
+        }
+    }
 }
