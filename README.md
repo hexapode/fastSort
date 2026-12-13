@@ -4,7 +4,7 @@
 
 <!-- HEADLINE_METRIC_START -->
 ### ⚡ Overall Speedup vs Default Rust: **1.48x**
-> Geometric mean across all **120** `(type, input_size, mem_budget)` frontier cells (**95** scored, **25** unscored counted as `1.00x`; **89/95** scored cells beat Rust `slice::sort_unstable`).
+> Geometric mean across all **120** `(type, input_size, mem_budget)` frontier cells (**96** scored, **24** unscored counted as `1.00x`; **90/96** scored cells beat Rust `slice::sort_unstable`).
 <!-- HEADLINE_METRIC_END -->
 
 `fast_sort` gives you drop-in, `#![no_std]`, `#![forbid(unsafe_code)]`, zero-allocation sorting functions specialized for your exact **data type**, **input size**, and **available RAM budget**—from `1 KB` embedded buffers up to `100 GB` datasets with at most `10 GB` scratch RAM.
@@ -203,7 +203,7 @@ _Scoring suite **v2** (see [Scoring history](#scoring-history)): `vs std` is the
 | [`by_10g_10m`](fast_sort/src/algos/by_10g_10m.rs) | `2.50 s` | `3.43 s` | **1.41x** | [@hexapode](https://github.com/hexapode) | [#1267](https://github.com/hexapode/fastSort/pull/1267) | 2026-12-13 |
 | [`by_10g_100m`](fast_sort/src/algos/by_10g_100m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [#1268](https://github.com/hexapode/fastSort/pull/1268) | 2026-12-13 |
 | [`by_10g_1g`](fast_sort/src/algos/by_10g_1g.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [#1269](https://github.com/hexapode/fastSort/pull/1269) | 2026-12-13 |
-| [`by_10g_10g`](fast_sort/src/algos/by_10g_10g.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [#1270](https://github.com/hexapode/fastSort/pull/1270) | 2026-12-13 |
+| [`by_10g_10g`](fast_sort/src/algos/by_10g_10g.rs) | `2.24 s` | `3.13 s` | **1.45x** | [@hexapode](https://github.com/hexapode) | [#1629](https://github.com/hexapode/fastSort/pull/1629) | 2026-12-13 |
 <!-- LEADERBOARD_END -->
 
 ---
