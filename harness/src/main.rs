@@ -16,9 +16,11 @@ fn print_usage() {
     eprintln!("  harness lint");
     eprintln!("  harness verify [--seed N] [--baseline PATH] [--filter SUBSTR]");
     eprintln!("  harness bench  [--seed N] [--baseline PATH] [--include-100m] [--include-1g] [--include-10g] [--include-100g] [--filter SUBSTR] [--out PATH]");
-    eprintln!("  harness exec   --target <type>_<input>_<mem> [--seed N]");
+    eprintln!("  harness exec   --target <type>_<input>_<mem> [--seed N] [--dist NAME] [--mode std]");
+    eprintln!("  harness dists  (prints the distribution suite, weights and speedup cap as JSON)");
+    eprintln!("  harness seed-id --seed N  (prints the public fingerprint of a seed)");
     eprintln!("  harness hash   --target <type>_<input>_<mem>");
-    eprintln!("  harness compare <baseline.json> <candidate.json> [--min-gain 0.01] [--max-regress 0.005]");
+    eprintln!("  harness compare <baseline.json> <candidate.json> [--min-gain 0.01] [--max-regress 0.005] [--max-rand-regress X]");
 }
 
 fn main() -> ExitCode {
@@ -64,8 +66,8 @@ fn main() -> ExitCode {
             match verify::run_verify(&root, seed, baseline.as_ref(), filter.as_deref()) {
                 Ok((verified, skipped)) => {
                     println!(
-                        "VERIFY OK: {} triplet(s) verified, {} skipped (unchanged hash) (seed={}).",
-                        verified, skipped, seed
+                        "VERIFY OK: {} triplet(s) verified, {} skipped (unchanged hash) (seed id={:08x}).",
+                        verified, skipped, distributions::seed_fingerprint(seed)
                     );
                     ExitCode::SUCCESS
                 }
@@ -106,6 +108,7 @@ fn main() -> ExitCode {
                 include_100g,
                 filter: filter.as_deref(),
                 baseline: baseline.as_ref(),
+                verbose: args.iter().any(|a| a == "--verbose"),
             }) {
                 Ok(c) => c,
                 Err(e) => {
@@ -130,13 +133,40 @@ fn main() -> ExitCode {
             };
             let seed = parse_u64_flag(&args, "--seed").unwrap_or(42);
             let std_mode = parse_str_flag(&args, "--mode").as_deref() == Some("std");
-            match bench::run_exec_single(&target, seed, std_mode) {
+            let only_dist = match parse_str_flag(&args, "--dist") {
+                Some(name) => match distributions::Distribution::from_name(&name) {
+                    Some(d) => Some(d),
+                    None => {
+                        eprintln!("Unknown distribution `{}` (see `harness dists`)", name);
+                        return ExitCode::FAILURE;
+                    }
+                },
+                None => None,
+            };
+            match bench::run_exec_single(&target, seed, std_mode, only_dist) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("Error: {}", e);
                     ExitCode::FAILURE
                 }
             }
+        }
+        "dists" => {
+            let items: Vec<String> = distributions::Distribution::ALL
+                .iter()
+                .map(|d| format!("{{\"name\": \"{}\", \"weight\": {}}}", d.name(), d.weight()))
+                .collect();
+            println!(
+                "{{\"suite\": \"v2\", \"speedup_cap\": {}, \"dists\": [{}]}}",
+                distributions::SPEEDUP_CAP,
+                items.join(", ")
+            );
+            ExitCode::SUCCESS
+        }
+        "seed-id" => {
+            let seed = parse_u64_flag(&args, "--seed").unwrap_or(42);
+            println!("{}", distributions::seed_fingerprint(seed));
+            ExitCode::SUCCESS
         }
         "hash" => {
             let Some(target) = parse_str_flag(&args, "--target") else {
@@ -161,6 +191,7 @@ fn main() -> ExitCode {
             }
             let min_gain = parse_f64_flag(&args, "--min-gain").unwrap_or(0.01);
             let max_regress = parse_f64_flag(&args, "--max-regress").unwrap_or(0.005);
+            let max_rand_regress = parse_f64_flag(&args, "--max-rand-regress").unwrap_or(max_regress);
 
             let base = match scorecard::Scorecard::read_from_file(&PathBuf::from(&args[2])) {
                 Ok(c) => c,
@@ -177,7 +208,7 @@ fn main() -> ExitCode {
                 }
             };
 
-            match scorecard::compare_scorecards(&base, &cand, min_gain, max_regress) {
+            match scorecard::compare_scorecards(&base, &cand, min_gain, max_regress, max_rand_regress) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("{}", e);

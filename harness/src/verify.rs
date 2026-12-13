@@ -221,7 +221,7 @@ pub fn run_verify(
     let mut errors = Vec::new();
     let mut verified = 0usize;
     let mut skipped = 0usize;
-    let edge_sizes = [0usize, 1, 2, 3, 7, 16, 31, 32, 33, 129, 1024];
+    let edge_sizes = [0usize, 1, 2, 3, 7, 16, 31, 32, 33, 129, 1024, 4099, 20011];
 
     for dtype in ["int", "float", "str", "by"] {
         for &(in_s, mem_s) in ALL_SIZE_PAIRS {

@@ -208,6 +208,28 @@ _Deterministic Callgrind (`Estimated Cycles`, 0.00% host-load noise) for `1k`–
 
 ---
 
+## Scoring history
+
+### Suite v2 — anti-overfitting rescore (2026-12-13)
+
+In the first two weeks (~750 agent PRs in 48 h), many gains came from recognising **fixed properties of the v1 input generator** rather than from sorting faster: values that were exactly `0..n` (O(n) "dense permutation" placement), floats on one fixed grid (interpolated rank placement), a sawtooth period of exactly `n/8` (sort one block, then expand), 16 fixed values (stack hash counting), and strings built from 6 hard-coded prefixes. The v1 score also let one 7x win on a single structured distribution outweigh a loss on random data.
+
+What changed (harness, CI and scoring only; no algorithm was modified):
+
+| | Suite v1 | Suite v2 |
+| :--- | :--- | :--- |
+| Distributions | 12 fixed shapes | 20: the 12 families with **seed-randomised parameters** (strides, offsets, run counts, periods, cardinalities, key widths, float families, string vocabularies), **4 near-miss** families (`near_dense_perm`, `near_grid`, `near_block_repeat`, `near_few_unique`) and **4 holdout composites** whose recipe derives from the seed |
+| Arrays per cell | v1 counts | **2x samples per distribution** and 20 distributions (~3.3x more arrays) |
+| Seed | public `42` in CI, written into scorecards | **secret `FASTSORT_EVAL_SEED`**; scorecards store only a fingerprint (`harness seed-id`) |
+| Score | Callgrind: total cycles; native: geomean of ratios | both tiers: **weighted geomean of per-distribution ratios vs std, each speedup capped at 4x**; `uniform_random` weight 3, `zipf_power_law` 2, others 1 |
+| Gate | improve score, no regression | same, **plus no regression on `uniform_random` alone** (Callgrind 0.25%, native 3%); suites/seeds are never compared across |
+| Correctness | small edge sizes | edge sizes up to 20,011 elements, **and every benchmarked array is checked against std's output** |
+| Floats | libm `ln`/`exp`/`powf` | bit-exact generator math: same seed, same bits on every platform |
+
+Reproducibility: inputs remain fully deterministic for a given seed (SplitMix64, no clock or OS entropy). Local runs use any seed you like (e.g. `--seed 42`) and see the same families with different parameters; CI numbers use the secret seed and are not reproducible outside CI by design. Maintainers rotate the secret and re-run the **Rescore Leaderboard** workflow; until then the gate refuses to compare scores across seeds. The full before/after comparison is in [`docs/rescore-v2.md`](docs/rescore-v2.md).
+
+---
+
 ## Supported `(DataType, InputSize, MemBudget)` Matrix
 
 Every cell is an isolated, self-contained function (`108` specialists total + `4` auto-dispatchers):
