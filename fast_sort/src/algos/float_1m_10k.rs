@@ -1290,6 +1290,37 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
         let mut l = 0usize;
         let mut r = m;
         let mut dst = 0usize;
+        while l + 8 <= m && r + 8 <= slen {
+            let bv = buf[l];
+            let sv = slice[r];
+            let bk = nf_key(bv);
+            let sk = nf_key(sv);
+            if nf_key(buf[l + 7]) <= sk {
+                slice[dst..dst + 8].copy_from_slice(&buf[l..l + 8]);
+                l += 8;
+                dst += 8;
+            } else if nf_key(slice[r + 7]) < bk {
+                slice.copy_within(r..r + 8, dst);
+                r += 8;
+                dst += 8;
+            } else if nf_key(buf[l + 3]) <= sk {
+                slice[dst..dst + 4].copy_from_slice(&buf[l..l + 4]);
+                l += 4;
+                dst += 4;
+            } else if nf_key(slice[r + 3]) < bk {
+                slice.copy_within(r..r + 4, dst);
+                r += 4;
+                dst += 4;
+            } else if bk <= sk {
+                slice[dst] = bv;
+                l += 1;
+                dst += 1;
+            } else {
+                slice[dst] = sv;
+                r += 1;
+                dst += 1;
+            }
+        }
         while l < m && r < slen {
             if nf_key(buf[l]) <= nf_key(slice[r]) {
                 slice[dst] = buf[l];
@@ -1311,6 +1342,37 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
         let mut l = m;
         let mut r = rlen;
         let mut dst = slen;
+        while l >= 8 && r >= 8 {
+            let sv = slice[l - 1];
+            let bv = buf[r - 1];
+            let sk = nf_key(sv);
+            let bk = nf_key(bv);
+            if nf_key(slice[l - 8]) > bk {
+                slice.copy_within(l - 8..l, dst - 8);
+                l -= 8;
+                dst -= 8;
+            } else if nf_key(buf[r - 8]) >= sk {
+                slice[dst - 8..dst].copy_from_slice(&buf[r - 8..r]);
+                r -= 8;
+                dst -= 8;
+            } else if nf_key(slice[l - 4]) > bk {
+                slice.copy_within(l - 4..l, dst - 4);
+                l -= 4;
+                dst -= 4;
+            } else if nf_key(buf[r - 4]) >= sk {
+                slice[dst - 4..dst].copy_from_slice(&buf[r - 4..r]);
+                r -= 4;
+                dst -= 4;
+            } else if sk > bk {
+                l -= 1;
+                dst -= 1;
+                slice[dst] = sv;
+            } else {
+                r -= 1;
+                dst -= 1;
+                slice[dst] = bv;
+            }
+        }
         while l > 0 && r > 0 {
             dst -= 1;
             if nf_key(slice[l - 1]) > nf_key(buf[r - 1]) {
