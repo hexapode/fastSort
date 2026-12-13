@@ -1,5 +1,5 @@
 //! n <= 1280 with range >= 256: 2048-bucket counting scatter on (x - min) top bits into a stack
-//! buffer (splat-initialised, no memset), prefix over occupied range only, offset insertion pass.
+//! buffer (splat-initialised, no memset), prefix over occupied range only, adaptive bucket refinement.
 //! Isolated integer specialist: adaptive counting and bounded buffered MSD radix sorting.
 //! No allocation, no scratch requirement, and bounded stack independent of input length.
 
@@ -8,10 +8,10 @@ pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8]) {
     if repeated_scan_i(data) {
         return;
     }
-    if data.len() < 2 || is_ordered_blk::<false>(data) {
+    if data.len() < 2 || (data[0] <= data[1] && is_ordered_blk::<false>(data)) {
         return;
     }
-    if is_ordered_blk::<true>(data) {
+    if data[0] >= data[1] && is_ordered_blk::<true>(data) {
         data.reverse();
         return;
     }
@@ -19,7 +19,7 @@ pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8]) {
         insertion(data);
         return;
     }
-    if append_tail::<256>(data) {
+    if data[0] <= data[1] && append_tail::<256>(data) {
         return;
     }
     let (min, max) = min_max(data);
@@ -257,12 +257,11 @@ fn dense_perm_2k(data: &mut [i64], min: i64) -> bool {
     true
 }
 
-/// Range-relative bucket scatter (top 10 bits of x - min) into a stack buffer of offsets,
-/// SWAR u16 prefix sum, insertion pass over offsets (skipped when buckets are exact), and
-/// a vectorizable add-back of min.
+/// Scatter by the high bits of the distance from the minimum.
+/// Repair short inversions directly and subdivide crowded buckets.
 #[inline(never)]
 fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
-    const BITS: u32 = 12;
+    const BITS: u32 = 11;
     const B: usize = 1 << BITS;
     const CAP: usize = 1280;
     let n = data.len();
@@ -283,17 +282,17 @@ fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
         *c = sum;
         sum = sum.wrapping_add(cnt);
     }
-    let mut buf = [range; CAP];
+    let mut buf = [min; CAP];
     for &x in data.iter() {
         let v = (x as u64).wrapping_sub(mn);
         let k = (v >> shift) as usize & (B - 1);
         let d = counts[k];
         counts[k] = d.wrapping_add(1);
-        buf[d as usize] = v;
+        buf[d as usize] = x;
     }
     let buf = &mut buf[..n];
     if shift != 0 {
-        let mut last = 0u64;
+        let mut last = i64::MIN;
         for i in 0..n {
             let x = buf[i];
             if x >= last {
@@ -305,12 +304,31 @@ fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
                     j -= 1;
                 }
                 buf[j] = x;
+                if i - j > 24 {
+                    // Use exclusive ends to refine this and subsequent
+                    // crowded buckets independently. Each level
+                    // removes at least BITS high bits (at most six frames).
+                    let k = ((x as u64).wrapping_sub(mn) >> shift) as usize & (B - 1);
+                    let mut lo = if k == 0 { 0 } else { counts[k - 1] as usize };
+                    for &end in &counts[k..=top] {
+                        let hi = end as usize;
+                        if hi - lo > 32 {
+                            let bucket = &mut buf[lo..hi];
+                            let (low, high) = min_max(bucket);
+                            if low != high {
+                                bucket_sort(bucket, low, (high as u64).wrapping_sub(low as u64));
+                            }
+                        } else if hi - lo > 1 {
+                            insertion(&mut buf[lo..hi]);
+                        }
+                        lo = hi;
+                    }
+                    break;
+                }
             }
         }
     }
-    for (d, &v) in data.iter_mut().zip(buf.iter()) {
-        *d = v.wrapping_add(mn) as i64;
-    }
+    data.copy_from_slice(buf);
 }
 
 #[inline(always)]
@@ -397,6 +415,12 @@ fn append_tail<const CAP: usize>(data: &mut [i64]) -> bool {
     let mut in_buf = false;
     for p in 0..passes {
         let shift = p * w;
+        // A full-width span needs eight byte passes. The extra odd
+        // pass has no bits left, so just transfer the sorted tail.
+        if shift >= 64 {
+            buf[..t].copy_from_slice(&data[i0..]);
+            break;
+        }
         let mut cnt = [0usize; 256];
         {
             let src: &[i64] = if in_buf { &buf[..t] } else { &data[i0..] };
