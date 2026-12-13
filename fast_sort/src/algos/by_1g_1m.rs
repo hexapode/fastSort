@@ -6,7 +6,7 @@
 use core::cmp::Ordering;
 
 #[inline(never)]
-pub fn sort_by_1g_1m<T, F>(data: &mut [T], _scratch: &mut [u8], compare: &mut F)
+fn sort_by_1g_1m_rbody<T, F>(data: &mut [T], _scratch: &mut [u8], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
@@ -2748,4 +2748,50 @@ fn b1_med3r<b1_T, F: FnMut(&b1_T, &b1_T) -> Ordering>(p: &[&b1_T], a: usize, b: 
     } else {
         a
     }
+}
+
+#[inline(never)]
+pub fn sort_by_1g_1m<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    if reverse_if_descending_by(data, compare) {
+        return;
+    }
+    sort_by_1g_1m_rbody(data, scratch, compare);
+}
+
+/// Non-ascending inputs are reversed in a single pass that checks order while
+/// swapping from both ends; any out-of-order pair undoes swaps and returns false.
+#[inline(never)]
+fn reverse_if_descending_by<T, F>(data: &mut [T], compare: &mut F) -> bool
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    let n = data.len();
+    if n < 65536
+        || compare(&data[0], &data[1]) == Ordering::Less
+        || compare(&data[n - 2], &data[n - 1]) == Ordering::Less
+        || compare(&data[0], &data[n - 1]) == Ordering::Less
+    {
+        return false;
+    }
+    let (mut i, mut j) = (0usize, n - 1);
+    while i < j {
+        if compare(&data[i], &data[i + 1]) == Ordering::Less
+            || compare(&data[j - 1], &data[j]) == Ordering::Less
+        {
+            let (mut p, mut q) = (0usize, n - 1);
+            while p < i {
+                data.swap(p, q);
+                p += 1;
+                q -= 1;
+            }
+            return false;
+        }
+        data.swap(i, j);
+        i += 1;
+        j -= 1;
+    }
+    true
 }
