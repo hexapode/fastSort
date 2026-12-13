@@ -848,6 +848,9 @@ pub fn sort_str_10g_100m<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
     if brp_try_str(data, scratch, sort_str_10g_100m_brp) {
         return;
     }
+    if data.len() >= 1024 && nfu_try_str_512(data, scratch, sort_str_10g_100m_brp) {
+        return;
+    }
     sort_str_10g_100m_brp(data, scratch);
 }
 
@@ -1057,3 +1060,170 @@ fn nw3_partial_insertion_str(data: &mut [&str], budget: usize) -> bool {
     true
 }
 
+
+
+#[inline(always)]
+fn nfu_str_hash10(s: &str) -> usize {
+    let b = s.as_bytes();
+    let len = b.len();
+    let mut h = (len as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    if len >= 8 {
+        let v0 = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        let v1 = u64::from_le_bytes([
+            b[len - 8], b[len - 7], b[len - 6], b[len - 5],
+            b[len - 4], b[len - 3], b[len - 2], b[len - 1],
+        ]);
+        h ^= v0.wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ v1.wrapping_mul(0x94d0_49bb_1331_11eb);
+    } else {
+        for &c in b {
+            h = h.wrapping_mul(0x1000_0000_01b3) ^ (c as u64);
+        }
+    }
+    ((h ^ (h >> 32)).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 54) as usize
+}
+
+#[cold]
+#[inline(never)]
+fn nfu_try_str_512<'a>(
+    data: &mut [&'a str],
+    scratch: &mut [u8],
+    body: fn(&mut [&'a str], &mut [u8]),
+) -> bool {
+    let n = data.len();
+    if n < 2048 {
+        return false;
+    }
+    // Fast O(1) 128-sample strided probe: exits immediately on uniform_random (zero collisions in 128 samples -> ~128 distinct!)
+    {
+        let mut pkeys: [&'a str; 256] = [""; 256];
+        let mut pused = [0u8; 256];
+        let mut pdist = 0usize;
+        let step = n >> 7;
+        for k in 0..128 {
+            let s = data[k * step];
+            let mut h = nfu_str_hash10(s) & 255;
+            while pused[h] != 0 && pkeys[h] != s {
+                h = (h + 1) & 255;
+            }
+            if pused[h] == 0 {
+                pused[h] = 1;
+                pkeys[h] = s;
+                pdist += 1;
+                if pdist > 96 {
+                    return false;
+                }
+            }
+        }
+    }
+    // Full 1024-slot hash-counting table (up to 512 distinct keys -> catches few_unique_small, few_unique_pow, AND near_few_unique!)
+    let mut keys: [&'a str; 1024] = [""; 1024];
+    let mut cnt = [0u32; 1024];
+    let mut used = 0usize;
+    let mut p = n;
+    let mut last_k: &'a str = data[0];
+    let mut last_s = usize::MAX;
+    let probe_end = (n / 4).min(4096);
+    for i in 0..probe_end {
+        let k = data[i];
+        if last_s != usize::MAX && k == last_k {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = nfu_str_hash10(k);
+        while cnt[s] != 0 && keys[s] != k {
+            s = (s + 1) & 1023;
+        }
+        if cnt[s] == 0 {
+            if used == 512 {
+                return false;
+            }
+            keys[s] = k;
+            used += 1;
+        }
+        cnt[s] += 1;
+        last_k = k;
+        last_s = s;
+    }
+    'scan: for i in probe_end..n {
+        let k = data[i];
+        if last_s != usize::MAX && k == last_k {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = nfu_str_hash10(k);
+        loop {
+            if cnt[s] == 0 {
+                if used == 512 {
+                    p = i;
+                    break 'scan;
+                }
+                keys[s] = k;
+                cnt[s] = 1;
+                used += 1;
+                last_k = k;
+                last_s = s;
+                break;
+            }
+            if keys[s] == k {
+                cnt[s] += 1;
+                last_k = k;
+                last_s = s;
+                break;
+            }
+            s = (s + 1) & 1023;
+        }
+    }
+    if p < n - (n >> 2) {
+        return false;
+    }
+    let mut pairs: [(&'a str, u32); 512] = [("", 0); 512];
+    let mut m = 0usize;
+    for s in 0..1024 {
+        if cnt[s] != 0 {
+            pairs[m] = (keys[s], cnt[s]);
+            m += 1;
+        }
+    }
+    // Sort <= 512 pairs by key using shellsort (fast & zero extra stack)
+    let mut gap = m >> 1;
+    while gap > 0 {
+        for i in gap..m {
+            let cur = pairs[i];
+            let mut j = i;
+            while j >= gap && cur.0 < pairs[j - gap].0 {
+                pairs[j] = pairs[j - gap];
+                j -= gap;
+            }
+            pairs[j] = cur;
+        }
+        gap >>= 1;
+    }
+    if p == n {
+        let mut w = 0usize;
+        for &(k, c) in &pairs[..m] {
+            let cu = c as usize;
+            data[w..w + cu].fill(k);
+            w += cu;
+        }
+        return true;
+    }
+    body(&mut data[p..n], scratch);
+    let mut w = 0usize;
+    let mut t = p;
+    for &(k, c) in &pairs[..m] {
+        while t < n && data[t] < k {
+            data[w] = data[t];
+            w += 1;
+            t += 1;
+        }
+        let cu = c as usize;
+        data[w..w + cu].fill(k);
+        w += cu;
+    }
+    while t < n {
+        data[w] = data[t];
+        w += 1;
+        t += 1;
+    }
+    true
+}
