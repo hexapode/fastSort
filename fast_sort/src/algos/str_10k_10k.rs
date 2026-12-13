@@ -63,7 +63,7 @@ fn insertion_str(data: &mut [&str], depth: usize) {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn sort_u64_ins(keys: &mut [u64]) {
     for i in 1..keys.len() {
         let x = keys[i];
