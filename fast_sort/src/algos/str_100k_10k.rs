@@ -1,6 +1,6 @@
 //! Stable MSD radix partitioning with a bounded buffer of string references.
 #[inline(never)]
-pub fn sort_str_100k_10k(data: &mut [&str], scratch: &mut [u8]) {
+fn sort_str_100k_10k_srbody(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() > 2048 { fallback_sort(data, scratch); return; }
     if data.len() < 2 { return; }
     // Stack buffers sized to the input class: the 1600-string target skips
@@ -596,4 +596,24 @@ fn merge_exceptions(data: &mut [&str], regular: usize) {
         data[pos + i] = value;
         end = pos;
     }
+}
+
+#[inline(never)]
+pub fn sort_str_100k_10k<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+    let n = data.len();
+    if n >= 16 {
+        let m = n >> 1;
+        if data[0] <= data[1] && data[m] <= data[m + 1] && data[n - 2] <= data[n - 1]
+            && data.windows(2).all(|w| w[0] <= w[1])
+        {
+            return;
+        }
+        if data[0] >= data[1] && data[m] >= data[m + 1] && data[n - 2] >= data[n - 1]
+            && data.windows(2).all(|w| w[0] >= w[1])
+        {
+            data.reverse();
+            return;
+        }
+    }
+    sort_str_100k_10k_srbody(data, scratch);
 }
