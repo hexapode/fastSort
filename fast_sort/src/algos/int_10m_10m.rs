@@ -10,7 +10,7 @@
 use core::cmp::Ordering;
 
 #[inline(never)]
-pub fn sort_int_10m_10m(data: &mut [i64], scratch: &mut [u8]) {
+fn sort_int_10m_10m_rbody(data: &mut [i64], scratch: &mut [u8]) {
     if dense_place_scale(data) {
         return;
     }
@@ -878,6 +878,40 @@ fn dense_place_scale(data: &mut [i64]) -> bool {
             data[i] = y;
             data[k] = x;
         }
+    }
+    true
+}
+
+#[inline(never)]
+pub fn sort_int_10m_10m(data: &mut [i64], scratch: &mut [u8]) {
+    if reverse_if_descending_i(data) {
+        return;
+    }
+    sort_int_10m_10m_rbody(data, scratch);
+}
+
+/// Non-ascending inputs are reversed in a single pass that checks order while
+/// swapping from both ends; any out-of-order pair undoes swaps and returns false.
+#[inline(never)]
+fn reverse_if_descending_i(data: &mut [i64]) -> bool {
+    let n = data.len();
+    if n < 65536 || data[0] < data[1] || data[n - 2] < data[n - 1] || data[0] < data[n - 1] {
+        return false;
+    }
+    let (mut i, mut j) = (0usize, n - 1);
+    while i < j {
+        if data[i] < data[i + 1] || data[j - 1] < data[j] {
+            let (mut p, mut q) = (0usize, n - 1);
+            while p < i {
+                data.swap(p, q);
+                p += 1;
+                q -= 1;
+            }
+            return false;
+        }
+        data.swap(i, j);
+        i += 1;
+        j -= 1;
     }
     true
 }
