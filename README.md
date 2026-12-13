@@ -3,8 +3,8 @@
 **The Wanabee fastest safe, zero-dependency, memory-budget-aware sorting library for Rust.**
 
 <!-- HEADLINE_METRIC_START -->
-### ⚡ Overall Speedup vs Default Rust: **1.48x**
-> Geometric mean across all **120** `(type, input_size, mem_budget)` frontier cells (**96** scored, **24** unscored counted as `1.00x`; **90/96** scored cells beat Rust `slice::sort_unstable`).
+### ⚡ Overall Speedup vs Default Rust: **1.49x**
+> Geometric mean across all **120** `(type, input_size, mem_budget)` frontier cells (**97** scored, **23** unscored counted as `1.00x`; **91/97** scored cells beat Rust `slice::sort_unstable`).
 <!-- HEADLINE_METRIC_END -->
 
 `fast_sort` gives you drop-in, `#![no_std]`, `#![forbid(unsafe_code)]`, zero-allocation sorting functions specialized for your exact **data type**, **input size**, and **available RAM budget**—from `1 KB` embedded buffers up to `100 GB` datasets with at most `10 GB` scratch RAM.
@@ -134,7 +134,7 @@ _Scoring suite **v2** (see [Scoring history](#scoring-history)): `vs std` is the
 | [`float_100m_10m`](fast_sort/src/algos/float_100m_10m.rs) | `92.0 ms` | `182.8 ms` | **1.95x** | [@hexapode](https://github.com/hexapode) | [#1238](https://github.com/hexapode/fastSort/pull/1238) | 2026-12-13 |
 | [`float_100m_100m`](fast_sort/src/algos/float_100m_100m.rs) | `142.6 ms` | `343.9 ms` | **2.32x** | [@hexapode](https://github.com/hexapode) | [#1382](https://github.com/hexapode/fastSort/pull/1382) | 2026-12-13 |
 | [`float_1g_1k`](fast_sort/src/algos/float_1g_1k.rs) | `1.70 s` | `3.02 s` | **1.88x** | [@hexapode](https://github.com/hexapode) | [#1433](https://github.com/hexapode/fastSort/pull/1433) | 2026-12-13 |
-| [`float_1g_1m`](fast_sort/src/algos/float_1g_1m.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [#1241](https://github.com/hexapode/fastSort/pull/1241) | 2026-12-13 |
+| [`float_1g_1m`](fast_sort/src/algos/float_1g_1m.rs) | `1.78 s` | `3.50 s` | **2.03x** | [@hexapode](https://github.com/hexapode) | [#1434](https://github.com/hexapode/fastSort/pull/1434) | 2026-12-13 |
 | [`float_1g_10m`](fast_sort/src/algos/float_1g_10m.rs) | `1.20 s` | `2.03 s` | **1.84x** | [@hexapode](https://github.com/hexapode) | [#1435](https://github.com/hexapode/fastSort/pull/1435) | 2026-12-13 |
 | [`float_1g_100m`](fast_sort/src/algos/float_1g_100m.rs) | `2.02 s` | `3.49 s` | **1.82x** | [@hexapode](https://github.com/hexapode) | [#1243](https://github.com/hexapode/fastSort/pull/1243) | 2026-12-13 |
 | [`float_1g_1g`](fast_sort/src/algos/float_1g_1g.rs) | `1.67 s` | `3.04 s` | **1.96x** | [@hexapode](https://github.com/hexapode) | [#1436](https://github.com/hexapode/fastSort/pull/1436) | 2026-12-13 |
