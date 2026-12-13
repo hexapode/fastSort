@@ -643,6 +643,9 @@ fn sort_str_100k_100k_brp<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
     if data.len() >= 256 && brp_try_str(data, scratch, sort_str_100k_100k_pre_nfu) {
         return;
     }
+    if data.len() >= 256 && local_ins_gate_str(data) {
+        return;
+    }
     sort_str_100k_100k_pre_nfu(data, scratch);
 }
 
@@ -941,6 +944,75 @@ fn brp_try_str<'a>(data: &mut [&'a str], scratch: &mut [u8], body: fn(&mut [&'a 
         ne -= 1;
         w -= 1;
         data[w] = ex[ne];
+    }
+    true
+}
+
+
+#[inline(always)]
+fn lcl_b0(s: &str) -> u8 {
+    s.as_bytes().first().copied().unwrap_or(0)
+}
+
+#[inline(always)]
+fn local_ins_gate_str<'a>(data: &mut [&'a str]) -> bool {
+    let n = data.len();
+    let step = (n >> 6).max(1);
+    let a = lcl_b0(data[0]);
+    let b = lcl_b0(data[step]);
+    let c = lcl_b0(data[step * 2]);
+    let d = lcl_b0(data[step * 3]);
+    let asc = a <= b && b <= c && c <= d;
+    let desc = a >= b && b >= c && c >= d;
+    if !asc && !desc {
+        return false;
+    }
+    local_ins_str_cold(data, asc && data[0] <= data[n - 1])
+}
+
+#[cold]
+#[inline(never)]
+fn local_ins_str_cold<'a>(data: &mut [&'a str], is_asc: bool) -> bool {
+    let n = data.len();
+    let step = (n >> 6).max(1);
+    let mut prev = data[0];
+    let mut idx = step;
+    if is_asc {
+        while idx < n {
+            let cur = data[idx];
+            if cur < prev {
+                return false;
+            }
+            prev = cur;
+            idx += step;
+        }
+    } else {
+        while idx < n {
+            let cur = data[idx];
+            if cur > prev {
+                return false;
+            }
+            prev = cur;
+            idx += step;
+        }
+        data.reverse();
+    }
+    let budget = n * 4;
+    let mut shifts = 0usize;
+    for i in 1..n {
+        let v = data[i];
+        if v < data[i - 1] {
+            let mut j = i;
+            while j > 0 && v < data[j - 1] {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = v;
+            shifts += i - j;
+            if shifts > budget {
+                return false;
+            }
+        }
     }
     true
 }
