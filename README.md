@@ -86,7 +86,7 @@ _Scoring suite **v2** (see [Scoring history](#scoring-history)): `vs std` is the
 | :--- | ---: | ---: | ---: | :--- | :--- | :--- |
 | [`int_1k_1k`](fast_sort/src/algos/int_1k_1k.rs) | — | — | — | [@hexapode](https://github.com/hexapode) | [#729](https://github.com/hexapode/fastSort/pull/729) | 2026-12-12 |
 | [`int_10k_1k`](fast_sort/src/algos/int_10k_1k.rs) | `3,349,935,969 cyc` | `1,112,528,288 cyc` | **1.33x** | [@hexapode](https://github.com/hexapode) | [#1447](https://github.com/hexapode/fastSort/pull/1447) | 2026-12-13 |
-| [`int_10k_10k`](fast_sort/src/algos/int_10k_10k.rs) | `3,347,448,527 cyc` | `1,112,528,288 cyc` | **1.33x** | [@hexapode](https://github.com/hexapode) | [#1440](https://github.com/hexapode/fastSort/pull/1440) | 2026-12-13 |
+| [`int_10k_10k`](fast_sort/src/algos/int_10k_10k.rs) | `3,111,944,033 cyc` | `1,112,528,288 cyc` | **1.40x** | [@hexapode](https://github.com/hexapode) | [#1706](https://github.com/hexapode/fastSort/pull/1706) | 2026-12-13 |
 | [`int_100k_1k`](fast_sort/src/algos/int_100k_1k.rs) | `84,469,976,963 cyc` | `1,476,162,554 cyc` | 0.62x | [@hexapode](https://github.com/hexapode) | [#1558](https://github.com/hexapode/fastSort/pull/1558) | 2026-12-13 |
 | [`int_100k_10k`](fast_sort/src/algos/int_100k_10k.rs) | `84,469,069,593 cyc` | `1,476,162,554 cyc` | 0.62x | [@hexapode](https://github.com/hexapode) | [#1559](https://github.com/hexapode/fastSort/pull/1559) | 2026-12-13 |
 | [`int_100k_100k`](fast_sort/src/algos/int_100k_100k.rs) | `84,468,923,603 cyc` | `1,476,162,554 cyc` | 0.62x | [@hexapode](https://github.com/hexapode) | [#1560](https://github.com/hexapode/fastSort/pull/1560) | 2026-12-13 |
