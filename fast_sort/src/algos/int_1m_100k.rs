@@ -1087,7 +1087,7 @@ fn neon_merge_all_runs(data: &mut [i64], ends: &mut [usize; 129], mut runs: usiz
 #[inline(never)]
 #[inline(never)]
 fn neon_merge_two(data: &mut [i64], mid: usize) {
-    let mut buf = [0i64; 2048]; // 192 KiB stack buffer
+    let mut buf = [data[0]; 2048]; // 192 KiB stack buffer
     let mut stack = [(0usize, 0usize, 0usize); 128];
     stack[0] = (0, mid, data.len());
     let mut sp = 1;
@@ -1281,9 +1281,9 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
         }
     }
 
-    let mut keys = [0i64; 8192];
+    let mut keys = [data[0]; 8192];
     let mut counts = [0u32; 8192];
-    let mut ordered = [0i64; 4096];
+    let mut ordered = [data[0]; 4096];
     let mut distinct = 0usize;
     let mut exc_cnt = 0usize;
     let max_exc = n / 4;
