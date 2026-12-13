@@ -904,105 +904,156 @@ fn nfu_dec(key: u64) -> u64 {
 /// Few distinct keys followed by a short tail of fresh values: count the
 /// prefix in a tiny hash table (read-only until it is known to apply), sort
 /// only the tail, then merge the counted keys with it.
+#[inline(always)]
+fn nfu_quick_dup_f(data: &[f64]) -> bool {
+    let n = data.len();
+    if n < 256 {
+        return false;
+    }
+    let mut tab = [0u64; 128];
+    let step = (n.min(4096)) >> 6;
+    let mut dup = false;
+    let mut i = 0usize;
+    for _ in 0..64 {
+        let b = data[i].to_bits() | 1;
+        let s = (b.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        dup |= tab[s] == b;
+        tab[s] = b;
+        i += step;
+    }
+    dup
+}
+
 #[cold]
 #[inline(never)]
 fn nfu_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])) -> bool {
-    let n = data.len();
-    if n < 4096 {
+    if !nfu_quick_dup_f(data) {
         return false;
     }
-    let mut keys = [0u64; 128];
-    let mut cnt = [0usize; 128];
+    let n = data.len();
+    let mut keys = [0u64; 1024];
+    let mut cnt = [0u32; 1024];
     let mut used = 0usize;
     let mut p = n;
     let mut last_k = nfu_enc(data[0].to_bits());
     let mut last_s = usize::MAX;
-    // Cheap gates first: a head of few keys, and a tail of fresh ones.
-    for (i, x) in data[..4096].iter().enumerate() {
+    let probe_end = n.min(4096);
+    for (i, x) in data[..probe_end].iter().enumerate() {
         let k = nfu_enc(x.to_bits());
-        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as usize;
         while cnt[s] != 0 && keys[s] != k {
-            s = (s + 1) & 127;
+            s = (s + 1) & 1023;
         }
         if cnt[s] == 0 {
-            if used == 64 {
+            if used == 512 {
                 return false;
             }
             keys[s] = k;
             used += 1;
         }
         cnt[s] += 1;
-        if i == 4095 {
+        if i + 1 == probe_end {
             last_k = k;
             last_s = s;
         }
     }
 
-    'scan: for i in 4096..n {
+    'scan: for i in probe_end..n {
         let k = nfu_enc(data[i].to_bits());
         if k == last_k && last_s != usize::MAX {
             cnt[last_s] += 1;
             continue;
         }
-        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as usize;
         loop {
             if cnt[s] == 0 {
-                if used == 64 {
+                if used == 512 {
                     p = i;
                     break 'scan;
                 }
                 keys[s] = k;
                 cnt[s] = 1;
                 used += 1;
+                last_k = k;
+                last_s = s;
                 break;
             }
             if keys[s] == k {
                 cnt[s] += 1;
+                last_k = k;
+                last_s = s;
                 break;
             }
-            s = (s + 1) & 127;
+            s = (s + 1) & 1023;
         }
-        last_k = k;
-        last_s = s;
     }
-    // No tail: the file's own few-unique path is faster. Long tail: not this shape.
-    if p < n - n / 8 {
+    if p < n - (n >> 2) {
         return false;
     }
-    let mut uk = [0u64; 64];
-    let mut uc = [0usize; 64];
+
+    let mut pairs = [(0u64, 0u32); 512];
     let mut m = 0usize;
-    for s in 0..128 {
+    for s in 0..1024 {
         if cnt[s] != 0 {
-            let (k, c) = (keys[s], cnt[s]);
-            let mut j = m;
-            while j > 0 && uk[j - 1] > k {
-                uk[j] = uk[j - 1];
-                uc[j] = uc[j - 1];
-                j -= 1;
-            }
-            uk[j] = k;
-            uc[j] = c;
+            pairs[m] = (keys[s], cnt[s]);
             m += 1;
         }
     }
-    if p < n {
-        body(&mut data[p..], scratch);
+    if m <= 32 {
+        for i in 1..m {
+            let cur = pairs[i];
+            let mut j = i;
+            while j > 0 && cur.0 < pairs[j - 1].0 {
+                pairs[j] = pairs[j - 1];
+                j -= 1;
+            }
+            pairs[j] = cur;
+        }
+    } else {
+        let mut gap = 1usize;
+        while gap < m / 3 { gap = gap * 3 + 1; }
+        while gap > 0 {
+            for i in gap..m {
+                let cur = pairs[i];
+                let mut j = i;
+                while j >= gap && cur.0 < pairs[j - gap].0 {
+                    pairs[j] = pairs[j - gap];
+                    j -= gap;
+                }
+                pairs[j] = cur;
+            }
+            gap /= 3;
+        }
     }
-    // The counted prefix is free space now: merge forward, the write cursor
-    // never passes the tail read cursor (placed prefix keys <= p).
+    if p == n {
+        let mut w = 0usize;
+        for &(k, c) in &pairs[..m] {
+            let v = f64::from_bits(nfu_dec(k));
+            let c = c as usize;
+            data[w..w + c].fill(v);
+            w += c;
+        }
+        return true;
+    }
+
+    body(&mut data[p..n], scratch);
     let mut w = 0usize;
     let mut t = p;
-    for j in 0..m {
-        let k = uk[j];
+    for &(k, c) in &pairs[..m] {
         while t < n && nfu_enc(data[t].to_bits()) < k {
             data[w] = data[t];
             w += 1;
             t += 1;
         }
-        let c = uc[j];
-        data[w..w + c].fill(f64::from_bits(nfu_dec(k)));
+        let v = f64::from_bits(nfu_dec(k));
+        let c = c as usize;
+        data[w..w + c].fill(v);
         w += c;
+    }
+    while t < n {
+        data[w] = data[t];
+        w += 1;
+        t += 1;
     }
     true
 }
@@ -1154,5 +1205,6 @@ fn brp_try_f(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8
     }
     true
 }
+
 
 
