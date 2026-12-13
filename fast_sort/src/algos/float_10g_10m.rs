@@ -77,7 +77,12 @@ fn sort_float_10g_10m_rbody(data: &mut [f64], scratch: &mut [u8]) {
                 .iter()
                 .fold(0, |diff, x| diff | (x.to_bits() ^ first))
         };
-        radix(&mut data[split..], diff, scratch);
+        let tail = &mut data[split..];
+        if tail.len() >= 65536 && sample_has_dups_keys(tail) {
+            quicksort_keys(tail);
+        } else {
+            radix(tail, diff, scratch);
+        }
         if split != 0 {
             merge_keys(data, split, scratch);
         }
@@ -1168,4 +1173,155 @@ fn reverse_if_descending_f(data: &mut [f64]) -> bool {
         j -= 1;
     }
     true
+}
+
+#[inline(always)]
+fn fq_median3(v: &[f64], a: usize, b: usize, c: usize) -> usize {
+    let x = v[a].to_bits() < v[b].to_bits();
+    let y = v[a].to_bits() < v[c].to_bits();
+    if x == y {
+        let z = v[b].to_bits() < v[c].to_bits();
+        if z ^ x { c } else { b }
+    } else {
+        a
+    }
+}
+
+fn fq_median3_rec(v: &[f64], mut a: usize, mut b: usize, mut c: usize, n: usize) -> usize {
+    if n * 8 >= 64 {
+        let n8 = n / 8;
+        a = fq_median3_rec(v, a, a + n8 * 4, a + n8 * 7, n8);
+        b = fq_median3_rec(v, b, b + n8 * 4, b + n8 * 7, n8);
+        c = fq_median3_rec(v, c, c + n8 * 4, c + n8 * 7, n8);
+    }
+    fq_median3(v, a, b, c)
+}
+
+#[inline(always)]
+fn fq_choose_pivot(v: &[f64]) -> usize {
+    let len = v.len();
+    let l8 = len / 8;
+    if len < 64 {
+        fq_median3(v, 0, l8 * 4, l8 * 7)
+    } else {
+        fq_median3_rec(v, 0, l8 * 4, l8 * 7, l8)
+    }
+}
+
+/// Branchless Lomuto: moves elements with `pred` to the front, returns their count.
+#[inline(always)]
+fn fq_partition_lt(v: &mut [f64], pivot: u64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let less = x.to_bits() < pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += less as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn fq_partition_le(v: &mut [f64], pivot: u64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let le = x.to_bits() <= pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += le as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn fq_insertion(v: &mut [f64]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && x.to_bits() < v[j - 1].to_bits() {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+fn fq_heapsort(v: &mut [f64]) {
+    let n = v.len();
+    let sift = |v: &mut [f64], mut root: usize, end: usize| loop {
+        let mut child = 2 * root + 1;
+        if child >= end { break; }
+        if child + 1 < end && v[child].to_bits() < v[child + 1].to_bits() { child += 1; }
+        if v[root].to_bits() >= v[child].to_bits() { break; }
+        v.swap(root, child);
+        root = child;
+    };
+    for i in (0..n / 2).rev() { sift(v, i, n); }
+    for end in (1..n).rev() { v.swap(0, end); sift(v, 0, end); }
+}
+
+fn fq(mut v: &mut [f64], mut ancestor: Option<u64>, mut limit: u32) {
+    loop {
+        let n = v.len();
+        if n <= 20 {
+            fq_insertion(v);
+            return;
+        }
+        if limit == 0 {
+            fq_heapsort(v);
+            return;
+        }
+        limit -= 1;
+        let pidx = fq_choose_pivot(v);
+        let pivot = v[pidx].to_bits();
+        v.swap(0, pidx);
+        if let Some(a) = ancestor {
+            if !(a < pivot) {
+                let le = fq_partition_le(&mut v[1..], pivot);
+                let rest = core::mem::take(&mut v);
+                v = &mut rest[le + 1..];
+                ancestor = None;
+                continue;
+            }
+        }
+        let mid = fq_partition_lt(&mut v[1..], pivot);
+        v.swap(0, mid);
+        let rest = core::mem::take(&mut v);
+        let (left, right) = rest.split_at_mut(mid);
+        fq(left, ancestor, limit);
+        ancestor = Some(pivot);
+        v = &mut right[1..];
+    }
+}
+
+fn quicksort_keys(v: &mut [f64]) {
+    let limit = 2 * (usize::BITS - v.len().leading_zeros());
+    fq(v, None, limit);
+}
+
+/// Sample 512 encoded keys; true if any value repeats (duplicate-heavy inputs go to quicksort).
+#[inline(never)]
+fn sample_has_dups_keys(data: &[f64]) -> bool {
+    let n = data.len();
+    let mut s = [0u64; 512];
+    let step = n / 512;
+    for k in 0..512 {
+        s[k] = data[k * step + (k * 7919) % step.max(1)].to_bits();
+    }
+    for i in 1..512 {
+        let x = s[i];
+        let mut j = i;
+        while j > 0 && x < s[j - 1] {
+            s[j] = s[j - 1];
+            j -= 1;
+        }
+        s[j] = x;
+    }
+    let mut d = 0;
+    for k in 1..512 {
+        d += (s[k] == s[k - 1]) as usize;
+    }
+    d >= 2
 }
