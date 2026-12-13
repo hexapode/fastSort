@@ -545,7 +545,7 @@ macro_rules! sort_network {
     };
 }
 
-#[inline(always)]
+#[inline(never)]
 fn network(a: &mut [f64; 128]) {
     // The signed total_cmp key transform is its own inverse, preserving every
     // bit pattern (including NaN payloads and the sign of zero).
@@ -566,7 +566,7 @@ fn fkey(bits: u64) -> i64 {
     s ^ (((s >> 63) as u64) >> 1) as i64
 }
 
-#[inline(always)]
+#[inline(never)]
 fn scatter_scratch(data: &mut [f64], sb: &mut [u8]) -> bool {
     let mut mn0 = data[0];
     let mut mx0 = mn0;
@@ -652,7 +652,7 @@ fn ins_from(data: &mut [f64], src: &[u8]) {
 
 /// Evenly spaced permutations (e.g. nearly sorted arithmetic sequences): place each value at
 /// its interpolated rank with cycle swaps. Any mismatch aborts with the multiset intact.
-#[inline(always)]
+#[inline(never)]
 fn rank_place(data: &mut [f64], mn: f64, mx: f64) -> bool {
     let n = data.len();
     let scale = (n - 1) as f64 / (mx - mn);
