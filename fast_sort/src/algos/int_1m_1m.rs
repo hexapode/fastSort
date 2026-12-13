@@ -559,7 +559,7 @@ fn radix(data: &mut [i64], different: u64, scratch: &mut [u8]) {
             insertion(slice);
             continue;
         }
-        if false && slice.len() <= scratch.len() / 8 && slice.len() <= u32::MAX as usize {
+        if slice.len() <= scratch.len() / 8 && slice.len() <= u32::MAX as usize {
             msd_buffered(slice, scratch, different);
             continue;
         }
@@ -1122,6 +1122,35 @@ fn neon_merge_two(data: &mut [i64], mid: usize) {
             let mut a = 0;
             let mut b = mid;
             let mut out = lo;
+            while a + 8 <= left_len && b + 8 <= hi {
+                let bv = buf[a];
+                let dv = data[b];
+                if buf[a + 7] <= dv {
+                    data[out..out + 8].copy_from_slice(&buf[a..a + 8]);
+                    a += 8;
+                    out += 8;
+                } else if data[b + 7] < bv {
+                    data.copy_within(b..b + 8, out);
+                    b += 8;
+                    out += 8;
+                } else if buf[a + 3] <= dv {
+                    data[out..out + 4].copy_from_slice(&buf[a..a + 4]);
+                    a += 4;
+                    out += 4;
+                } else if data[b + 3] < bv {
+                    data.copy_within(b..b + 4, out);
+                    b += 4;
+                    out += 4;
+                } else if dv < bv {
+                    data[out] = dv;
+                    b += 1;
+                    out += 1;
+                } else {
+                    data[out] = bv;
+                    a += 1;
+                    out += 1;
+                }
+            }
             while a + 4 <= left_len && b + 4 <= hi {
                 let bv = buf[a];
                 let dv = data[b];
@@ -1169,6 +1198,35 @@ fn neon_merge_two(data: &mut [i64], mid: usize) {
             let mut a = mid;
             let mut b = right_len;
             let mut out = hi;
+            while a >= lo + 8 && b >= 8 {
+                let dv = data[a - 1];
+                let bv = buf[b - 1];
+                if data[a - 8] > bv {
+                    data.copy_within(a - 8..a, out - 8);
+                    a -= 8;
+                    out -= 8;
+                } else if buf[b - 8] >= dv {
+                    data[out - 8..out].copy_from_slice(&buf[b - 8..b]);
+                    b -= 8;
+                    out -= 8;
+                } else if data[a - 4] > bv {
+                    data.copy_within(a - 4..a, out - 4);
+                    a -= 4;
+                    out -= 4;
+                } else if buf[b - 4] >= dv {
+                    data[out - 4..out].copy_from_slice(&buf[b - 4..b]);
+                    b -= 4;
+                    out -= 4;
+                } else if dv > bv {
+                    a -= 1;
+                    out -= 1;
+                    data[out] = dv;
+                } else {
+                    b -= 1;
+                    out -= 1;
+                    data[out] = bv;
+                }
+            }
             while a >= lo + 4 && b >= 4 {
                 let dv = data[a - 1];
                 let bv = buf[b - 1];
