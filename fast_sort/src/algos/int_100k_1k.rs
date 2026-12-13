@@ -34,7 +34,7 @@ pub fn sort_int_100k_1k(data: &mut [i64], scratch: &mut [u8]) {
     if range == (n as u64 - 1) && n <= 16384 && dense_permutation_16k(data, min) {
         return;
     }
-    if range >= 32768 && n <= 12800 {
+    if range >= 32768 && n <= 12800 && bucket_spread(data, min, range) {
         bucket_sort(data, min, range);
         return;
     }
@@ -913,4 +913,27 @@ fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])
         data[w] = ex[ne];
     }
     true
+}
+
+/// Sampled guard for `bucket_sort`: its single insertion pass is quadratic in the size of a
+/// bucket, so clustered inputs (organ pipes, mixtures with dense clusters) must take radix.
+/// 64 evenly spaced samples land in distinct top-bit buckets with high probability when keys
+/// are spread; more than a few collisions means some bucket is heavily loaded.
+#[inline(never)]
+fn bucket_spread(data: &[i64], min: i64, range: u64) -> bool {
+    let n = data.len();
+    let bits = 64 - range.leading_zeros();
+    let shift = bits.saturating_sub(13);
+    let mn = min as u64;
+    let mut seen = [0u64; 128];
+    let mut hits = 0u32;
+    let step = (n - 8) / 64;
+    for k in 0..64 {
+        let b = ((data[k * step + (k & 7)] as u64).wrapping_sub(mn) >> shift) as usize & 8191;
+        let w = b >> 6;
+        let m = 1u64 << (b & 63);
+        hits += (seen[w] & m != 0) as u32;
+        seen[w] |= m;
+    }
+    hits <= 3
 }
