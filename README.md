@@ -136,7 +136,7 @@ _Scoring suite **v2** (see [Scoring history](#scoring-history)): `vs std` is the
 | [`float_1g_1k`](fast_sort/src/algos/float_1g_1k.rs) | `1.70 s` | `3.02 s` | **1.88x** | [@hexapode](https://github.com/hexapode) | [#1433](https://github.com/hexapode/fastSort/pull/1433) | 2026-12-13 |
 | [`float_1g_1m`](fast_sort/src/algos/float_1g_1m.rs) | `1.78 s` | `3.50 s` | **2.03x** | [@hexapode](https://github.com/hexapode) | [#1434](https://github.com/hexapode/fastSort/pull/1434) | 2026-12-13 |
 | [`float_1g_10m`](fast_sort/src/algos/float_1g_10m.rs) | `1.20 s` | `2.03 s` | **1.84x** | [@hexapode](https://github.com/hexapode) | [#1435](https://github.com/hexapode/fastSort/pull/1435) | 2026-12-13 |
-| [`float_1g_100m`](fast_sort/src/algos/float_1g_100m.rs) | `2.02 s` | `3.49 s` | **1.82x** | [@hexapode](https://github.com/hexapode) | [#1243](https://github.com/hexapode/fastSort/pull/1243) | 2026-12-13 |
+| [`float_1g_100m`](fast_sort/src/algos/float_1g_100m.rs) | `1.83 s` | `3.50 s` | **2.03x** | [@hexapode](https://github.com/hexapode) | [#1517](https://github.com/hexapode/fastSort/pull/1517) | 2026-12-13 |
 | [`float_1g_1g`](fast_sort/src/algos/float_1g_1g.rs) | `1.67 s` | `3.04 s` | **1.96x** | [@hexapode](https://github.com/hexapode) | [#1436](https://github.com/hexapode/fastSort/pull/1436) | 2026-12-13 |
 | [`float_10g_1k`](fast_sort/src/algos/float_10g_1k.rs) | `4.38 s` | `6.75 s` | **1.67x** | [@hexapode](https://github.com/hexapode) | [#1482](https://github.com/hexapode/fastSort/pull/1482) | 2026-12-13 |
 | [`float_10g_1m`](fast_sort/src/algos/float_10g_1m.rs) | `2.64 s` | `4.48 s` | **1.63x** | [@hexapode](https://github.com/hexapode) | [#1448](https://github.com/hexapode/fastSort/pull/1448) | 2026-12-13 |
