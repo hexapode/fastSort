@@ -209,9 +209,11 @@ pub fn buffered_sort_str_1m_1k(data: &mut [&str], scratch: &mut [u8], initial_de
     for i in 0..n {
         buffered_set_index(indices, i, i);
     }
-    let mut stack = [(0usize, 0usize, 0usize); 64];
+    let mut stack = [(n, n, initial_depth); 512];
     stack[0] = (0, n, initial_depth);
     let mut sp = 1;
+    let mut counts = [0u16; 257];
+    let mut ends = [n as u16; 257];
     while sp != 0 {
         sp -= 1;
         let (lo, hi, mut depth) = stack[sp];
@@ -260,7 +262,6 @@ pub fn buffered_sort_str_1m_1k(data: &mut [&str], scratch: &mut [u8], initial_de
             }
         }
         depth = common;
-        let mut counts = [0usize; 257];
         let mut min_bucket = 256;
         let mut max_bucket = 0;
         for i in lo..hi {
@@ -271,28 +272,32 @@ pub fn buffered_sort_str_1m_1k(data: &mut [&str], scratch: &mut [u8], initial_de
             max_bucket = max_bucket.max(bucket);
         }
         if max_bucket == 0 {
+            counts[0] = 0;
             continue;
         }
-        let mut ends = [0usize; 257];
-        let mut position = lo;
+        let mut position = lo as u16;
         for bucket in min_bucket..=max_bucket {
             ends[bucket] = position;
-            position += counts[bucket];
+            position = position.wrapping_add(counts[bucket]);
         }
         for i in lo..hi {
             let value = buffered_get_index(indices, i);
             let bucket = digits[i] as usize;
-            buffered_set_index(temporary, ends[bucket], value);
-            ends[bucket] += 1;
+            let dst = ends[bucket] as usize;
+            buffered_set_index(temporary, dst, value);
+            ends[bucket] = (dst + 1) as u16;
         }
         indices[lo * 2..hi * 2].copy_from_slice(&temporary[lo * 2..hi * 2]);
-        for bucket in min_bucket.max(1)..=max_bucket {
-            if counts[bucket] > 1 {
+        for bucket in min_bucket..=max_bucket {
+            let c = counts[bucket] as usize;
+            counts[bucket] = 0;
+            if bucket > 0 && c > 1 {
                 if sp == stack.len() {
                     buffered_introsort(data);
                     return;
                 }
-                stack[sp] = (ends[bucket] - counts[bucket], ends[bucket], depth + 1);
+                let en = ends[bucket] as usize;
+                stack[sp] = (en - c, en, depth + 1);
                 sp += 1;
             }
         }
@@ -1416,6 +1421,13 @@ fn front_try(data: &mut [&str]) -> bool {
     let n = data.len();
     if n < 4096 {
         return false;
+    }
+    if data[0] <= data[1] && data[n - 2] <= data[n - 1] && data.windows(2).all(|p| p[0] <= p[1]) {
+        return true;
+    }
+    if data[0] >= data[1] && data[n - 2] >= data[n - 1] && data.windows(2).all(|p| p[0] >= p[1]) {
+        data.reverse();
+        return true;
     }
     let step = (n - 1) / 32;
     let mut tab = [0u64; 64];
