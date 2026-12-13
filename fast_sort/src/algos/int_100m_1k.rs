@@ -112,10 +112,6 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
         count_range_4lane(data, min, range as usize + 1);
         return;
     }
-    if diff.leading_zeros() < 24 && n >= (1 << 23) && n < (1 << 26) {
-        quicksort(data);
-        return;
-    }
     if n <= 24576 {
         msd_stack_buffered(data, diff);
         return;
