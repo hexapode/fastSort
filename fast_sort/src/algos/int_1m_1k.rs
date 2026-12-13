@@ -1027,13 +1027,19 @@ fn neon_adaptive_runs_i(data: &mut [i64], scratch: &mut [u8]) -> bool {
     let dir = neon_sampled_nearly_sorted(data);
     if dir != 0 {
         if dir < 0 {
+            if is_ordered_blk::<true>(data) {
+                data.reverse();
+                return true;
+            }
             data.reverse();
+        } else if is_ordered_blk::<false>(data) {
+            return true;
         }
         if neon_partial_insertion(data, n * 4) {
             return true;
         }
     }
-    let mut ends = [0usize; 129];
+    let mut ends = [n; 129];
     ends[0] = 0;
     let mut runs = 0usize;
     let mut i = 0usize;
