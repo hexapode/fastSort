@@ -80,12 +80,6 @@ where
             }
             return;
         }
-        // Medium-length initial runs benefit from skipping ordered network
-        // stages; heavily disordered inputs instead move only references.
-        if prefix >= 4 && prefix <= 16 {
-            direct_network(data, compare, prefix);
-            return;
-        }
         reference_sort(data, compare, prefix);
         return;
     }
