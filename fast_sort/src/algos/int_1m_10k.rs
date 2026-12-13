@@ -1,4 +1,4 @@
-//! Isolated specialist sort for `(int, input=1m, mem_budget=10k)`.
+//! Isolated specialist sort for `(int, input=1m, mem_budget=1k)`.
 //! Adaptive dense-permutation bitmap, 4-lane stack/scratch counting, natural-run
 //! merging, and L1-friendly MSD radix with scratch-buffered sub-bucket ping-pong.
 
@@ -545,8 +545,9 @@ fn radix(data: &mut [i64], different: u64, scratch: &mut [u8]) {
     let mut pending = [(z, z, 0u64); 2048];
     pending[0] = (0, data.len(), different);
     let mut used = 1;
-    let mut counts = [0usize; 256];
-    let mut next = [0usize; 256];
+    let mut counts = [0u32; 256];
+    let mut next = [0u32; 256];
+    let mut buf = [data[0]; 1024];
     while used > 0 {
         used -= 1;
         let (base, limit, different) = pending[used];
@@ -572,36 +573,47 @@ fn radix(data: &mut [i64], different: u64, scratch: &mut [u8]) {
         for &x in slice.iter() {
             counts[((((x as u64) ^ (1u64 << 63)) >> shift) & mask) as usize] += 1;
         }
-        let mut sum = 0;
+        let mut sum = 0u32;
         for b in 0..bins {
             next[b] = sum;
             sum += counts[b];
         }
-        let mut start = 0;
-        for b in 0..bins {
-            let end = start + counts[b];
-            while next[b] < end {
-                let pos = next[b];
-                let mut value = slice[pos];
-                loop {
-                    let dest = ((((value as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
-                    let index = next[dest];
-                    next[dest] += 1;
-                    let displaced = slice[index];
-                    slice[index] = value;
-                    value = displaced;
-                    if dest == b {
-                        break;
+        if slice.len() <= 1024 {
+            for &value in slice.iter() {
+                let dest = ((((value as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
+                let idx = next[dest] as usize;
+                next[dest] = (idx + 1) as u32;
+                buf[idx] = value;
+            }
+            slice.copy_from_slice(&buf[..slice.len()]);
+        } else {
+            let mut start = 0u32;
+            for b in 0..bins {
+                let end = start + counts[b];
+                while next[b] < end {
+                    let pos = next[b] as usize;
+                    let mut value = slice[pos];
+                    loop {
+                        let dest = ((((value as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
+                        let index = next[dest] as usize;
+                        next[dest] = (index + 1) as u32;
+                        let displaced = slice[index];
+                        slice[index] = value;
+                        value = displaced;
+                        if dest == b {
+                            break;
+                        }
                     }
                 }
+                start = end;
             }
-            start = end;
         }
         if shift == 0 {
             continue;
         }
-        let mut start = 0;
-        for &count in &counts[..bins] {
+        let mut start = 0usize;
+        for &count_u32 in &counts[..bins] {
+            let count = count_u32 as usize;
             let end = start + count;
             if count > 1 {
                 if count <= 32 {
@@ -1015,13 +1027,19 @@ fn neon_adaptive_runs_i(data: &mut [i64], scratch: &mut [u8]) -> bool {
     let dir = neon_sampled_nearly_sorted(data);
     if dir != 0 {
         if dir < 0 {
+            if is_ordered_blk::<true>(data) {
+                data.reverse();
+                return true;
+            }
             data.reverse();
+        } else if is_ordered_blk::<false>(data) {
+            return true;
         }
         if neon_partial_insertion(data, n * 4) {
             return true;
         }
     }
-    let mut ends = [0usize; 129];
+    let mut ends = [n; 129];
     ends[0] = 0;
     let mut runs = 0usize;
     let mut i = 0usize;
