@@ -16,8 +16,9 @@ pub fn sort_float_1k_1k(data: &mut [f64], scratch: &mut [u8])
         return;
     }
     if data.len() > 32 && data.len() <= 128 && scratch.len() >= 1024 {
-        scatter_scratch(data, &mut scratch[..1024]);
-        return;
+        if scatter_scratch(data, &mut scratch[..1024]) {
+            return;
+        }
     }
     if data.len() == 128 {
         network(data.try_into().unwrap());
@@ -566,7 +567,7 @@ fn fkey(bits: u64) -> i64 {
 }
 
 #[inline(always)]
-fn scatter_scratch(data: &mut [f64], sb: &mut [u8]) {
+fn scatter_scratch(data: &mut [f64], sb: &mut [u8]) -> bool {
     let mut mn0 = data[0];
     let mut mx0 = mn0;
     let mut mn1 = mn0;
@@ -587,7 +588,7 @@ fn scatter_scratch(data: &mut [f64], sb: &mut [u8]) {
     let mn = if mn1 < mn0 { mn1 } else { mn0 };
     let mx = if mx1 > mx0 { mx1 } else { mx0 };
     if rank_place(data, mn, mx) {
-        return;
+        return true;
     }
     let mut scale = 255.0 / (mx - mn);
     if !(scale < 1e300) {
@@ -595,9 +596,15 @@ fn scatter_scratch(data: &mut [f64], sb: &mut [u8]) {
     }
     let off = 4503599627370496.0 - mn * scale;
     let mut counts = [0u8; 256];
+    let mut max_c = 0u8;
     for &x in data.iter() {
         let k = (x * scale + off).to_bits() as u8;
-        counts[k as usize] += 1;
+        let c = counts[k as usize] + 1;
+        counts[k as usize] = c;
+        if c > max_c { max_c = c; }
+    }
+    if max_c > 24 {
+        return false;
     }
     let mut base = 0u64;
     for c in counts.chunks_exact_mut(8) {
@@ -617,6 +624,7 @@ fn scatter_scratch(data: &mut [f64], sb: &mut [u8]) {
     }
     let n = data.len();
     ins_from(data, &sb[..n * 8]);
+    true
 }
 
 #[inline(always)]
