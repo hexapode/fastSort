@@ -662,6 +662,9 @@ fn sort_str_100k_1k_brp<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
     if data.len() >= 256 && local_ins_gate_str(data) {
         return;
     }
+    if data.len() >= 256 && data.len() <= 2048 && buf_runs_gate_str(data) && buf_runs_str_cold(data, scratch) {
+        return;
+    }
     sort_str_100k_1k_pre_nfu(data, scratch);
 }
 
@@ -977,14 +980,9 @@ fn local_ins_gate_str<'a>(data: &mut [&'a str]) -> bool {
     let a = lcl_b0(data[0]);
     let b = lcl_b0(data[step]);
     let c = lcl_b0(data[step * 2]);
-    let asc3 = a <= b && b <= c;
-    let desc3 = a >= b && b >= c;
-    if !asc3 && !desc3 {
-        return false;
-    }
     let d = lcl_b0(data[step * 3]);
-    let asc = asc3 && c <= d;
-    let desc = desc3 && c >= d;
+    let asc = a <= b && b <= c && c <= d;
+    let desc = a >= b && b >= c && c >= d;
     if !asc && !desc {
         return false;
     }
@@ -1098,6 +1096,34 @@ fn buf_runs_str_cold<'a>(data: &mut [&'a str], scratch: &mut [u8]) -> bool {
         if (runs == 1 && lo < 32) || (runs == 4 && lo < 128) {
             return false;
         }
+    }
+    if first_asc_end >= (n >> 1) && first_asc_end < n && (lo < n || runs >= 6) {
+        let m = first_asc_end;
+        sort_str_100k_1k_srbody(&mut data[m..n], scratch);
+        if data[m - 1] <= data[m] {
+            return true;
+        }
+        let mut buf = [data[0]; 2048];
+        let mut i = 0usize;
+        let mut j = m;
+        let mut k = 0usize;
+        while i < m && j < n {
+            if data[j] < data[i] {
+                buf[k] = data[j];
+                j += 1;
+            } else {
+                buf[k] = data[i];
+                i += 1;
+            }
+            k += 1;
+        }
+        if i < m {
+            buf[k..k + (m - i)].copy_from_slice(&data[i..m]);
+        } else if j < n {
+            buf[k..k + (n - j)].copy_from_slice(&data[j..n]);
+        }
+        data.copy_from_slice(&buf[..n]);
+        return true;
     }
     if lo == n {
         if runs <= 1 {
