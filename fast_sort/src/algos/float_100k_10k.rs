@@ -76,11 +76,46 @@ fn is_reversed_f(data: &[f64]) -> bool {
     true
 }
 
+#[inline(always)]
+fn sampled_nearly_sorted_dir_f(data: &[f64]) -> i8 {
+    let n = data.len();
+    if n < 256 {
+        return 0;
+    }
+    let step = (n / 64).max(1);
+    let mut asc_inv = 0usize;
+    let mut desc_inv = 0usize;
+    let mut i = step;
+    while i < n {
+        let a = enc(data[i - step]);
+        let b = enc(data[i]);
+        if b < a {
+            asc_inv += 1;
+        } else if b > a {
+            desc_inv += 1;
+        }
+        if asc_inv > 4 && desc_inv > 4 {
+            return 0;
+        }
+        i += step;
+    }
+    if asc_inv <= 4 { 1 } else { -1 }
+}
+
 #[inline(never)]
 fn adaptive_runs_f(data: &mut [f64]) -> bool {
     let n = data.len();
     if n < 64 {
         return false;
+    }
+    let dir = sampled_nearly_sorted_dir_f(data);
+    if dir != 0 {
+        if dir < 0 {
+            data.reverse();
+        }
+        if partial_insertion_f(data, n / 2) {
+            return true;
+        }
     }
     let mut ends = [0usize; 65];
     let mut runs = 0usize;
