@@ -3,7 +3,7 @@
 //! and allocation-free radix partitioning with bounded task storage.
 
 #[inline(never)]
-pub fn sort_float_10g_100m(data: &mut [f64], scratch: &mut [u8]) {
+fn sort_float_10g_100m_rbody(data: &mut [f64], scratch: &mut [u8]) {
     if repeated_scan_f(data) {
         return;
     }
@@ -1117,6 +1117,46 @@ fn few_unique_fz(data: &mut [f64], scratch: &mut [u8]) -> bool {
             *slot = v;
         }
         pos += cnt;
+    }
+    true
+}
+
+/// Reversed inputs are reversed in one checked pass; everything else takes the
+/// unchanged specialist.
+#[inline(never)]
+pub fn sort_float_10g_100m(data: &mut [f64], scratch: &mut [u8]) {
+    if reverse_if_descending_f(data) {
+        return;
+    }
+    sort_float_10g_100m_rbody(data, scratch);
+}
+
+/// Non-ascending inputs are reversed in a single pass that checks order while
+/// it swaps from both ends; the first out-of-order pair undoes the swaps made
+/// so far and returns false with the input unchanged.
+#[inline(never)]
+fn reverse_if_descending_f(data: &mut [f64]) -> bool {
+    let n = data.len();
+    let lt = |x: f64, y: f64| x.total_cmp(&y) == core::cmp::Ordering::Less;
+    if n < (1 << 23) || lt(data[0], data[1]) || lt(data[n - 2], data[n - 1]) || lt(data[0], data[n - 1]) {
+        return false;
+    }
+    let (mut i, mut j) = (0usize, n - 1);
+    while i < j {
+        let (a, a1, b0, b) = (data[i], data[i + 1], data[j - 1], data[j]);
+        if lt(a, a1) || lt(b0, b) {
+            let (mut p, mut q) = (0usize, n - 1);
+            while p < i {
+                data.swap(p, q);
+                p += 1;
+                q -= 1;
+            }
+            return false;
+        }
+        data[i] = b;
+        data[j] = a;
+        i += 1;
+        j -= 1;
     }
     true
 }
