@@ -13,45 +13,147 @@ fn sort_str_100k_100k_srbody(data: &mut [&str], scratch: &mut [u8]) {
 }
 
 #[inline(always)]
+fn pack_prefix56(bytes: &[u8], idx: usize) -> u64 {
+    let p56 = if bytes.len() >= 7 {
+        ((bytes[0] as u64) << 48)
+            | ((bytes[1] as u64) << 40)
+            | ((bytes[2] as u64) << 32)
+            | ((bytes[3] as u64) << 24)
+            | ((bytes[4] as u64) << 16)
+            | ((bytes[5] as u64) << 8)
+            | (bytes[6] as u64)
+    } else {
+        let mut p = 0u64;
+        let mut shift = 48;
+        for &b in bytes {
+            p |= (b as u64) << shift;
+            shift -= 8;
+        }
+        p
+    };
+    (p56 << 8) | (idx as u64)
+}
+
+#[inline(always)]
+fn insertion_pack56_copy<'a>(src: &[&'a str], dst: &mut [&'a str], depth: usize) {
+    let m = src.len();
+    if m == 2 {
+        let a = src[0];
+        let b = src[1];
+        if a.as_bytes()[depth..] > b.as_bytes()[depth..] {
+            dst[0] = b;
+            dst[1] = a;
+        } else {
+            dst[0] = a;
+            dst[1] = b;
+        }
+        return;
+    }
+    let mut packed = [0u64; 32];
+    for i in 0..m {
+        let s = src[i];
+        let bytes = &s.as_bytes()[depth..];
+        let key = pack_prefix56(bytes, i);
+        let k_hi = key & !0xFFu64;
+        let mut j = i;
+        while j > 0 {
+            let prev = packed[j - 1];
+            let p_hi = prev & !0xFFu64;
+            if k_hi < p_hi
+                || (k_hi == p_hi && bytes < &src[(prev & 0xFF) as usize].as_bytes()[depth..])
+            {
+                packed[j] = prev;
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+        packed[j] = key;
+    }
+    for i in 0..m {
+        dst[i] = src[(packed[i] & 0xFF) as usize];
+    }
+}
+
+#[inline(always)]
 fn sort_body<const N: usize>(data: &mut [&str], scratch: &mut [u8]) {
     let mut buffer = [""; N];
     if data.len() >= 512 && template_sort::<N>(data, &mut buffer) {
         return;
     }
     let mut digits = [data.len() as u8; 2048];
-    let mut pending = [(0usize, 0usize, 0usize); 128];
-    pending[0] = (0, data.len(), 0);
+    let mut pending = [(0usize, 0usize, 0usize, false); 128];
+    pending[0] = (0, data.len(), 0, false);
     let mut used = 1;
+    let mut counts = [0u16; 257];
+    let mut ends = [0u16; 257];
     while used != 0 {
         used -= 1;
-        let (lo, hi, mut depth) = pending[used];
-        let slice = &mut data[lo..hi];
-        if slice.len() <= 32 { insertion(slice, depth); continue; }
+        let (lo, hi, mut depth, in_buf) = pending[used];
+        let m = hi - lo;
+        if m <= 32 {
+            if in_buf {
+                insertion_pack56_copy(&buffer[lo..hi], &mut data[lo..hi], depth);
+            } else {
+                insertion(&mut data[lo..hi], depth);
+            }
+            continue;
+        }
+        let (src, dst): (&[&str], &mut [&str]) = if in_buf {
+            (&buffer[lo..hi], &mut data[lo..hi])
+        } else {
+            (&data[lo..hi], &mut buffer[lo..hi])
+        };
         let initial_depth = depth;
-        depth = common_prefix(&slice[..slice.len().min(16)], initial_depth);
-        let mut counts = [0u16; 257];
-        let (minimum, maximum) = match prefix_histogram(slice, initial_depth, depth, true, &mut counts, &mut digits) {
+        depth = common_prefix(&src[..m.min(16)], initial_depth);
+        let (minimum, maximum) = match prefix_histogram(src, initial_depth, depth, true, &mut counts, &mut digits) {
             Some(bounds) => bounds,
             None => {
-                depth = common_prefix(slice, initial_depth);
+                depth = common_prefix(src, initial_depth);
                 counts.fill(0);
-                prefix_histogram(slice, initial_depth, depth, false, &mut counts, &mut digits).unwrap()
+                prefix_histogram(src, initial_depth, depth, false, &mut counts, &mut digits).unwrap()
             }
         };
-        if counts[0] as usize == slice.len() { continue; }
-        let mut ends = [0u16; 257];
-        let mut sum = 0;
+        if counts[0] as usize == m {
+            counts[0] = 0;
+            if in_buf {
+                dst.copy_from_slice(src);
+            }
+            continue;
+        }
+        let mut sum = 0u16;
         for b in minimum..=maximum { ends[b] = sum; sum += counts[b]; }
-        for (&value, &cached) in slice.iter().zip(digits.iter()) {
+        for (&value, &cached) in src.iter().zip(digits.iter()) {
             let b = cached as usize;
-            buffer[ends[b] as usize] = value;
+            dst[ends[b] as usize] = value;
             ends[b] += 1;
         }
-        slice.copy_from_slice(&buffer[..slice.len()]);
-        for b in minimum.max(1)..=maximum {
-            if counts[b] > 1 {
-                if used == pending.len() { fallback_sort(data, scratch); return; }
-                pending[used] = (lo + (ends[b] - counts[b]) as usize, lo + ends[b] as usize, depth + 1);
+        let next_in_buf = !in_buf;
+        for b in minimum..=maximum {
+            let c = counts[b] as usize;
+            if c == 0 { continue; }
+            counts[b] = 0;
+            let en = lo + ends[b] as usize;
+            let st = en - c;
+            if b == 0 || c == 1 {
+                if next_in_buf {
+                    data[st..en].copy_from_slice(&buffer[st..en]);
+                }
+            } else if c <= 32 {
+                if next_in_buf {
+                    insertion_pack56_copy(&buffer[st..en], &mut data[st..en], depth + 1);
+                } else {
+                    insertion(&mut data[st..en], depth + 1);
+                }
+            } else {
+                if used == pending.len() {
+                    if next_in_buf {
+                        data[st..en].copy_from_slice(&buffer[st..en]);
+                    }
+                    fallback_sort(data, scratch);
+                    return;
+                }
+                pending[used] = (st, en, depth + 1, next_in_buf);
                 used += 1;
             }
         }
