@@ -194,23 +194,16 @@ use core::cmp::Ordering;
 
 #[inline(always)]
 fn pack_prefix48(bytes: &[u8], idx: u16) -> u64 {
-    let p48 = if bytes.len() >= 6 {
-        ((bytes[0] as u64) << 40)
-            | ((bytes[1] as u64) << 32)
-            | ((bytes[2] as u64) << 24)
-            | ((bytes[3] as u64) << 16)
-            | ((bytes[4] as u64) << 8)
-            | (bytes[5] as u64)
+    let p48_hi = if bytes.len() >= 8 {
+        u64::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], 0, 0])
+    } else if bytes.len() >= 6 {
+        u64::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], 0, 0])
     } else {
-        let mut p = 0u64;
-        let mut shift = 40;
-        for &b in bytes {
-            p |= (b as u64) << shift;
-            shift -= 8;
-        }
-        p
+        let mut a = [0u8; 8];
+        a[..bytes.len()].copy_from_slice(bytes);
+        u64::from_be_bytes(a)
     };
-    (p48 << 16) | (idx as u64)
+    p48_hi | (idx as u64)
 }
 
 #[inline(always)]
