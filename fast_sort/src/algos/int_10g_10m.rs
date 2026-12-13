@@ -753,7 +753,10 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
 }
 
 #[inline(never)]
-fn sort_int_10g_10m_brp(data: &mut [i64], scratch: &mut [u8]) {
+pub fn sort_int_10g_10m(data: &mut [i64], scratch: &mut [u8]) {
+    if brp_try(data, scratch, sort_int_10g_10m) {
+        return;
+    }
     if let Some(mid) = neon_few_unique_hash_i(data) {
         if mid < data.len() {
             sort_int_10g_10m_hbody(&mut data[mid..], scratch);
@@ -807,9 +810,9 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
     let mut ordered = [0i64; 4096];
     let mut distinct = 0usize;
     let mut exc_cnt = 0usize;
-    let max_exc = n / 4;
+    let max_exc = n / 16;
 
-    for &k in data.iter() {
+    for (fux_pos, &k) in data.iter().enumerate() {
         let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
         let mut probes = 0usize;
         let mut found = false;
@@ -833,7 +836,7 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
                 counts[slot] = 1;
             } else {
                 exc_cnt += 1;
-                if exc_cnt > max_exc {
+                if exc_cnt > max_exc || (fux_pos >= 65536 && exc_cnt * 16 > fux_pos) {
                     return None;
                 }
             }
@@ -892,13 +895,6 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
     Some(n - exc_cnt)
 }
 
-pub fn sort_int_10g_10m(data: &mut [i64], scratch: &mut [u8]) {
-    if brp_try(data, scratch, sort_int_10g_10m_brp) {
-        return;
-    }
-    sort_int_10g_10m_brp(data, scratch);
-}
-
 #[inline(always)]
 fn brp_key(x: i64) -> i64 {
     x
@@ -920,6 +916,8 @@ fn brp_ins(v: &mut [i64]) {
 /// One block repeated r (2..=16) times with a few changed elements: sort only
 /// the first block, then expand it in place (backward) with the short leftover
 /// tail and the exceptions. Anything else bails after a few sampled compares.
+#[cold]
+#[inline(never)]
 fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])) -> bool {
     let n = data.len();
     if n < 65536 {
