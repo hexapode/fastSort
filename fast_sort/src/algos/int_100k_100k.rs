@@ -28,6 +28,15 @@ pub fn sort_int_100k_100k(data: &mut [i64], scratch: &mut [u8]) {
     if append_tail::<2048>(data) {
         return;
     }
+    if n <= 12800 && natural_runs_i100k(data) {
+        return;
+    }
+    if n >= 256 && nfu_gate_i100k(data) && nfu_try_i100k_512(data, scratch) {
+        return;
+    }
+    if n >= 256 && local_ins_gate_i100k(data) {
+        return;
+    }
     let (min, max) = min_max_2(data);
     let range = (max as u64).wrapping_sub(min as u64);
 
@@ -936,4 +945,447 @@ fn bucket_spread(data: &[i64], min: i64, range: u64) -> bool {
         seen[w] |= m;
     }
     hits <= 3
+}
+
+
+#[inline(always)]
+fn nfu_gate_i100k(data: &[i64]) -> bool {
+    let n = data.len();
+    let a = data[0];
+    let b = data[n >> 2];
+    let c = data[n >> 1];
+    let d = data[(n * 3) >> 2];
+    let e = data[n - 1];
+    a == b || a == c || a == d || a == e || b == c || b == d || b == e || c == d || c == e || d == e
+}
+
+#[inline(always)]
+fn local_ins_gate_i100k(data: &mut [i64]) -> bool {
+    let n = data.len();
+    let step = (n >> 6).max(1);
+    let a = data[0];
+    let b = data[step];
+    let c = data[step * 2];
+    let d = data[step * 3];
+    // Fast 3-compare exit on uniform_random: must be monotone across first 4 strided samples
+    let asc = a <= b && b <= c && c <= d;
+    let desc = a >= b && b >= c && c >= d;
+    if !asc && !desc {
+        return false;
+    }
+    local_ins_i100k_cold(data, asc)
+}
+
+#[cold]
+#[inline(never)]
+fn local_ins_i100k_cold(data: &mut [i64], is_asc: bool) -> bool {
+    let n = data.len();
+    let step = (n >> 6).max(1);
+    let mut prev = data[0];
+    let mut idx = step;
+    if is_asc {
+        while idx < n {
+            let cur = data[idx];
+            if cur < prev {
+                return false;
+            }
+            prev = cur;
+            idx += step;
+        }
+    } else {
+        while idx < n {
+            let cur = data[idx];
+            if cur > prev {
+                return false;
+            }
+            prev = cur;
+            idx += step;
+        }
+        data.reverse();
+    }
+    let budget = n * 16;
+    let mut shifts = 0usize;
+    for i in 1..n {
+        let v = data[i];
+        if v < data[i - 1] {
+            let mut j = i;
+            while j > 0 && data[j - 1] > v {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = v;
+            shifts += i - j;
+            if shifts > budget {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[inline(always)]
+fn natural_runs_i100k(data: &mut [i64]) -> bool {
+    let n = data.len();
+    if n < 64 {
+        return false;
+    }
+    let mut e = 1usize;
+    let mut prev = data[0];
+    let mut desc = 0u64;
+    if data[1] < prev {
+        while e < n && data[e] < prev {
+            prev = data[e];
+            e += 1;
+        }
+        desc = 1;
+    } else {
+        while e < n && data[e] >= prev {
+            prev = data[e];
+            e += 1;
+        }
+    }
+    if e < 48 {
+        return false;
+    }
+    natural_runs_i100k_cold(data, e, desc)
+}
+
+#[cold]
+#[inline(never)]
+fn natural_runs_i100k_cold(data: &mut [i64], first_e: usize, mut desc: u64) -> bool {
+    let n = data.len();
+    if n > 12800 {
+        return false;
+    }
+    let mut bounds = [0usize; 65];
+    let mut runs = 1usize;
+    bounds[1] = first_e;
+    let mut s = first_e;
+    while s < n {
+        if runs == 64 {
+            return false;
+        }
+        let mut e = s + 1;
+        let mut prev = data[s];
+        if e < n && data[e] < prev {
+            while e < n && data[e] < prev {
+                prev = data[e];
+                e += 1;
+            }
+            desc |= 1u64 << runs;
+        } else {
+            while e < n && data[e] >= prev {
+                prev = data[e];
+                e += 1;
+            }
+        }
+        runs += 1;
+        bounds[runs] = e;
+        s = e;
+    }
+    for r in 0..runs {
+        if (desc >> r) & 1 != 0 {
+            data[bounds[r]..bounds[r + 1]].reverse();
+        }
+    }
+    if runs <= 1 {
+        return true;
+    }
+    let mut buf = [0i64; 12800];
+    let mut cur = runs;
+    let mut from_data = true;
+    while cur > 1 {
+        let mut next = 0usize;
+        let mut i = 0usize;
+        while i + 1 < cur {
+            let a = bounds[i];
+            let m = bounds[i + 1];
+            let b = bounds[i + 2];
+            if from_data {
+                let (mut l, mut r, mut w) = (a, m, a);
+                while l < m && r < b {
+                    if data[l] <= data[r] {
+                        buf[w] = data[l]; l += 1;
+                    } else {
+                        buf[w] = data[r]; r += 1;
+                    }
+                    w += 1;
+                }
+                if l < m { buf[w..w + (m - l)].copy_from_slice(&data[l..m]); }
+                else if r < b { buf[w..w + (b - r)].copy_from_slice(&data[r..b]); }
+            } else {
+                let (mut l, mut r, mut w) = (a, m, a);
+                while l < m && r < b {
+                    if buf[l] <= buf[r] {
+                        data[w] = buf[l]; l += 1;
+                    } else {
+                        data[w] = buf[r]; r += 1;
+                    }
+                    w += 1;
+                }
+                if l < m { data[w..w + (m - l)].copy_from_slice(&buf[l..m]); }
+                else if r < b { data[w..w + (b - r)].copy_from_slice(&buf[r..b]); }
+            }
+            next += 1;
+            bounds[next] = b;
+            i += 2;
+        }
+        if i < cur {
+            let a = bounds[i];
+            let b = bounds[cur];
+            if from_data {
+                buf[a..b].copy_from_slice(&data[a..b]);
+            } else {
+                data[a..b].copy_from_slice(&buf[a..b]);
+            }
+            next += 1;
+            bounds[next] = b;
+        }
+        cur = next;
+        from_data = !from_data;
+    }
+    if !from_data {
+        data.copy_from_slice(&buf[..n]);
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn nfu_try_i100k(data: &mut [i64], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    let mut keys = [0i64; 128];
+    let mut cnt = [0u16; 128];
+    let mut used = 0usize;
+    let mut p = n;
+    let mut last_k = data[0];
+    let mut last_s = usize::MAX;
+    let probe_end = (n >> 1).min(128);
+    for i in 0..probe_end {
+        let k = data[i];
+        if last_s != usize::MAX && k == last_k {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = ((k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 57) as usize;
+        while cnt[s] != 0 && keys[s] != k {
+            s = (s + 1) & 127;
+        }
+        if cnt[s] == 0 {
+            if used == 64 {
+                return false;
+            }
+            keys[s] = k;
+            used += 1;
+        }
+        cnt[s] += 1;
+        last_k = k;
+        last_s = s;
+    }
+    'scan: for i in probe_end..n {
+        let k = data[i];
+        if last_s != usize::MAX && k == last_k {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = ((k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 57) as usize;
+        loop {
+            if cnt[s] == 0 {
+                if used == 64 {
+                    p = i;
+                    break 'scan;
+                }
+                keys[s] = k;
+                cnt[s] = 1;
+                used += 1;
+                last_k = k;
+                last_s = s;
+                break;
+            }
+            if keys[s] == k {
+                cnt[s] += 1;
+                last_k = k;
+                last_s = s;
+                break;
+            }
+            s = (s + 1) & 127;
+        }
+    }
+    if p < n - (n >> 2) {
+        return false;
+    }
+    let mut pairs = [(0i64, 0u16); 64];
+    let mut m = 0usize;
+    for s in 0..128 {
+        if cnt[s] != 0 {
+            pairs[m] = (keys[s], cnt[s]);
+            m += 1;
+        }
+    }
+    for i in 1..m {
+        let cur = pairs[i];
+        let mut j = i;
+        while j > 0 && cur.0 < pairs[j - 1].0 {
+            pairs[j] = pairs[j - 1];
+            j -= 1;
+        }
+        pairs[j] = cur;
+    }
+    if p == n {
+        let mut w = 0usize;
+        for &(k, c) in &pairs[..m] {
+            let cu = c as usize;
+            data[w..w + cu].fill(k);
+            w += cu;
+        }
+        return true;
+    }
+    let tail = &mut data[p..n];
+    if tail.len() <= 32 {
+        insertion(tail);
+    } else {
+        sort_int_100k_100k(tail, scratch);
+    }
+    let mut w = 0usize;
+    let mut t = p;
+    for &(k, c) in &pairs[..m] {
+        while t < n && data[t] < k {
+            data[w] = data[t];
+            w += 1;
+            t += 1;
+        }
+        let cu = c as usize;
+        data[w..w + cu].fill(k);
+        w += cu;
+    }
+    while t < n {
+        data[w] = data[t];
+        w += 1;
+        t += 1;
+    }
+    true
+}
+
+
+#[inline(always)]
+fn nfu512_hash(k: i64) -> usize {
+    (((k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 54) as usize
+}
+
+#[cold]
+#[inline(never)]
+fn nfu_try_i100k_512(data: &mut [i64], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    // Fast 128-sample gate: if > 96 distinct in 128 samples, bail out immediately
+    let step = (n >> 7).max(1);
+    let mut keys = [0i64; 1024];
+    let mut cnt = [0u32; 1024];
+    let mut uniq = 0usize;
+    let mut idx = 0usize;
+    for _ in 0..128 {
+        let k = data[idx];
+        let mut h = nfu512_hash(k);
+        loop {
+            if cnt[h] == 0 {
+                keys[h] = k;
+                cnt[h] = 1;
+                uniq += 1;
+                if uniq > 96 {
+                    return false;
+                }
+                break;
+            }
+            if keys[h] == k {
+                break;
+            }
+            h = (h + 1) & 1023;
+        }
+        idx += step;
+        if idx >= n { idx -= n; }
+    }
+    // Reset counts for full pass
+    cnt.fill(0);
+    uniq = 0;
+    let mut ex = [0i64; 2048];
+    let mut ne = 0usize;
+    let max_ex = (n >> 3).min(2048);
+    for &k in data.iter() {
+        let mut h = nfu512_hash(k);
+        loop {
+            let c = cnt[h];
+            if c == 0 {
+                if uniq < 512 {
+                    keys[h] = k;
+                    cnt[h] = 1;
+                    uniq += 1;
+                    break;
+                }
+                if ne >= max_ex {
+                    return false;
+                }
+                ex[ne] = k;
+                ne += 1;
+                break;
+            }
+            if keys[h] == k {
+                cnt[h] = c + 1;
+                break;
+            }
+            h = (h + 1) & 1023;
+        }
+    }
+    // Gather (key, count) pairs and sort them (uniq <= 512)
+    let mut pairs = [(0i64, 0u32); 512];
+    let mut m = 0usize;
+    for h in 0..1024 {
+        let c = cnt[h];
+        if c != 0 {
+            pairs[m] = (keys[h], c);
+            m += 1;
+        }
+    }
+    // Insertion/shell sort pairs[..m] by key
+    let mut gap = m >> 1;
+    while gap > 0 {
+        for i in gap..m {
+            let p = pairs[i];
+            let mut j = i;
+            while j >= gap && pairs[j - gap].0 > p.0 {
+                pairs[j] = pairs[j - gap];
+                j -= gap;
+            }
+            pairs[j] = p;
+        }
+        gap >>= 1;
+    }
+    if ne == 0 {
+        let mut w = 0usize;
+        for i in 0..m {
+            let (k, c) = pairs[i];
+            let c = c as usize;
+            data[w..w + c].fill(k);
+            w += c;
+        }
+        return true;
+    }
+    sort_int_100k_100k(&mut ex[..ne], scratch);
+    let mut w = 0usize;
+    let mut ei = 0usize;
+    for i in 0..m {
+        let (k, c) = pairs[i];
+        while ei < ne && ex[ei] < k {
+            data[w] = ex[ei];
+            w += 1;
+            ei += 1;
+        }
+        let c = c as usize;
+        data[w..w + c].fill(k);
+        w += c;
+    }
+    while ei < ne {
+        data[w] = ex[ei];
+        w += 1;
+        ei += 1;
+    }
+    true
 }
