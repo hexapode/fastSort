@@ -330,8 +330,81 @@ fn msd_stack_f(data: &mut [f64]) {
     }
 
     let mut stack = [(0usize, 0usize, 0u64); 1024];
-    stack[0] = (0, n, root_diff);
-    let mut sp = 1usize;
+    let mut sp = 0usize;
+    let mut big = [(0usize, 0usize); 512];
+    let mut nbig = 0usize;
+
+    let top_highest = 63 - root_diff.leading_zeros();
+    if n >= 2048 && top_highest >= 10 {
+        let shift = top_highest - 10;
+        let next_diff = root_diff & !((0x7ffu64) << shift);
+        let mut counts = [0u16; 2048];
+        for i in 0..n {
+            counts[((keys[i] >> shift) & 0x7ff) as usize] += 1;
+        }
+        let mut offsets = [0u16; 2048];
+        let mut sum = 0u16;
+        let mut non_empty = 0usize;
+        for b in 0..2048 {
+            let c = counts[b];
+            offsets[b] = sum;
+            sum += c;
+            if c > 0 { non_empty += 1; }
+        }
+        if non_empty <= 1 {
+            if next_diff != 0 {
+                stack[0] = (0, n, next_diff);
+                sp = 1;
+                big[0] = (0, n);
+                nbig = 1;
+            }
+        } else {
+            let mut write = offsets;
+            for i in 0..n {
+                let k = keys[i];
+                let b = ((k >> shift) & 0x7ff) as usize;
+                let p = write[b] as usize;
+                write[b] = (p + 1) as u16;
+                buf[p] = k;
+            }
+            if next_diff == 0 {
+                for i in 0..n {
+                    data[i] = dec(buf[i]);
+                }
+                return;
+            }
+            for b in 0..2048 {
+                let c = counts[b] as usize;
+                if c == 0 { continue; }
+                let st = offsets[b] as usize;
+                let en = st + c;
+                if c == 1 {
+                    data[st] = dec(buf[st]);
+                } else if c <= 24 {
+                    insertion_u64(&mut buf[st..en]);
+                    for i in st..en {
+                        data[i] = dec(buf[i]);
+                    }
+                } else if sp < stack.len() && nbig < big.len() {
+                    keys[st..en].copy_from_slice(&buf[st..en]);
+                    stack[sp] = (st, en, if c > 256 { 0 } else { next_diff });
+                    sp += 1;
+                    big[nbig] = (st, en);
+                    nbig += 1;
+                } else {
+                    heapsort_u64(&mut buf[st..en]);
+                    for i in st..en {
+                        data[i] = dec(buf[i]);
+                    }
+                }
+            }
+        }
+    } else {
+        stack[0] = (0, n, root_diff);
+        sp = 1;
+        big[0] = (0, n);
+        nbig = 1;
+    }
 
     while sp > 0 {
         sp -= 1;
@@ -366,12 +439,10 @@ fn msd_stack_f(data: &mut [f64]) {
                 let c = counts[b];
                 offsets[b] = sum;
                 sum += c;
-                if c > 0 {
-                    non_empty += 1;
-                }
+                if c > 0 { non_empty += 1; }
             }
             if non_empty <= 1 {
-                if next_diff != 0 {
+                if next_diff != 0 && sp < stack.len() {
                     stack[sp] = (lo, hi, next_diff);
                     sp += 1;
                 }
@@ -419,12 +490,10 @@ fn msd_stack_f(data: &mut [f64]) {
             let c = counts[b];
             offsets[b] = sum;
             sum += c;
-            if c > 0 {
-                non_empty += 1;
-            }
+            if c > 0 { non_empty += 1; }
         }
         if non_empty <= 1 {
-            if next_diff != 0 {
+            if next_diff != 0 && sp < stack.len() {
                 stack[sp] = (lo, hi, next_diff);
                 sp += 1;
             }
@@ -458,11 +527,13 @@ fn msd_stack_f(data: &mut [f64]) {
         }
     }
 
-    for i in 0..n {
-        data[i] = dec(keys[i]);
+    for k in 0..nbig {
+        let (st, en) = big[k];
+        for i in st..en {
+            data[i] = dec(keys[i]);
+        }
     }
 }
-
 #[inline(always)]
 fn insertion_u64(data: &mut [u64]) {
     for i in 1..data.len() {
