@@ -75,10 +75,6 @@ pub fn sort_int_100k_10k(data: &mut [i64], scratch: &mut [u8]) {
     }
 
     let diff = (min as u64) ^ (max as u64);
-    if n <= u32::MAX as usize && scratch.len() / 8 >= n {
-        msd_pingpong(data, scratch, diff);
-        return;
-    }
     radix_inplace(data, diff, scratch);
 }
 
@@ -451,10 +447,6 @@ fn radix_inplace(data: &mut [i64], different: u64, scratch: &mut [u8]) {
         }
         if slice.len() <= 32 {
             small_sort(slice);
-            continue;
-        }
-        if slice.len() <= scratch.len() / 8 && slice.len() <= u32::MAX as usize {
-            msd_pingpong(slice, scratch, diff);
             continue;
         }
         let bits = (usize::BITS - slice.len().leading_zeros())
