@@ -26,7 +26,9 @@ fn radix_sort(data: &mut [&str], scratch: &mut [u8]) {
     // than dropping work or recursing with data-dependent stack consumption.
     // Fixed workspace independent of input length, within the 256 KiB stack cap.
     let z = data.len() as u8;
-    let mut local_scratch = [z; 81920];
+    let mut local_idx = [z as u16; 16384];
+    let mut local_tmp = [z as u16; 16384];
+    let mut local_dig = [z; 16384];
     let mut stack = [(data.len(), 0usize, 0usize); 512];
     let mut used = 1;
     stack[0] = (0, data.len(), 0);
@@ -34,8 +36,9 @@ fn radix_sort(data: &mut [&str], scratch: &mut [u8]) {
         used -= 1;
         let (lo, hi, mut depth) = stack[used];
         let slice = &mut data[lo..hi];
-        if slice.len() > 32 && slice.len() <= local_scratch.len() / 5 {
-            buffered_sort_str_1m_100k(slice, &mut local_scratch, depth);
+        if slice.len() > 32 && slice.len() <= 16384 {
+            let len = slice.len();
+            buffered_sort_u16(slice, &mut local_idx[..len], &mut local_tmp[..len], &mut local_dig[..len], depth);
             continue;
         }
         if slice.len() > 32 && slice.len() <= 65536 && scratch.len() / 5 >= slice.len() {
@@ -190,6 +193,124 @@ fn sift(data: &mut [&str], mut root: usize, end: usize) {
 use core::cmp::Ordering;
 
 #[inline(never)]
+#[inline(never)]
+fn buffered_sort_u16(data: &mut [&str], indices: &mut [u16], temporary: &mut [u16], digits: &mut [u8], initial_depth: usize) {
+    let n = data.len();
+    for i in 0..n {
+        indices[i] = i as u16;
+    }
+    let mut stack = [(n, n, initial_depth); 512];
+    stack[0] = (0, n, initial_depth);
+    let mut sp = 1;
+    let mut counts = [0u16; 257];
+    let mut ends = [n as u16; 257];
+    while sp != 0 {
+        sp -= 1;
+        let (lo, hi, mut depth) = stack[sp];
+        if hi - lo <= 24 {
+            let mut keys = [depth as u64; 24];
+            for i in lo..hi {
+                let bytes = &data[indices[i] as usize].as_bytes()[depth..];
+                keys[i - lo] = if bytes.len() >= 8 {
+                    u64::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])
+                } else {
+                    let mut prefix = [0u8; 8];
+                    prefix[..bytes.len()].copy_from_slice(bytes);
+                    u64::from_be_bytes(prefix)
+                };
+            }
+            for i in lo + 1..hi {
+                let value = indices[i];
+                let key = keys[i - lo];
+                let mut j = i;
+                while j > lo && (key < keys[j - lo - 1] ||
+                    (key == keys[j - lo - 1] && data[value as usize].as_bytes()[depth..]
+                    < data[indices[j - 1] as usize].as_bytes()[depth..])) {
+                    indices[j] = indices[j - 1];
+                    keys[j - lo] = keys[j - lo - 1];
+                    j -= 1;
+                }
+                indices[j] = value;
+                keys[j - lo] = key;
+            }
+            continue;
+        }
+        let first = data[indices[lo] as usize].as_bytes();
+        let mut common = first.len();
+        for i in lo + 1..hi {
+            let bytes = data[indices[i] as usize].as_bytes();
+            common = common.min(bytes.len());
+            let mut p = depth;
+            while p + 8 <= common && first[p..p + 8] == bytes[p..p + 8] {
+                p += 8;
+            }
+            while p < common && first[p] == bytes[p] {
+                p += 1;
+            }
+            common = p;
+            if common == depth {
+                break;
+            }
+        }
+        depth = common;
+        let mut min_bucket = 256;
+        let mut max_bucket = 0;
+        for i in lo..hi {
+            let bucket = buffered_digit(data[indices[i] as usize], depth);
+            digits[i] = bucket as u8;
+            counts[bucket] += 1;
+            min_bucket = min_bucket.min(bucket);
+            max_bucket = max_bucket.max(bucket);
+        }
+        if max_bucket == 0 {
+            counts[0] = 0;
+            continue;
+        }
+        let mut position = lo as u16;
+        for bucket in min_bucket..=max_bucket {
+            ends[bucket] = position;
+            position = position.wrapping_add(counts[bucket]);
+        }
+        for i in lo..hi {
+            let value = indices[i];
+            let bucket = digits[i] as usize;
+            let dst = ends[bucket] as usize;
+            temporary[dst] = value;
+            ends[bucket] = (dst + 1) as u16;
+        }
+        indices[lo..hi].copy_from_slice(&temporary[lo..hi]);
+        for bucket in min_bucket..=max_bucket {
+            let c = counts[bucket] as usize;
+            counts[bucket] = 0;
+            if bucket > 0 && c > 1 {
+                if sp == stack.len() {
+                    buffered_introsort(data);
+                    return;
+                }
+                let en = ends[bucket] as usize;
+                stack[sp] = (en - c, en, depth + 1);
+                sp += 1;
+            }
+        }
+    }
+    for i in 0..n {
+        let mut next = indices[i] as usize;
+        if next == i {
+            continue;
+        }
+        let saved = data[i];
+        let mut current = i;
+        while next != i {
+            data[current] = data[next];
+            indices[current] = current as u16;
+            current = next;
+            next = indices[current] as usize;
+        }
+        data[current] = saved;
+        indices[current] = current as u16;
+    }
+}
+
 pub fn buffered_sort_str_1m_100k(data: &mut [&str], scratch: &mut [u8], initial_depth: usize) {
     let n = data.len();
     if n < 2 {
