@@ -198,7 +198,7 @@ jobs:
           git config user.email "fastsort-bot@users.noreply.github.com"
           for attempt in 1 2 3 4 5; do
             git fetch origin main
-            git checkout -B main origin/main
+            git checkout -f -B main origin/main
             cp scorecard.candidate.json scorecard.callgrind.json
             python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
             git add scorecard.callgrind.json scorecard.std.json README.md docs/progress.svg
@@ -328,7 +328,7 @@ jobs:
           PUSHED=0
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
             git fetch origin main
-            git checkout -B main origin/main
+            git checkout -f -B main origin/main
             python3 scripts/gate_tools.py sync "$BASE_FILE" gate_cand.json "${EVAL_TARGETS:-}"
             python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
             git add "$BASE_FILE" README.md docs/progress.svg

@@ -159,27 +159,27 @@ def load_git_blobs(specs: list[str]) -> dict[str, bytes]:
     """Batch-read git objects via a single `git cat-file --batch` subprocess."""
     if not specs:
         return {}
+    import io
+
     proc = subprocess.Popen(
         ["git", "cat-file", "--batch"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
-    assert proc.stdin is not None and proc.stdout is not None
-    proc.stdin.write(("\n".join(specs) + "\n").encode())
-    proc.stdin.close()
+    stdout_bytes, _ = proc.communicate(("\n".join(specs) + "\n").encode())
+    stream = io.BytesIO(stdout_bytes)
     out: dict[str, bytes] = {}
     for spec in specs:
-        header = proc.stdout.readline().decode("utf-8", errors="replace").strip()
+        header = stream.readline().decode("utf-8", errors="replace").strip()
         if not header or header.endswith("missing"):
             continue
         parts = header.split()
         if len(parts) >= 3:
             size = int(parts[2])
-            data = proc.stdout.read(size)
-            proc.stdout.read(1)  # trailing newline
+            data = stream.read(size)
+            stream.read(1)  # trailing newline
             out[spec] = data
-    proc.wait()
     return out
 
 
