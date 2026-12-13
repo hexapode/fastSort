@@ -1,4 +1,4 @@
-//! Isolated specialist sort for `(by, input=10k, mem_budget=10k)`.
+//! Isolated specialist sort for `(by, input=10k, mem_budget=1k)`.
 //! Compact scratch-index run merging with adaptive comparison partitions.
 //! All values stay inside the input slice; stack storage holds only bounded
 //! run boundaries, partition masks, traversal frames, and bounded reference buffers.
