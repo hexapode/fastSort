@@ -6,6 +6,9 @@
 
 #[inline(never)]
 pub fn sort_float_10k_10k(data: &mut [f64], scratch: &mut [u8]) {
+    if brp_try(data, scratch, sort_float_10k_10k) {
+        return;
+    }
     if data.len() < 2 {
         return;
     }
@@ -748,6 +751,18 @@ fn bucket_sort(data: &mut [f64]) {
         buf[d as usize] = fkey(x.to_bits());
     }
     let buf = &mut buf[..n];
+    // Crowded buckets (clustered inputs) would make the final insertion pass
+    // quadratic: sort each of them first, the pass then only fixes tiny buckets.
+    let mut start = 0usize;
+    for &e in counts.iter() {
+        let end = e as usize;
+        if end > start + 24 {
+            bq_quicksort(&mut buf[start..end]);
+        }
+        if end > start {
+            start = end;
+        }
+    }
     let mut lastk = i64::MIN;
     for i in 0..n {
         let xk = buf[i];
@@ -1093,6 +1108,266 @@ fn repeated_runs_f(data: &mut [f64], bounds: &[usize]) -> bool {
         for o in data[start..start + cnt].iter_mut() {
             *o = v;
         }
+    }
+    true
+}
+
+fn bq_qs_median3(v: &[i64], a: usize, b: usize, c: usize) -> usize {
+    let x = v[a] < v[b];
+    let y = v[a] < v[c];
+    if x == y {
+        let z = v[b] < v[c];
+        if z ^ x { c } else { b }
+    } else {
+        a
+    }
+}
+
+fn bq_qs_median3_rec(v: &[i64], mut a: usize, mut b: usize, mut c: usize, n: usize) -> usize {
+    if n * 8 >= 64 {
+        let n8 = n / 8;
+        a = bq_qs_median3_rec(v, a, a + n8 * 4, a + n8 * 7, n8);
+        b = bq_qs_median3_rec(v, b, b + n8 * 4, b + n8 * 7, n8);
+        c = bq_qs_median3_rec(v, c, c + n8 * 4, c + n8 * 7, n8);
+    }
+    bq_qs_median3(v, a, b, c)
+}
+
+#[inline(always)]
+fn bq_choose_pivot(v: &[i64]) -> usize {
+    let len = v.len();
+    let l8 = len / 8;
+    if len < 64 {
+        bq_qs_median3(v, 0, l8 * 4, l8 * 7)
+    } else {
+        bq_qs_median3_rec(v, 0, l8 * 4, l8 * 7, l8)
+    }
+}
+
+/// Branchless Lomuto: moves elements with `pred` to the front, returns their count.
+#[inline(always)]
+fn bq_partition_lt(v: &mut [i64], pivot: i64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let less = x < pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += less as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn bq_partition_le(v: &mut [i64], pivot: i64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let le = x <= pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += le as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn bq_qs_insertion(v: &mut [i64]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && x < v[j - 1] {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+fn bq_qs_heapsort(v: &mut [i64]) {
+    let n = v.len();
+    let sift = |v: &mut [i64], mut root: usize, end: usize| loop {
+        let mut child = 2 * root + 1;
+        if child >= end { break; }
+        if child + 1 < end && v[child] < v[child + 1] { child += 1; }
+        if v[root] >= v[child] { break; }
+        v.swap(root, child);
+        root = child;
+    };
+    for i in (0..n / 2).rev() { sift(v, i, n); }
+    for end in (1..n).rev() { v.swap(0, end); sift(v, 0, end); }
+}
+
+fn bq_qs(mut v: &mut [i64], mut ancestor: Option<i64>, mut limit: u32) {
+    loop {
+        let n = v.len();
+        if n <= 20 {
+            bq_qs_insertion(v);
+            return;
+        }
+        if limit == 0 {
+            bq_qs_heapsort(v);
+            return;
+        }
+        limit -= 1;
+        let pidx = bq_choose_pivot(v);
+        let pivot = v[pidx];
+        v.swap(0, pidx);
+        if let Some(a) = ancestor {
+            if !(a < pivot) {
+                let le = bq_partition_le(&mut v[1..], pivot);
+                let rest = core::mem::take(&mut v);
+                v = &mut rest[le + 1..];
+                ancestor = None;
+                continue;
+            }
+        }
+        let mid = bq_partition_lt(&mut v[1..], pivot);
+        v.swap(0, mid);
+        let rest = core::mem::take(&mut v);
+        let (left, right) = rest.split_at_mut(mid);
+        bq_qs(left, ancestor, limit);
+        ancestor = Some(pivot);
+        v = &mut right[1..];
+    }
+}
+
+fn bq_quicksort(v: &mut [i64]) {
+    let limit = 2 * (usize::BITS - v.len().leading_zeros());
+    bq_qs(v, None, limit);
+}
+
+#[inline(always)]
+fn brp_key(x: f64) -> u64 {
+    let b = x.to_bits();
+    b ^ (((b as i64 >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn brp_ins(v: &mut [f64]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && brp_key(v[j - 1]) > brp_key(x) {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+/// One block repeated r (2..=16) times with a few changed elements: sort only
+/// the first block, then expand it in place (backward) with the short leftover
+/// tail and the exceptions. Anything else bails after a few sampled compares.
+#[cold]
+#[inline(never)]
+fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])) -> bool {
+    let n = data.len();
+    if n < 1024 {
+        return false;
+    }
+    let mut b = 0usize;
+    let mut r = 16usize;
+    while r >= 2 {
+        let bb = n / r;
+        let step = bb / 8;
+        let mut ok = true;
+        for k in 0..8 {
+            let i = k * step + 3;
+            let x = data[i];
+            if x.to_bits() != data[i + bb].to_bits() || x.to_bits() != data[i + (r - 1) * bb].to_bits() {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            b = bb;
+            break;
+        }
+        r -= 1;
+    }
+    if b == 0 {
+        return false;
+    }
+    let q = n / b;
+    let rem = n - q * b;
+    if rem > 16 {
+        return false;
+    }
+    let mut xp = [0f64; 8];
+    let mut ex = [0f64; 24];
+    let mut m = 0usize;
+    for c in 1..=q {
+        let lo = c * b;
+        let hi = (lo + b).min(n);
+        let len = hi - lo;
+        let (a, rest) = data.split_at(lo);
+        let mut off = 0usize;
+        while off < len {
+            let e = (off + 4096).min(len);
+            let src = &a[off..e];
+            let dst = &rest[off..e];
+            if !src.iter().zip(dst.iter()).all(|(x, y)| x.to_bits() == y.to_bits()) {
+                for (k, (&x, &y)) in dst.iter().zip(src.iter()).enumerate() {
+                    if x.to_bits() != y.to_bits() {
+                        if m == 8 {
+                            return false;
+                        }
+                        let _ = k;
+                        xp[m] = y;
+                        ex[m] = x;
+                        m += 1;
+                    }
+                }
+            }
+            off = e;
+        }
+    }
+    // One removal per distinct value keeps every expanded count >= 1.
+    for i in 0..m {
+        for j in 0..i {
+            if xp[i].to_bits() == xp[j].to_bits() {
+                return false;
+            }
+        }
+    }
+    ex[m..m + rem].copy_from_slice(&data[..rem]);
+    let ne0 = m + rem;
+    body(&mut data[..b], scratch);
+    brp_ins(&mut xp[..m]);
+    brp_ins(&mut ex[..ne0]);
+    let hn = b.min(16);
+    let mut head = [0f64; 16];
+    head[..hn].copy_from_slice(&data[..hn]);
+    let mut w = n;
+    let mut ne = ne0;
+    let mut np = m;
+    let mut i = b;
+    while i > 0 {
+        i -= 1;
+        let s = if i < 16 { head[i] } else { data[i] };
+        let ks = brp_key(s);
+        while ne > 0 && brp_key(ex[ne - 1]) > ks {
+            ne -= 1;
+            w -= 1;
+            data[w] = ex[ne];
+        }
+        let mut c = q;
+        if ne > 0 && brp_key(ex[ne - 1]) == ks {
+            ne -= 1;
+            c += 1;
+        }
+        if np > 0 && brp_key(xp[np - 1]) == ks {
+            np -= 1;
+            c -= 1;
+        }
+        w -= c;
+        data[w..w + c].fill(s);
+    }
+    while ne > 0 {
+        ne -= 1;
+        w -= 1;
+        data[w] = ex[ne];
     }
     true
 }
