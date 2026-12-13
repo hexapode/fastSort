@@ -1726,6 +1726,16 @@ pub fn sort_by_100k_1k<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F
 where
     F: FnMut(&T, &T) -> Ordering,
 {
+    let n_rev = data.len();
+    if n_rev >= 256 {
+        let st = n_rev >> 5;
+        if compare(&data[0], &data[st]) == Ordering::Greater
+            && compare(&data[n_rev - 1 - st], &data[n_rev - 1]) == Ordering::Greater
+            && neon_try_rev_repair(data, compare)
+        {
+            return;
+        }
+    }
     if interleave_blocks(data, compare) || interleave_organ_pipe(data, compare) {
         return;
     }
@@ -1849,6 +1859,44 @@ where
             }
             data.swap(j, k);
             j = k;
+        }
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn neon_try_rev_repair<T, F>(data: &mut [T], compare: &mut F) -> bool
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    let n = data.len();
+    let step = n >> 5;
+    let mut desc = 0usize;
+    let mut k = step;
+    while k < n {
+        if compare(&data[k - step], &data[k]) == Ordering::Greater {
+            desc += 1;
+        }
+        k += step;
+    }
+    if desc < 28 {
+        return false;
+    }
+    data.reverse();
+    let mut shifts = 0usize;
+    let limit = n * 4;
+    for i in 1..n {
+        if compare(&data[i], &data[i - 1]) == Ordering::Less {
+            let mut j = i;
+            while j > 0 && compare(&data[j], &data[j - 1]) == Ordering::Less {
+                data.swap(j, j - 1);
+                j -= 1;
+                shifts += 1;
+                if shifts > limit {
+                    return false;
+                }
+            }
         }
     }
     true
