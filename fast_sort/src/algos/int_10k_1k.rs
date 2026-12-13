@@ -667,7 +667,7 @@ fn neon_runs_10k(data: &mut [i64]) -> bool {
     if runs <= 1 {
         return true;
     }
-    let mut buf = [0i64; 1024];
+    let mut buf = [data[0]; 1024];
     let mut cur = runs;
     while cur > 1 {
         let mut out = 0usize;
@@ -912,7 +912,7 @@ fn natural_runs_i10k_cold(data: &mut [i64], first_e: usize, mut desc: u32) -> bo
                     }
                 }
                 // Merge sorted prefix [0..first_e] and sorted tail [first_e..n]
-                let mut buf = [0i64; 1280];
+                let mut buf = [data[0]; 1280];
                 let tlen = n - first_e;
                 buf[..tlen].copy_from_slice(&data[first_e..n]);
                 let (mut i, mut j, mut w) = (first_e, tlen, n);
@@ -955,7 +955,7 @@ fn natural_runs_i10k_cold(data: &mut [i64], first_e: usize, mut desc: u32) -> bo
         }
     }
     bounds[runs] = n;
-    let mut buf = [0i64; 1280];
+    let mut buf = [data[0]; 1280];
     for r in 0..runs {
         let (lo, hi) = (bounds[r], bounds[r + 1]);
         if (desc >> r) & 1 != 0 {
