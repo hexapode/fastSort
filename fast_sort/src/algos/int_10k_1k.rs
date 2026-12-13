@@ -17,7 +17,7 @@ pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8]) {
         insertion(data);
         return;
     }
-    if n <= 1280 && brp_try_i10k(data) {
+    if n <= 1280 && brp_gate(data) && brp_try_i10k(data) {
         return;
     }
     if data[0] <= data[1] && append_tail::<256>(data) {
@@ -1175,4 +1175,18 @@ fn nfu_try_i10k(data: &mut [i64]) -> bool {
         t += 1;
     }
     true
+}
+
+#[inline(always)]
+fn brp_gate(data: &[i64]) -> bool {
+    const STARTS: [usize; 15] = [640, 426, 320, 256, 213, 182, 160, 142, 128, 116, 106, 98, 91, 85, 80];
+    if data.len() != 1280 {
+        return true;
+    }
+    let x = data[0];
+    let mut hit = false;
+    for &b in STARTS.iter() {
+        hit |= data[b] == x;
+    }
+    hit
 }
