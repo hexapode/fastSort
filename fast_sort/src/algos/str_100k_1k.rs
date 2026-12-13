@@ -103,7 +103,7 @@ fn insertion_pack56_copy<'a>(src: &[&'a str], dst: &mut [&'a str], depth: usize)
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn sort_body<const N: usize>(data: &mut [&str], scratch: &mut [u8]) {
     let mut buffer = [""; N];
     if data.len() >= 512 && template_sort::<N>(data, &mut buffer) {
