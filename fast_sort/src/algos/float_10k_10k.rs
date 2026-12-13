@@ -21,6 +21,9 @@ pub fn sort_float_10k_10k(data: &mut [f64], scratch: &mut [u8]) {
     if natural_runs_f::<1280, 32>(data) {
         return;
     }
+    if data.len() >= 128 && local_ins_gate_f10k(data) {
+        return;
+    }
     if data.len() > 32 && data.len() <= 1280 {
         bucket_sort(data);
         return;
@@ -1389,6 +1392,77 @@ fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
         ne -= 1;
         w -= 1;
         data[w] = ex[ne];
+    }
+    true
+}
+
+
+#[inline(always)]
+fn f10k_enc(x: f64) -> u64 {
+    let b = x.to_bits();
+    b ^ ((((b as i64) >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn local_ins_gate_f10k(data: &mut [f64]) -> bool {
+    let n = data.len();
+    let step = (n >> 5).max(1);
+    let a = f10k_enc(data[0]);
+    let b = f10k_enc(data[step]);
+    let c = f10k_enc(data[step * 2]);
+    let d = f10k_enc(data[step * 3]);
+    let asc = a <= b && b <= c && c <= d;
+    let desc = a >= b && b >= c && c >= d;
+    if !asc && !desc {
+        return false;
+    }
+    local_ins_f10k_cold(data, asc)
+}
+
+#[cold]
+#[inline(never)]
+fn local_ins_f10k_cold(data: &mut [f64], is_asc: bool) -> bool {
+    let n = data.len();
+    let step = (n >> 5).max(1);
+    let mut prev = f10k_enc(data[0]);
+    let mut idx = step;
+    if is_asc {
+        while idx < n {
+            let cur = f10k_enc(data[idx]);
+            if cur < prev {
+                return false;
+            }
+            prev = cur;
+            idx += step;
+        }
+    } else {
+        while idx < n {
+            let cur = f10k_enc(data[idx]);
+            if cur > prev {
+                return false;
+            }
+            prev = cur;
+            idx += step;
+        }
+        data.reverse();
+    }
+    let budget = n * 8;
+    let mut shifts = 0usize;
+    for i in 1..n {
+        let v = data[i];
+        let vk = f10k_enc(v);
+        if vk < f10k_enc(data[i - 1]) {
+            let mut j = i;
+            while j > 0 && f10k_enc(data[j - 1]) > vk {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = v;
+            shifts += i - j;
+            if shifts > budget {
+                return false;
+            }
+        }
     }
     true
 }
