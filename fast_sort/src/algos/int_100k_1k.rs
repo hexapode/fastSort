@@ -436,11 +436,11 @@ fn radix_small_inplace(data: &mut [i64], different: u64) {
 #[inline(never)]
 fn radix_inplace(data: &mut [i64], different: u64, scratch: &mut [u8]) {
     let z = data.len();
-    let mut pending = [(z, z, different); 2048];
+    let mut pending = [(z, z, different); 512];
     pending[0] = (0, z, different);
     let mut used = 1;
-    let mut counts = [0u32; 256];
-    let mut next = [0u32; 256];
+    let mut counts = [0u32; 2048];
+    let mut next = [0u32; 2048];
     let mut buf = [data[0]; 1024];
     while used > 0 {
         used -= 1;
@@ -459,7 +459,7 @@ fn radix_inplace(data: &mut [i64], different: u64, scratch: &mut [u8]) {
         }
         let bits = (usize::BITS - slice.len().leading_zeros())
             .saturating_sub(3)
-            .clamp(2, 8);
+            .clamp(2, 11);
         let bins = 1usize << bits;
         let mask = bins as u64 - 1;
         let shift = (63 - diff.leading_zeros()).saturating_sub(bits - 1);
