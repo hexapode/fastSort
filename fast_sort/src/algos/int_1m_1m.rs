@@ -284,19 +284,22 @@ fn msd_pingpong(data: &mut [i64], scratch: &mut [u8], different: u64) {
         return;
     }
     let buf = &mut scratch[..n * 8];
-    let shift = (63 - different.leading_zeros()).saturating_sub(7);
-    let mut counts = [0u32; 256];
+    let top_bits = if n >= 8192 { 11u32 } else { 8u32 };
+    let top_bins = 1usize << top_bits;
+    let top_mask = top_bins as u64 - 1;
+    let shift = (63 - different.leading_zeros()).saturating_sub(top_bits - 1);
+    let mut counts = [0u32; 2048];
     for &x in data.iter() {
-        counts[((((x as u64) ^ (1u64 << 63)) >> shift) & 255) as usize] += 1;
+        counts[((((x as u64) ^ (1u64 << 63)) >> shift) & top_mask) as usize] += 1;
     }
-    let mut offsets = [0u32; 256];
+    let mut offsets = [0u32; 2048];
     let mut sum = 0u32;
-    for b in 0..256 {
+    for b in 0..top_bins {
         offsets[b] = sum;
         sum += counts[b];
     }
     for &x in data.iter() {
-        let b = ((((x as u64) ^ (1u64 << 63)) >> shift) & 255) as usize;
+        let b = ((((x as u64) ^ (1u64 << 63)) >> shift) & top_mask) as usize;
         let dst = offsets[b] as usize;
         offsets[b] += 1;
         write_i64(buf, dst, x);
@@ -305,7 +308,7 @@ fn msd_pingpong(data: &mut [i64], scratch: &mut [u8], different: u64) {
     let mut start = 0usize;
     let mut sub_counts = [0u32; 256];
     let mut sub_offsets = [0u32; 256];
-    for &c_u32 in counts.iter() {
+    for &c_u32 in &counts[..top_bins] {
         let c = c_u32 as usize;
         if c == 0 {
             continue;
@@ -323,20 +326,24 @@ fn msd_pingpong(data: &mut [i64], scratch: &mut [u8], different: u64) {
             start = end;
             continue;
         }
-        let first = i64::from_ne_bytes(b_slice[..8].try_into().unwrap()) as u64;
-        let mut diff = 0u64;
-        for chunk in b_slice.chunks_exact(8) {
-            diff |= (i64::from_ne_bytes(chunk.try_into().unwrap()) as u64) ^ first;
-        }
-        if diff == 0 {
-            out.fill(first as i64);
-            start = end;
-            continue;
-        }
         let bits = (usize::BITS - c.leading_zeros()).saturating_sub(2).clamp(2, 8);
         let bins = 1usize << bits;
         let mask = bins as u64 - 1;
-        let sub_shift = (63 - diff.leading_zeros()).saturating_sub(bits - 1);
+        let sub_shift = if c <= 128 {
+            shift.saturating_sub(bits)
+        } else {
+            let first = i64::from_ne_bytes(b_slice[..8].try_into().unwrap()) as u64;
+            let mut diff = 0u64;
+            for chunk in b_slice.chunks_exact(8) {
+                diff |= (i64::from_ne_bytes(chunk.try_into().unwrap()) as u64) ^ first;
+            }
+            if diff == 0 {
+                out.fill(first as i64);
+                start = end;
+                continue;
+            }
+            (63 - diff.leading_zeros()).saturating_sub(bits - 1)
+        };
         sub_counts[..bins].fill(0);
         for chunk in b_slice.chunks_exact(8) {
             let x = i64::from_ne_bytes(chunk.try_into().unwrap());
@@ -382,11 +389,13 @@ fn msd_pingpong(data: &mut [i64], scratch: &mut [u8], different: u64) {
 
 #[inline(never)]
 fn radix_inplace(data: &mut [i64], different: u64) {
-    let mut pending = [(0usize, 0usize, 0u64); 2048];
-    pending[0] = (0, data.len(), different);
+    let z = data.len();
+    let mut pending = [(z, z, different); 2048];
+    pending[0] = (0, z, different);
     let mut used = 1;
-    let mut counts = [0usize; 256];
-    let mut next = [0usize; 256];
+    let mut counts = [0u32; 256];
+    let mut next = [0u32; 256];
+    let mut buf = [data[0]; 1024];
     while used > 0 {
         used -= 1;
         let (base, limit, diff) = pending[used];
@@ -408,36 +417,47 @@ fn radix_inplace(data: &mut [i64], different: u64) {
         for &x in slice.iter() {
             counts[((((x as u64) ^ (1u64 << 63)) >> shift) & mask) as usize] += 1;
         }
-        let mut sum = 0;
+        let mut sum = 0u32;
         for b in 0..bins {
             next[b] = sum;
             sum += counts[b];
         }
-        let mut start = 0;
-        for b in 0..bins {
-            let end = start + counts[b];
-            while next[b] < end {
-                let pos = next[b];
-                let mut val = slice[pos];
-                loop {
-                    let dest = ((((val as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
-                    let idx = next[dest];
-                    next[dest] += 1;
-                    let displaced = slice[idx];
-                    slice[idx] = val;
-                    val = displaced;
-                    if dest == b {
-                        break;
+        if slice.len() <= 1024 {
+            for &val in slice.iter() {
+                let dest = ((((val as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
+                let idx = next[dest] as usize;
+                next[dest] = (idx + 1) as u32;
+                buf[idx] = val;
+            }
+            slice.copy_from_slice(&buf[..slice.len()]);
+        } else {
+            let mut start = 0u32;
+            for b in 0..bins {
+                let end = start + counts[b];
+                while next[b] < end {
+                    let pos = next[b] as usize;
+                    let mut val = slice[pos];
+                    loop {
+                        let dest = ((((val as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
+                        let idx = next[dest] as usize;
+                        next[dest] = (idx + 1) as u32;
+                        let displaced = slice[idx];
+                        slice[idx] = val;
+                        val = displaced;
+                        if dest == b {
+                            break;
+                        }
                     }
                 }
+                start = end;
             }
-            start = end;
         }
         if shift == 0 {
             continue;
         }
-        let mut start = 0;
-        for &c in &counts[..bins] {
+        let mut start = 0usize;
+        for &c_u32 in &counts[..bins] {
+            let c = c_u32 as usize;
             let end = start + c;
             if c > 1 {
                 if c <= 32 {
