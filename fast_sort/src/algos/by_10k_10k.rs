@@ -1427,6 +1427,25 @@ fn merge_reference_bounded<T, F: FnMut(&T, &T) -> Ordering, const N: usize, cons
                 let len = mid - lo;
                 spare[..len].copy_from_slice(&refs[lo..mid]);
                 let (mut a, mut b, mut dest) = (0, mid, lo);
+                while a + 8 <= len && b + 8 <= hi {
+                    if compare(spare[a + 7], refs[b]) != Ordering::Greater {
+                        refs[dest..dest + 8].copy_from_slice(&spare[a..a + 8]);
+                        a += 8; dest += 8;
+                    } else if compare(spare[a], refs[b + 7]) == Ordering::Greater {
+                        refs.copy_within(b..b + 8, dest);
+                        b += 8; dest += 8;
+                    } else if compare(spare[a + 3], refs[b]) != Ordering::Greater {
+                        refs[dest..dest + 4].copy_from_slice(&spare[a..a + 4]);
+                        a += 4; dest += 4;
+                    } else if compare(spare[a], refs[b + 3]) == Ordering::Greater {
+                        refs.copy_within(b..b + 4, dest);
+                        b += 4; dest += 4;
+                    } else if compare(spare[a], refs[b]) != Ordering::Greater {
+                        refs[dest] = spare[a]; a += 1; dest += 1;
+                    } else {
+                        refs[dest] = refs[b]; b += 1; dest += 1;
+                    }
+                }
                 while a < len && b < hi {
                     if compare(spare[a], refs[b]) != Ordering::Greater {
                         refs[dest] = spare[a]; a += 1;
@@ -1438,6 +1457,25 @@ fn merge_reference_bounded<T, F: FnMut(&T, &T) -> Ordering, const N: usize, cons
                 let len = hi - mid;
                 spare[..len].copy_from_slice(&refs[mid..hi]);
                 let (mut a, mut b, mut dest) = (mid, len, hi);
+                while a >= lo + 8 && b >= 8 {
+                    if compare(refs[a - 8], spare[b - 1]) == Ordering::Greater {
+                        refs.copy_within(a - 8..a, dest - 8);
+                        a -= 8; dest -= 8;
+                    } else if compare(refs[a - 1], spare[b - 8]) != Ordering::Greater {
+                        refs[dest - 8..dest].copy_from_slice(&spare[b - 8..b]);
+                        b -= 8; dest -= 8;
+                    } else if compare(refs[a - 4], spare[b - 1]) == Ordering::Greater {
+                        refs.copy_within(a - 4..a, dest - 4);
+                        a -= 4; dest -= 4;
+                    } else if compare(refs[a - 1], spare[b - 4]) != Ordering::Greater {
+                        refs[dest - 4..dest].copy_from_slice(&spare[b - 4..b]);
+                        b -= 4; dest -= 4;
+                    } else if compare(refs[a - 1], spare[b - 1]) == Ordering::Greater {
+                        a -= 1; dest -= 1; refs[dest] = refs[a];
+                    } else {
+                        b -= 1; dest -= 1; refs[dest] = spare[b];
+                    }
+                }
                 while a > lo && b > 0 {
                     dest -= 1;
                     if compare(refs[a-1], spare[b-1]) == Ordering::Greater {
