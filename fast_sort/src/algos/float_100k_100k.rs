@@ -229,74 +229,26 @@ fn merge_runs_f(data: &mut [f64], ends: &mut [usize; 65], mut runs: usize) {
         while runs > 1 {
             let mut out = 0usize;
             let mut i = 0usize;
-            if !in_buf {
-                while i + 1 < runs {
-                    let lo = ends[i];
-                    let mid = ends[i + 1];
-                    let hi = ends[i + 2];
-                    let mut l = lo;
-                    let mut r = mid;
-                    let mut d = lo;
-                    while l < mid && r < hi {
-                        if data[l].to_bits() <= data[r].to_bits() {
-                            buf[d] = data[l];
-                            l += 1;
-                        } else {
-                            buf[d] = data[r];
-                            r += 1;
-                        }
-                        d += 1;
-                    }
-                    if l < mid {
-                        buf[d..hi].copy_from_slice(&data[l..mid]);
-                    } else if r < hi {
-                        buf[d..hi].copy_from_slice(&data[r..hi]);
-                    }
-                    out += 1;
-                    ends[out] = hi;
-                    i += 2;
-                }
-                if i < runs {
-                    let lo = ends[i];
-                    let hi = ends[runs];
-                    buf[lo..hi].copy_from_slice(&data[lo..hi]);
-                    out += 1;
-                    ends[out] = hi;
-                }
+            let (src_s, dst_s): (&[f64], &mut [f64]) = if !in_buf {
+                (&data[..n], &mut buf[..n])
             } else {
-                while i + 1 < runs {
-                    let lo = ends[i];
-                    let mid = ends[i + 1];
-                    let hi = ends[i + 2];
-                    let mut l = lo;
-                    let mut r = mid;
-                    let mut d = lo;
-                    while l < mid && r < hi {
-                        if buf[l].to_bits() <= buf[r].to_bits() {
-                            data[d] = buf[l];
-                            l += 1;
-                        } else {
-                            data[d] = buf[r];
-                            r += 1;
-                        }
-                        d += 1;
-                    }
-                    if l < mid {
-                        data[d..hi].copy_from_slice(&buf[l..mid]);
-                    } else if r < hi {
-                        data[d..hi].copy_from_slice(&buf[r..hi]);
-                    }
-                    out += 1;
-                    ends[out] = hi;
-                    i += 2;
-                }
-                if i < runs {
-                    let lo = ends[i];
-                    let hi = ends[runs];
-                    data[lo..hi].copy_from_slice(&buf[lo..hi]);
-                    out += 1;
-                    ends[out] = hi;
-                }
+                (&buf[..n], &mut data[..n])
+            };
+            while i + 1 < runs {
+                let lo = ends[i];
+                let mid = ends[i + 1];
+                let hi = ends[i + 2];
+                merge_slice_f(&src_s[lo..mid], &src_s[mid..hi], &mut dst_s[lo..hi]);
+                out += 1;
+                ends[out] = hi;
+                i += 2;
+            }
+            if i < runs {
+                let lo = ends[i];
+                let hi = ends[runs];
+                dst_s[lo..hi].copy_from_slice(&src_s[lo..hi]);
+                out += 1;
+                ends[out] = hi;
             }
             in_buf = !in_buf;
             runs = out;
@@ -1208,3 +1160,68 @@ fn brp_try_f(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8
 
 
 
+
+#[inline(always)]
+fn merge_slice_f(left: &[f64], right: &[f64], dst: &mut [f64]) {
+    let ln = left.len();
+    let rn = right.len();
+    if ln == 0 { dst.copy_from_slice(right); return; }
+    if rn == 0 { dst.copy_from_slice(left); return; }
+    if left[ln - 1].to_bits() <= right[0].to_bits() {
+        dst[..ln].copy_from_slice(left);
+        dst[ln..].copy_from_slice(right);
+        return;
+    }
+    if right[rn - 1].to_bits() < left[0].to_bits() {
+        dst[..rn].copy_from_slice(right);
+        dst[rn..].copy_from_slice(left);
+        return;
+    }
+    let mut l = 0usize;
+    let mut r = 0usize;
+    let mut w = 0usize;
+    while l + 4 <= ln && r + 4 <= rn {
+        let lv = left[l];
+        let rv = right[r];
+        if left[l + 3].to_bits() <= rv.to_bits() {
+            dst[w] = lv;
+            dst[w + 1] = left[l + 1];
+            dst[w + 2] = left[l + 2];
+            dst[w + 3] = left[l + 3];
+            l += 4;
+            w += 4;
+        } else if right[r + 3].to_bits() < lv.to_bits() {
+            dst[w] = rv;
+            dst[w + 1] = right[r + 1];
+            dst[w + 2] = right[r + 2];
+            dst[w + 3] = right[r + 3];
+            r += 4;
+            w += 4;
+        } else if lv.to_bits() <= rv.to_bits() {
+            dst[w] = lv;
+            l += 1;
+            w += 1;
+        } else {
+            dst[w] = rv;
+            r += 1;
+            w += 1;
+        }
+    }
+    while l < ln && r < rn {
+        let lv = left[l];
+        let rv = right[r];
+        if lv.to_bits() <= rv.to_bits() {
+            dst[w] = lv;
+            l += 1;
+        } else {
+            dst[w] = rv;
+            r += 1;
+        }
+        w += 1;
+    }
+    if l < ln {
+        dst[w..w + (ln - l)].copy_from_slice(&left[l..]);
+    } else if r < rn {
+        dst[w..w + (rn - r)].copy_from_slice(&right[r..]);
+    }
+}
