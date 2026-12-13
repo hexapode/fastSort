@@ -287,7 +287,7 @@ fn count_range_4lane(data: &mut [i64], min: i64, range: usize) {
 /// Fast 8-bit buffered MSD radix for slices <= 16384 elements (128 KiB stack).
 /// Typically finishes in 1 buffered pass + L1 insertion sort!
 #[inline(never)]
-fn msd_stack_buffered(all: &mut [i64], root_diff: u64, buf: &mut [i64; 24576]) {
+fn msd_stack_buffered(all: &mut [i64], root_diff: u64, buf: &mut [i64]) {
     let mut stack = [(0usize, 0usize, 0u64, true); 256];
     stack[0] = (0, all.len(), root_diff, true);
     let mut sp = 1usize;
@@ -415,10 +415,12 @@ fn msd_stack_buffered(all: &mut [i64], root_diff: u64, buf: &mut [i64; 24576]) {
 
 #[inline(never)]
 fn msd_radix(data: &mut [i64], root_diff: u64) {
-    let mut buf = [0i64; 24576];
-    let mut stack = [(0usize, 0usize, 0u64); 256];
+    let mut buf = [0i64; 16384];
+    let mut stack = [(0usize, 0usize, 0u64); 1024];
     stack[0] = (0, data.len(), root_diff);
-    let mut sp = 1;
+    let mut sp = 1usize;
+    let mut counts = [0usize; 2048];
+    let mut next = [0usize; 2048];
     while sp > 0 {
         sp -= 1;
         let (lo, hi, mut diff) = stack[sp];
@@ -446,117 +448,113 @@ fn msd_radix(data: &mut [i64], root_diff: u64) {
                 continue;
             }
         }
-        if n <= 24576 {
+        if n <= 16384 {
             msd_stack_buffered(slice, diff, &mut buf);
             continue;
         }
+        let bits = (usize::BITS - n.leading_zeros())
+            .saturating_sub(3)
+            .clamp(2, 11);
+        let bins = 1usize << bits;
+        let mask = bins as u64 - 1;
         let highest = 63 - diff.leading_zeros();
-        let shift = highest.saturating_sub(5);
-        let next_diff = diff & !((0x3fu64) << shift);
+        let shift = highest.saturating_sub(bits - 1);
+        let next_diff = diff & !(mask << shift);
 
-        // 4-lane 64-bucket histogram (fits in 64-entry L1 dTLB!)
-        let mut c0 = [0usize; 64];
-        let mut c1 = [0usize; 64];
-        let mut c2 = [0usize; 64];
-        let mut c3 = [0usize; 64];
-        let chunks = slice.chunks_exact(4);
-        let rem = chunks.remainder();
-        for ch in chunks {
-            c0[((((ch[0] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
-            c1[((((ch[1] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
-            c2[((((ch[2] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
-            c3[((((ch[3] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
+        counts[..bins].fill(0);
+        for &x in slice.iter() {
+            let k = ((((x as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
+            counts[k] += 1;
         }
-        for &x in rem {
-            c0[((((x as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
-        }
-        let mut next = [0usize; 64];
-        let mut ends = [0usize; 64];
+
         let mut sum = 0usize;
-        let mut non_empty = 0usize;
-        for b in 0..64 {
-            let cnt = c0[b] + c1[b] + c2[b] + c3[b];
+        for b in 0..bins {
             next[b] = sum;
-            sum += cnt;
-            ends[b] = sum;
-            if cnt > 0 {
-                non_empty += 1;
-            }
-        }
-        if non_empty <= 1 {
-            if next_diff != 0 {
-                stack[sp] = (lo, hi, 0);
-                sp += 1;
-            }
-            continue;
+            sum += counts[b];
         }
 
-        // 4-lane overlapped cycle chasing across 64 L1-dTLB-friendly buckets
-        for bucket in 0..64 {
-            while ends[bucket] - next[bucket] >= 4 {
-                let base = next[bucket];
-                let mut vals = [slice[base], slice[base + 1], slice[base + 2], slice[base + 3]];
-                let mut dests = [
-                    ((((vals[0] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize,
-                    ((((vals[1] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize,
-                    ((((vals[2] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize,
-                    ((((vals[3] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize,
-                ];
-                next[bucket] += 4;
-                while dests[0] != bucket || dests[1] != bucket || dests[2] != bucket || dests[3] != bucket {
-                    for lane in 0..4 {
-                        let d = dests[lane];
-                        if d != bucket {
-                            let pos = next[d];
-                            next[d] = pos + 1;
-                            vals[lane] = core::mem::replace(&mut slice[pos], vals[lane]);
-                            dests[lane] = ((((vals[lane] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize;
+        let digit = |x: i64| ((((x as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
+        let mut start = 0usize;
+        for b in 0..bins {
+            let end = start + counts[b];
+            while next[b] < end && digit(slice[next[b]]) == b {
+                next[b] += 1;
+            }
+            if end - next[b] >= 16 {
+                let first = next[b];
+                let mut values = [0i64; 16];
+                values.copy_from_slice(&slice[first..first + 16]);
+                let mut holes: [usize; 16] = core::array::from_fn(|lane| first + lane);
+                let mut destinations = values.map(digit);
+                next[b] += 16;
+                let mut active = 16usize;
+                while active != 0 {
+                    for lane in 0..16 {
+                        if holes[lane] == usize::MAX {
+                            continue;
+                        }
+                        let dest = destinations[lane];
+                        if dest == b {
+                            slice[holes[lane]] = values[lane];
+                            while next[b] < end && digit(slice[next[b]]) == b {
+                                next[b] += 1;
+                            }
+                            if next[b] < end {
+                                holes[lane] = next[b];
+                                values[lane] = slice[next[b]];
+                                next[b] += 1;
+                                destinations[lane] = digit(values[lane]);
+                            } else {
+                                holes[lane] = usize::MAX;
+                                active -= 1;
+                            }
+                        } else {
+                            let slot = next[dest];
+                            values[lane] = core::mem::replace(&mut slice[slot], values[lane]);
+                            destinations[lane] = digit(values[lane]);
+                            next[dest] += 1;
                         }
                     }
                 }
-                slice[base] = vals[0];
-                slice[base + 1] = vals[1];
-                slice[base + 2] = vals[2];
-                slice[base + 3] = vals[3];
             }
-            while next[bucket] < ends[bucket] {
-                let idx = next[bucket];
-                let mut val = slice[idx];
-                let mut dest = ((((val as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize;
-                if dest != bucket {
-                    while dest != bucket {
-                        let pos = next[dest];
-                        next[dest] = pos + 1;
-                        val = core::mem::replace(&mut slice[pos], val);
-                        dest = ((((val as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize;
+            while next[b] < end {
+                let pos = next[b];
+                let mut value = slice[pos];
+                loop {
+                    let dest = digit(value);
+                    let index = next[dest];
+                    next[dest] += 1;
+                    let displaced = slice[index];
+                    slice[index] = value;
+                    value = displaced;
+                    if dest == b {
+                        break;
                     }
-                    slice[idx] = val;
                 }
-                next[bucket] += 1;
             }
+            start = end;
         }
 
         if next_diff == 0 {
             continue;
         }
-        let mut start = 0usize;
-        for b in 0..64 {
-            let end = ends[b];
-            let len = end - start;
-            if len > 1 {
-                if len <= 32 {
-                    insertion(&mut slice[start..end]);
-                } else if len <= 24576 {
-                    msd_stack_buffered(&mut slice[start..end], next_diff, &mut buf);
+        let mut b_start = 0usize;
+        for b in 0..bins {
+            let cnt = counts[b];
+            let b_end = b_start + cnt;
+            if cnt > 1 {
+                if cnt <= 32 {
+                    insertion(&mut slice[b_start..b_end]);
+                } else if cnt <= 16384 {
+                    msd_stack_buffered(&mut slice[b_start..b_end], next_diff, &mut buf);
                 } else if sp < stack.len() {
-                    // Pass 0 so large skewed sub-buckets (Zipf!) recompute exact diff & range!
-                    stack[sp] = (lo + start, lo + end, 0);
+                    stack[sp] = (lo + b_start, lo + b_end, next_diff);
                     sp += 1;
                 } else {
-                    heapsort(&mut slice[start..end]);
+                    heapsort(&mut slice[b_start..b_end]);
                 }
             }
-            start = end;
+            b_start = b_end;
         }
     }
 }
