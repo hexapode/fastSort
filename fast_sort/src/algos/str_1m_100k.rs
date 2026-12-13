@@ -192,9 +192,72 @@ fn sift(data: &mut [&str], mut root: usize, end: usize) {
 
 use core::cmp::Ordering;
 
-#[inline(never)]
 #[inline(always)]
-fn sort_small_u16(data: &[&str], idx: &mut [u16], depth: usize) {
+fn pack_prefix48(bytes: &[u8], idx: u16) -> u64 {
+    let p48 = if bytes.len() >= 6 {
+        ((bytes[0] as u64) << 40)
+            | ((bytes[1] as u64) << 32)
+            | ((bytes[2] as u64) << 24)
+            | ((bytes[3] as u64) << 16)
+            | ((bytes[4] as u64) << 8)
+            | (bytes[5] as u64)
+    } else {
+        let mut p = 0u64;
+        let mut shift = 40;
+        for &b in bytes {
+            p |= (b as u64) << shift;
+            shift -= 8;
+        }
+        p
+    };
+    (p48 << 16) | (idx as u64)
+}
+
+#[inline(always)]
+fn sort_small_u16_copy(data: &[&str], src: &[u16], dst: &mut [u16], depth: usize) {
+    let m = src.len();
+    if m == 2 {
+        let a = src[0];
+        let b = src[1];
+        if data[a as usize].as_bytes()[depth..] > data[b as usize].as_bytes()[depth..] {
+            dst[0] = b;
+            dst[1] = a;
+        } else {
+            dst[0] = a;
+            dst[1] = b;
+        }
+        return;
+    }
+    let mut packed = [0u64; 24];
+    for i in 0..m {
+        let id = src[i];
+        let bytes = &data[id as usize].as_bytes()[depth..];
+        let key = pack_prefix48(bytes, id);
+        let k_hi = key & !0xFFFFu64;
+        let mut j = i;
+        while j > 0 {
+            let prev = packed[j - 1];
+            let p_hi = prev & !0xFFFFu64;
+            if k_hi < p_hi
+                || (k_hi == p_hi
+                    && data[id as usize].as_bytes()[depth..]
+                        < data[(prev & 0xFFFF) as usize].as_bytes()[depth..])
+            {
+                packed[j] = prev;
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+        packed[j] = key;
+    }
+    for i in 0..m {
+        dst[i] = (packed[i] & 0xFFFF) as u16;
+    }
+}
+
+#[inline(always)]
+fn sort_small_u16_inplace(data: &[&str], idx: &mut [u16], depth: usize) {
     let m = idx.len();
     if m == 2 {
         let a = idx[0] as usize;
@@ -204,45 +267,105 @@ fn sort_small_u16(data: &[&str], idx: &mut [u16], depth: usize) {
         }
         return;
     }
-    let mut keys = [depth as u64; 24];
+    let mut packed = [0u64; 24];
     for i in 0..m {
-        let bytes = &data[idx[i] as usize].as_bytes()[depth..];
-        keys[i] = if bytes.len() >= 8 {
-            u64::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])
-        } else {
-            let mut prefix = [0u8; 8];
-            prefix[..bytes.len()].copy_from_slice(bytes);
-            u64::from_be_bytes(prefix)
-        };
-    }
-    for i in 1..m {
-        let value = idx[i];
-        let key = keys[i];
+        let id = idx[i];
+        let bytes = &data[id as usize].as_bytes()[depth..];
+        let key = pack_prefix48(bytes, id);
+        let k_hi = key & !0xFFFFu64;
         let mut j = i;
-        while j > 0 && (key < keys[j - 1] ||
-            (key == keys[j - 1] && data[value as usize].as_bytes()[depth..]
-            < data[idx[j - 1] as usize].as_bytes()[depth..])) {
-            idx[j] = idx[j - 1];
-            keys[j] = keys[j - 1];
-            j -= 1;
+        while j > 0 {
+            let prev = packed[j - 1];
+            let p_hi = prev & !0xFFFFu64;
+            if k_hi < p_hi
+                || (k_hi == p_hi
+                    && data[id as usize].as_bytes()[depth..]
+                        < data[(prev & 0xFFFF) as usize].as_bytes()[depth..])
+            {
+                packed[j] = prev;
+                j -= 1;
+            } else {
+                break;
+            }
         }
-        idx[j] = value;
-        keys[j] = key;
+        packed[j] = key;
+    }
+    for i in 0..m {
+        idx[i] = (packed[i] & 0xFFFF) as u16;
     }
 }
 
 #[inline(never)]
 fn buffered_sort_u16(data: &mut [&str], indices: &mut [u16], temporary: &mut [u16], digits: &mut [u8], initial_depth: usize) {
     let n = data.len();
-    for i in 0..n {
-        indices[i] = i as u16;
-    }
-    // (lo, hi, depth, in_temp): ping-pong between indices and temporary with ZERO per-pass memcpy!
+    // Pass 1 directly from identity 0..n -> temporary (skips indices[0..n] init and reads!)
     let mut stack = [(n as u16, n as u16, initial_depth as u16, false); 512];
-    stack[0] = (0, n as u16, initial_depth as u16, false);
-    let mut sp = 1usize;
+    let mut sp = 0usize;
     let mut counts = [0u16; 257];
     let mut ends = [n as u16; 257];
+    {
+        let first = data[0].as_bytes();
+        let mut common = first.len();
+        for i in 1..n {
+            let bytes = data[i].as_bytes();
+            common = common.min(bytes.len());
+            let mut p = initial_depth;
+            while p + 8 <= common && first[p..p + 8] == bytes[p..p + 8] {
+                p += 8;
+            }
+            while p < common && first[p] == bytes[p] {
+                p += 1;
+            }
+            common = p;
+            if common == initial_depth {
+                break;
+            }
+        }
+        let depth = common;
+        let mut min_bucket = 256usize;
+        let mut max_bucket = 0usize;
+        for i in 0..n {
+            let bucket = buffered_digit(data[i], depth);
+            digits[i] = bucket as u8;
+            counts[bucket] += 1;
+            min_bucket = min_bucket.min(bucket);
+            max_bucket = max_bucket.max(bucket);
+        }
+        if max_bucket == 0 {
+            return;
+        }
+        let mut position = 0u16;
+        for bucket in min_bucket..=max_bucket {
+            ends[bucket] = position;
+            position = position.wrapping_add(counts[bucket]);
+        }
+        for i in 0..n {
+            let bucket = digits[i] as usize;
+            let pos = ends[bucket] as usize;
+            temporary[pos] = i as u16;
+            ends[bucket] = (pos + 1) as u16;
+        }
+        for bucket in min_bucket..=max_bucket {
+            let c = counts[bucket] as usize;
+            if c == 0 {
+                continue;
+            }
+            counts[bucket] = 0;
+            let en = ends[bucket] as usize;
+            let st = en - c;
+            if bucket == 0 || c == 1 {
+                indices[st..en].copy_from_slice(&temporary[st..en]);
+            } else if c <= 24 {
+                sort_small_u16_copy(data, &temporary[st..en], &mut indices[st..en], depth + 1);
+            } else if sp < stack.len() && depth + 1 <= u16::MAX as usize {
+                stack[sp] = (st as u16, en as u16, (depth + 1) as u16, true);
+                sp += 1;
+            } else {
+                buffered_introsort(data);
+                return;
+            }
+        }
+    }
     while sp != 0 {
         sp -= 1;
         let (lo16, hi16, depth16, in_temp) = stack[sp];
@@ -251,9 +374,10 @@ fn buffered_sort_u16(data: &mut [&str], indices: &mut [u16], temporary: &mut [u1
         let mut depth = depth16 as usize;
         if hi - lo <= 24 {
             if in_temp {
-                indices[lo..hi].copy_from_slice(&temporary[lo..hi]);
+                sort_small_u16_copy(data, &temporary[lo..hi], &mut indices[lo..hi], depth);
+            } else {
+                sort_small_u16_inplace(data, &mut indices[lo..hi], depth);
             }
-            sort_small_u16(data, &mut indices[lo..hi], depth);
             continue;
         }
         let (src, dst): (&[u16], &mut [u16]) = if in_temp {
@@ -322,9 +446,10 @@ fn buffered_sort_u16(data: &mut [&str], indices: &mut [u16], temporary: &mut [u1
                 }
             } else if c <= 24 {
                 if next_in_temp {
-                    indices[st..en].copy_from_slice(&temporary[st..en]);
+                    sort_small_u16_copy(data, &temporary[st..en], &mut indices[st..en], depth + 1);
+                } else {
+                    sort_small_u16_inplace(data, &mut indices[st..en], depth + 1);
                 }
-                sort_small_u16(data, &mut indices[st..en], depth + 1);
             } else if sp < stack.len() && depth + 1 <= u16::MAX as usize {
                 stack[sp] = (st as u16, en as u16, (depth + 1) as u16, next_in_temp);
                 sp += 1;
