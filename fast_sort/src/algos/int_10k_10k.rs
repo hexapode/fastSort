@@ -5,21 +5,37 @@
 
 #[inline(never)]
 pub fn sort_int_10k_10k(data: &mut [i64], _scratch: &mut [u8]) {
-    if repeated_scan_i(data) {
+    let n = data.len();
+    if n < 2 || (n >= 3 && data[0] <= data[1] && data[1] <= data[2] && is_ordered_blk::<false>(data)) || (n == 2 && data[0] <= data[1]) {
         return;
     }
-    if data.len() < 2 || (data[0] <= data[1] && is_ordered_blk::<false>(data)) {
-        return;
-    }
-    if data[0] >= data[1] && is_ordered_blk::<true>(data) {
+    if (n >= 3 && data[0] >= data[1] && data[1] >= data[2] && is_ordered_blk::<true>(data)) || (n == 2 && data[0] >= data[1]) {
         data.reverse();
         return;
     }
-    if data.len() <= 32 {
+    if n <= 32 {
         insertion(data);
         return;
     }
-    if data[0] <= data[1] && append_tail::<256>(data) {
+    if n <= 1280 && brp_try_i10k(data) {
+        return;
+    }
+    if data[0] <= data[1] && data[1] <= data[2] && data[2] <= data[3] && append_tail::<256>(data) {
+        return;
+    }
+    if n <= 1280
+        && ((data[0] <= data[1] && data[1] <= data[2] && data[2] <= data[3])
+            || (data[0] >= data[1] && data[1] >= data[2] && data[2] >= data[3]))
+        && natural_runs_i10k(data)
+    {
+        return;
+    }
+    if n >= 64
+        && n <= 1280
+        && (data[0] == data[1] || data[0] == data[2] || data[0] == data[3]
+            || data[1] == data[2] || data[1] == data[3] || data[2] == data[3])
+        && nfu_try_i10k(data)
+    {
         return;
     }
     let (min, max) = min_max(data);
@@ -651,7 +667,7 @@ fn neon_runs_10k(data: &mut [i64]) -> bool {
     if runs <= 1 {
         return true;
     }
-    let mut buf = [0i64; 1024];
+    let mut buf = [data[0]; 1024];
     let mut cur = runs;
     while cur > 1 {
         let mut out = 0usize;
@@ -728,4 +744,377 @@ fn qsort3_i(mut v: &mut [i64]) {
     if v.len() > 1 {
         insertion(v);
     }
+}
+
+
+#[cold]
+#[inline(never)]
+fn brp_try_i10k(data: &mut [i64]) -> bool {
+    let n = data.len();
+    if n < 64 {
+        return false;
+    }
+    const RECIP: [u64; 17] = [
+        0, 0,
+        0x8000_0000, 0x5555_5556, 0x4000_0000, 0x3333_3334,
+        0x2aaa_aaab, 0x2492_4925, 0x2000_0000, 0x1c71_c71d,
+        0x1999_999a, 0x1745_d175, 0x1555_5556, 0x13b1_3b14,
+        0x1249_2493, 0x1111_1112, 0x1000_0000,
+    ];
+    let x0 = data[0];
+    let mut b = 0usize;
+    let mut r = 16usize;
+    while r >= 2 {
+        let bb = (((n as u64) * RECIP[r]) >> 32) as usize;
+        if bb >= 8 && bb * r <= n && data[bb] == x0 && data[bb + 1] == data[1] {
+            let step = (bb >> 3).max(1);
+            let mut ok = true;
+            let mut k = 0usize;
+            while k < 8 {
+                let p = k * step;
+                if p < bb && data[bb + p] != data[p] {
+                    ok = false;
+                    break;
+                }
+                k += 1;
+            }
+            if ok {
+                b = bb;
+                break;
+            }
+        }
+        r -= 1;
+    }
+    if b == 0 {
+        return false;
+    }
+    let reps = n / b;
+    let rem = n - reps * b;
+    if rem > 64 {
+        return false;
+    }
+    let mut xp = [0i64; 64];
+    let mut ex = [0i64; 128];
+    let mut m = 0usize;
+    let mut ne0 = 0usize;
+    for blk in 1..reps {
+        let off = blk * b;
+        for j in 0..b {
+            let v = data[off + j];
+            let exp = data[j];
+            if v != exp {
+                if m == 64 || ne0 == 128 {
+                    return false;
+                }
+                xp[m] = exp;
+                m += 1;
+                ex[ne0] = v;
+                ne0 += 1;
+            }
+        }
+    }
+    for j in (reps * b)..n {
+        if ne0 == 128 {
+            return false;
+        }
+        ex[ne0] = data[j];
+        ne0 += 1;
+    }
+    // Sort first block using bucket_sort / insertion
+    let (mn, mx) = min_max(&data[..b]);
+    let rng = (mx as u64).wrapping_sub(mn as u64);
+    if b <= 32 {
+        insertion(&mut data[..b]);
+    } else if rng >= 64 {
+        bucket_sort(&mut data[..b], mn, rng);
+    } else {
+        count_compact::<64>(&mut data[..b], mn, rng as usize + 1);
+    }
+    insertion(&mut xp[..m]);
+    insertion(&mut ex[..ne0]);
+    let mut r_idx = b;
+    let mut ix = m;
+    let mut ne = ne0;
+    let mut w = n;
+    while r_idx > 0 {
+        r_idx -= 1;
+        let v = data[r_idx];
+        let mut c = reps;
+        while ix > 0 && xp[ix - 1] == v && c > 0 {
+            c -= 1;
+            ix -= 1;
+        }
+        while ne > 0 && ex[ne - 1] > v {
+            w -= 1;
+            ne -= 1;
+            data[w] = ex[ne];
+        }
+        if c > 0 {
+            w -= c;
+            data[w..w + c].fill(v);
+        }
+    }
+    while ne > 0 {
+        w -= 1;
+        ne -= 1;
+        data[w] = ex[ne];
+    }
+    true
+}
+
+#[inline(always)]
+fn natural_runs_i10k(data: &mut [i64]) -> bool {
+    let n = data.len();
+    if n < 64 {
+        return false;
+    }
+    let mut e = 1usize;
+    let mut prev = data[0];
+    let mut desc = 0u32;
+    if data[1] < prev {
+        while e < n && data[e] < prev {
+            prev = data[e];
+            e += 1;
+        }
+        desc = 1;
+    } else {
+        while e < n && data[e] >= prev {
+            prev = data[e];
+            e += 1;
+        }
+    }
+    if e < 48 {
+        return false;
+    }
+    natural_runs_i10k_cold(data, e, desc)
+}
+
+#[cold]
+#[inline(never)]
+fn natural_runs_i10k_cold(data: &mut [i64], first_e: usize, mut desc: u32) -> bool {
+    let n = data.len();
+    let mut bounds = [0usize; 33];
+    let mut runs = 1usize;
+    let mut s = first_e;
+    while s < n {
+        if runs == 32 {
+            if desc & 1 == 0 && first_e * 4 >= n * 3 {
+                let tail = &mut data[first_e..];
+                if tail.len() <= 32 {
+                    insertion(tail);
+                } else {
+                    let (mn, mx) = min_max(tail);
+                    let rng = (mx as u64).wrapping_sub(mn as u64);
+                    if rng >= 64 {
+                        bucket_sort(tail, mn, rng);
+                    } else {
+                        count_compact::<64>(tail, mn, rng as usize + 1);
+                    }
+                }
+                // Merge sorted prefix [0..first_e] and sorted tail [first_e..n]
+                let mut buf = [data[0]; 1280];
+                let tlen = n - first_e;
+                buf[..tlen].copy_from_slice(&data[first_e..n]);
+                let (mut i, mut j, mut w) = (first_e, tlen, n);
+                while i > 0 && j > 0 {
+                    w -= 1;
+                    if data[i - 1] > buf[j - 1] {
+                        i -= 1;
+                        data[w] = data[i];
+                    } else {
+                        j -= 1;
+                        data[w] = buf[j];
+                    }
+                }
+                if j > 0 {
+                    data[..j].copy_from_slice(&buf[..j]);
+                }
+                return true;
+            }
+            return false;
+        }
+        let mut e = s + 1;
+        let mut prev = data[s];
+        if e < n && data[e] < prev {
+            while e < n && data[e] < prev {
+                prev = data[e];
+                e += 1;
+            }
+            desc |= 1 << runs;
+        } else {
+            while e < n && data[e] >= prev {
+                prev = data[e];
+                e += 1;
+            }
+        }
+        bounds[runs] = s;
+        runs += 1;
+        s = e;
+        if runs == 4 && s < 192 {
+            return false;
+        }
+    }
+    bounds[runs] = n;
+    let mut buf = [data[0]; 1280];
+    for r in 0..runs {
+        let (lo, hi) = (bounds[r], bounds[r + 1]);
+        if (desc >> r) & 1 != 0 {
+            for (d, &x) in buf[lo..hi].iter_mut().zip(data[lo..hi].iter().rev()) {
+                *d = x;
+            }
+        } else {
+            buf[lo..hi].copy_from_slice(&data[lo..hi]);
+        }
+    }
+    let mut in_buf = true;
+    let mut width = 1usize;
+    while width < runs {
+        let mut r = 0usize;
+        while r < runs {
+            let lo = bounds[r];
+            let mid = bounds[(r + width).min(runs)];
+            let hi = bounds[(r + 2 * width).min(runs)];
+            let (src, dst) = if in_buf { (&buf[..n], &mut data[..n]) } else { (&data[..n], &mut buf[..n]) };
+            let (mut i, mut j, mut k) = (lo, mid, lo);
+            while i < mid && j < hi {
+                if src[j] < src[i] {
+                    dst[k] = src[j]; j += 1;
+                } else {
+                    dst[k] = src[i]; i += 1;
+                }
+                k += 1;
+            }
+            if i < mid { dst[k..hi].copy_from_slice(&src[i..mid]); }
+            else if j < hi { dst[k..hi].copy_from_slice(&src[j..hi]); }
+            r += 2 * width;
+        }
+        in_buf = !in_buf;
+        width <<= 1;
+    }
+    if in_buf {
+        data.copy_from_slice(&buf[..n]);
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn nfu_try_i10k(data: &mut [i64]) -> bool {
+    let n = data.len();
+    let mut keys = [0i64; 128];
+    let mut cnt = [0u16; 128];
+    let mut used = 0usize;
+    let mut p = n;
+    let mut last_k = data[0];
+    let mut last_s = usize::MAX;
+    let probe_end = (n >> 1).min(128);
+    for i in 0..probe_end {
+        let k = data[i];
+        if last_s != usize::MAX && k == last_k {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = ((k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 57) as usize;
+        while cnt[s] != 0 && keys[s] != k {
+            s = (s + 1) & 127;
+        }
+        if cnt[s] == 0 {
+            if used == 64 {
+                return false;
+            }
+            keys[s] = k;
+            used += 1;
+        }
+        cnt[s] += 1;
+        last_k = k;
+        last_s = s;
+    }
+    'scan: for i in probe_end..n {
+        let k = data[i];
+        if last_s != usize::MAX && k == last_k {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = ((k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 57) as usize;
+        loop {
+            if cnt[s] == 0 {
+                if used == 64 {
+                    p = i;
+                    break 'scan;
+                }
+                keys[s] = k;
+                cnt[s] = 1;
+                used += 1;
+                last_k = k;
+                last_s = s;
+                break;
+            }
+            if keys[s] == k {
+                cnt[s] += 1;
+                last_k = k;
+                last_s = s;
+                break;
+            }
+            s = (s + 1) & 127;
+        }
+    }
+    if p < n - (n >> 2) {
+        return false;
+    }
+    let mut pairs = [(0i64, 0u16); 64];
+    let mut m = 0usize;
+    for s in 0..128 {
+        if cnt[s] != 0 {
+            pairs[m] = (keys[s], cnt[s]);
+            m += 1;
+        }
+    }
+    for i in 1..m {
+        let cur = pairs[i];
+        let mut j = i;
+        while j > 0 && cur.0 < pairs[j - 1].0 {
+            pairs[j] = pairs[j - 1];
+            j -= 1;
+        }
+        pairs[j] = cur;
+    }
+    if p == n {
+        let mut w = 0usize;
+        for &(k, c) in &pairs[..m] {
+            let cu = c as usize;
+            data[w..w + cu].fill(k);
+            w += cu;
+        }
+        return true;
+    }
+    let tail = &mut data[p..n];
+    if tail.len() <= 32 {
+        insertion(tail);
+    } else {
+        let (mn, mx) = min_max(tail);
+        let rng = (mx as u64).wrapping_sub(mn as u64);
+        if rng >= 64 {
+            bucket_sort(tail, mn, rng);
+        } else {
+            count_compact::<64>(tail, mn, rng as usize + 1);
+        }
+    }
+    let mut w = 0usize;
+    let mut t = p;
+    for &(k, c) in &pairs[..m] {
+        while t < n && data[t] < k {
+            data[w] = data[t];
+            w += 1;
+            t += 1;
+        }
+        let cu = c as usize;
+        data[w..w + cu].fill(k);
+        w += cu;
+    }
+    while t < n {
+        data[w] = data[t];
+        w += 1;
+        t += 1;
+    }
+    true
 }
