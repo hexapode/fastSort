@@ -58,6 +58,21 @@ fn sort_rest(data: &mut [&str], scratch: &mut [u8]) {
         let cache = &mut scratch[..0];
         let initial_depth = depth;
         depth = common_prefix(&slice[..slice.len().min(16)], initial_depth);
+        if slice.len() >= 65536 && depth == slice[0].len() && heavy_pivot(slice) {
+            // One key dominates: split it off in one pass instead of one radix level per byte.
+            let (lt, gt) = eq_partition(slice);
+            for (a, b) in [(0, lt), (gt, slice.len())] {
+                if b - a > 1 {
+                    if used < stack.len() {
+                        stack[used] = (lo + a, lo + b, initial_depth);
+                        used += 1;
+                    } else {
+                        heapsort(&mut slice[a..b]);
+                    }
+                }
+            }
+            continue;
+        }
         let mut ends = [0usize; 257];
         let mut minimum = 256;
         let mut maximum = 0;
@@ -1895,4 +1910,35 @@ fn neon_merge_two_str<'a>(data: &mut [&'a str], mid: usize) {
             }
         }
     }
+}
+
+#[inline(never)]
+fn heavy_pivot(data: &[&str]) -> bool {
+    let n = data.len();
+    let p = data[0];
+    let mut eq = 0;
+    for k in 0..8 {
+        eq += (data[k * (n / 8) + n / 16] == p) as u32;
+    }
+    eq >= 3
+}
+
+#[inline(never)]
+fn eq_partition(data: &mut [&str]) -> (usize, usize) {
+    let p = data[0];
+    let (mut lt, mut i, mut gt) = (0, 0, data.len());
+    while i < gt {
+        let x = data[i];
+        if x == p {
+            i += 1;
+        } else if x < p {
+            data.swap(lt, i);
+            lt += 1;
+            i += 1;
+        } else {
+            gt -= 1;
+            data.swap(i, gt);
+        }
+    }
+    (lt, gt)
 }
