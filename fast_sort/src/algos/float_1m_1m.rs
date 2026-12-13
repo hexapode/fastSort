@@ -1255,6 +1255,7 @@ fn neon_merge_runs_f(data: &mut [f64], ends: &mut [usize; 65], mut runs: usize) 
     }
 }
 
+#[cold]
 #[inline(never)]
 fn neon_merge_two_f(data: &mut [f64], mid: usize) {
     const BUF_CAP: usize = 8192;
@@ -1285,13 +1286,25 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
             let bk = nf_key(bv);
             let sk = nf_key(sv);
             if nf_key(buf[l + 7]) <= sk {
-                slice[dst..dst + 8].copy_from_slice(&buf[l..l + 8]);
-                l += 8;
-                dst += 8;
+                if l + 16 <= m && nf_key(buf[l + 15]) <= sk {
+                    slice[dst..dst + 16].copy_from_slice(&buf[l..l + 16]);
+                    l += 16;
+                    dst += 16;
+                } else {
+                    slice[dst..dst + 8].copy_from_slice(&buf[l..l + 8]);
+                    l += 8;
+                    dst += 8;
+                }
             } else if nf_key(slice[r + 7]) < bk {
-                slice.copy_within(r..r + 8, dst);
-                r += 8;
-                dst += 8;
+                if r + 16 <= slen && nf_key(slice[r + 15]) < bk {
+                    slice.copy_within(r..r + 16, dst);
+                    r += 16;
+                    dst += 16;
+                } else {
+                    slice.copy_within(r..r + 8, dst);
+                    r += 8;
+                    dst += 8;
+                }
             } else if nf_key(buf[l + 3]) <= sk {
                 slice[dst..dst + 4].copy_from_slice(&buf[l..l + 4]);
                 l += 4;
@@ -1337,13 +1350,25 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
             let sk = nf_key(sv);
             let bk = nf_key(bv);
             if nf_key(slice[l - 8]) > bk {
-                slice.copy_within(l - 8..l, dst - 8);
-                l -= 8;
-                dst -= 8;
+                if l >= 16 && nf_key(slice[l - 16]) > bk {
+                    slice.copy_within(l - 16..l, dst - 16);
+                    l -= 16;
+                    dst -= 16;
+                } else {
+                    slice.copy_within(l - 8..l, dst - 8);
+                    l -= 8;
+                    dst -= 8;
+                }
             } else if nf_key(buf[r - 8]) >= sk {
-                slice[dst - 8..dst].copy_from_slice(&buf[r - 8..r]);
-                r -= 8;
-                dst -= 8;
+                if r >= 16 && nf_key(buf[r - 16]) >= sk {
+                    slice[dst - 16..dst].copy_from_slice(&buf[r - 16..r]);
+                    r -= 16;
+                    dst -= 16;
+                } else {
+                    slice[dst - 8..dst].copy_from_slice(&buf[r - 8..r]);
+                    r -= 8;
+                    dst -= 8;
+                }
             } else if nf_key(slice[l - 4]) > bk {
                 slice.copy_within(l - 4..l, dst - 4);
                 l -= 4;
