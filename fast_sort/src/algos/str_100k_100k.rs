@@ -599,7 +599,7 @@ fn merge_exceptions(data: &mut [&str], regular: usize) {
 }
 
 #[inline(never)]
-pub fn sort_str_100k_100k<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+fn sort_str_100k_100k_pre_nfu<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
     let n = data.len();
     if n >= 16 {
         let m = n >> 1;
@@ -616,4 +616,168 @@ pub fn sort_str_100k_100k<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
         }
     }
     sort_str_100k_100k_srbody(data, scratch);
+}
+
+#[inline(always)]
+fn nfu_str_quick_hit(data: &[&str]) -> bool {
+    if data.len() < 256 {
+        return false;
+    }
+    let a0 = data[0];
+    let a1 = data[1];
+    let a2 = data[2];
+    let a3 = data[3];
+    a0 == a1 || a0 == a2 || a0 == a3 || a1 == a2 || a1 == a3 || a2 == a3
+}
+
+#[inline(never)]
+pub fn sort_str_100k_100k<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+    if nfu_str_quick_hit(data) && nfu_try_str(data, scratch, sort_str_100k_100k_pre_nfu) {
+        return;
+    }
+    sort_str_100k_100k_pre_nfu(data, scratch);
+}
+
+#[inline(always)]
+fn nfu_str_hash(s: &str) -> usize {
+    let b = s.as_bytes();
+    let len = b.len();
+    let mut h = (len as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    if len >= 8 {
+        let lo = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        h ^= lo;
+        if len > 8 {
+            let hi = u64::from_le_bytes([
+                b[len - 8], b[len - 7], b[len - 6], b[len - 5],
+                b[len - 4], b[len - 3], b[len - 2], b[len - 1],
+            ]);
+            h = h.rotate_left(17) ^ hi;
+        }
+    } else {
+        let mut v = 0u64;
+        for &c in b {
+            v = (v << 8) | (c as u64);
+        }
+        h ^= v;
+    }
+    (h.wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 57) as usize
+}
+
+#[cold]
+#[inline(never)]
+fn nfu_try_str<'a>(
+    data: &mut [&'a str],
+    scratch: &mut [u8],
+    body: fn(&mut [&'a str], &mut [u8]),
+) -> bool {
+    let n = data.len();
+    if n < 256 {
+        return false;
+    }
+    let mut keys: [&'a str; 128] = [""; 128];
+    let mut cnt = [0usize; 128];
+    let mut used = 0usize;
+    let mut p = n;
+    let mut last_k: &'a str = data[0];
+    let mut last_s = usize::MAX;
+    let probe_end = if n < 4096 { n / 2 } else { 4096 };
+    for i in 0..probe_end {
+        let k = data[i];
+        if last_s != usize::MAX && k == last_k {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = nfu_str_hash(k);
+        while cnt[s] != 0 && keys[s] != k {
+            s = (s + 1) & 127;
+        }
+        if cnt[s] == 0 {
+            if used == 64 {
+                return false;
+            }
+            keys[s] = k;
+            used += 1;
+        }
+        cnt[s] += 1;
+        last_k = k;
+        last_s = s;
+    }
+    'scan: for i in probe_end..n {
+        let k = data[i];
+        if last_s != usize::MAX && k == last_k {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = nfu_str_hash(k);
+        loop {
+            if cnt[s] == 0 {
+                if used == 64 {
+                    p = i;
+                    break 'scan;
+                }
+                keys[s] = k;
+                cnt[s] = 1;
+                used += 1;
+                last_k = k;
+                last_s = s;
+                break;
+            }
+            if keys[s] == k {
+                cnt[s] += 1;
+                last_k = k;
+                last_s = s;
+                break;
+            }
+            s = (s + 1) & 127;
+        }
+    }
+    // Reject if too much unsorted tail (would not save work).
+    if p < n - (n >> 2) {
+        return false;
+    }
+    // Compact and insertion-sort the <= 64 unique (key, count) pairs.
+    let mut pairs: [(&'a str, usize); 64] = [("", 0); 64];
+    let mut m = 0usize;
+    for s in 0..128 {
+        if cnt[s] != 0 {
+            pairs[m] = (keys[s], cnt[s]);
+            m += 1;
+        }
+    }
+    for i in 1..m {
+        let cur = pairs[i];
+        let mut j = i;
+        while j > 0 && cur.0 < pairs[j - 1].0 {
+            pairs[j] = pairs[j - 1];
+            j -= 1;
+        }
+        pairs[j] = cur;
+    }
+    if p == n {
+        let mut w = 0usize;
+        for &(k, c) in &pairs[..m] {
+            data[w..w + c].fill(k);
+            w += c;
+        }
+        return true;
+    }
+    // Sort the fresh tail in-place at data[p..n], then merge forward into data[0..n]!
+    body(&mut data[p..n], scratch);
+    let mut w = 0usize;
+    let mut t = p;
+    for &(k, c) in &pairs[..m] {
+        while t < n && data[t] < k {
+            data[w] = data[t];
+            w += 1;
+            t += 1;
+        }
+        data[w..w + c].fill(k);
+        w += c;
+    }
+    while t < n {
+        data[w] = data[t];
+        w += 1;
+        t += 1;
+    }
+    true
 }
