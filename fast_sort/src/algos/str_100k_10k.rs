@@ -1234,24 +1234,7 @@ fn buf_runs_str_cold<'a>(data: &mut [&'a str], scratch: &mut [u8]) -> bool {
             return true;
         }
         let mut buf = [data[0]; 2048];
-        let mut i = 0usize;
-        let mut j = m;
-        let mut k = 0usize;
-        while i < m && j < n {
-            if data[j] < data[i] {
-                buf[k] = data[j];
-                j += 1;
-            } else {
-                buf[k] = data[i];
-                i += 1;
-            }
-            k += 1;
-        }
-        if i < m {
-            buf[k..k + (m - i)].copy_from_slice(&data[i..m]);
-        } else if j < n {
-            buf[k..k + (n - j)].copy_from_slice(&data[j..n]);
-        }
+        merge_slice_str(&data[..m], &data[m..n], &mut buf[..n]);
         data.copy_from_slice(&buf[..n]);
         return true;
     }
@@ -1264,74 +1247,26 @@ fn buf_runs_str_cold<'a>(data: &mut [&'a str], scratch: &mut [u8]) -> bool {
         while runs > 1 {
             let mut new_runs = 0usize;
             let mut r = 0usize;
-            if !in_buf {
-                while r + 1 < runs {
-                    let s0 = ends[r];
-                    let m = ends[r + 1];
-                    let e = ends[r + 2];
-                    let mut i = s0;
-                    let mut j = m;
-                    let mut k = s0;
-                    while i < m && j < e {
-                        if data[j] < data[i] {
-                            buf[k] = data[j];
-                            j += 1;
-                        } else {
-                            buf[k] = data[i];
-                            i += 1;
-                        }
-                        k += 1;
-                    }
-                    if i < m {
-                        buf[k..k + (m - i)].copy_from_slice(&data[i..m]);
-                    } else if j < e {
-                        buf[k..k + (e - j)].copy_from_slice(&data[j..e]);
-                    }
-                    new_runs += 1;
-                    ends[new_runs] = e;
-                    r += 2;
-                }
-                if r < runs {
-                    let s0 = ends[r];
-                    let e = ends[r + 1];
-                    buf[s0..e].copy_from_slice(&data[s0..e]);
-                    new_runs += 1;
-                    ends[new_runs] = e;
-                }
+            let (src_s, dst_s): (&[&str], &mut [&str]) = if !in_buf {
+                (&data[..n], &mut buf[..n])
             } else {
-                while r + 1 < runs {
-                    let s0 = ends[r];
-                    let m = ends[r + 1];
-                    let e = ends[r + 2];
-                    let mut i = s0;
-                    let mut j = m;
-                    let mut k = s0;
-                    while i < m && j < e {
-                        if buf[j] < buf[i] {
-                            data[k] = buf[j];
-                            j += 1;
-                        } else {
-                            data[k] = buf[i];
-                            i += 1;
-                        }
-                        k += 1;
-                    }
-                    if i < m {
-                        data[k..k + (m - i)].copy_from_slice(&buf[i..m]);
-                    } else if j < e {
-                        data[k..k + (e - j)].copy_from_slice(&buf[j..e]);
-                    }
-                    new_runs += 1;
-                    ends[new_runs] = e;
-                    r += 2;
-                }
-                if r < runs {
-                    let s0 = ends[r];
-                    let e = ends[r + 1];
-                    data[s0..e].copy_from_slice(&buf[s0..e]);
-                    new_runs += 1;
-                    ends[new_runs] = e;
-                }
+                (&buf[..n], &mut data[..n])
+            };
+            while r + 1 < runs {
+                let s0 = ends[r];
+                let m = ends[r + 1];
+                let e = ends[r + 2];
+                merge_slice_str(&src_s[s0..m], &src_s[m..e], &mut dst_s[s0..e]);
+                new_runs += 1;
+                ends[new_runs] = e;
+                r += 2;
+            }
+            if r < runs {
+                let s0 = ends[r];
+                let e = ends[r + 1];
+                dst_s[s0..e].copy_from_slice(&src_s[s0..e]);
+                new_runs += 1;
+                ends[new_runs] = e;
             }
             runs = new_runs;
             in_buf = !in_buf;
@@ -1342,4 +1277,69 @@ fn buf_runs_str_cold<'a>(data: &mut [&'a str], scratch: &mut [u8]) -> bool {
         return true;
     }
     false
+}
+
+#[inline(always)]
+fn merge_slice_str<'a>(left: &[&'a str], right: &[&'a str], dst: &mut [&'a str]) {
+    let ln = left.len();
+    let rn = right.len();
+    if ln == 0 { dst.copy_from_slice(right); return; }
+    if rn == 0 { dst.copy_from_slice(left); return; }
+    if left[ln - 1] <= right[0] {
+        dst[..ln].copy_from_slice(left);
+        dst[ln..].copy_from_slice(right);
+        return;
+    }
+    if right[rn - 1] < left[0] {
+        dst[..rn].copy_from_slice(right);
+        dst[rn..].copy_from_slice(left);
+        return;
+    }
+    let mut l = 0usize;
+    let mut r = 0usize;
+    let mut w = 0usize;
+    while l + 4 <= ln && r + 4 <= rn {
+        let lv = left[l];
+        let rv = right[r];
+        if left[l + 3] <= rv {
+            dst[w] = lv;
+            dst[w + 1] = left[l + 1];
+            dst[w + 2] = left[l + 2];
+            dst[w + 3] = left[l + 3];
+            l += 4;
+            w += 4;
+        } else if right[r + 3] < lv {
+            dst[w] = rv;
+            dst[w + 1] = right[r + 1];
+            dst[w + 2] = right[r + 2];
+            dst[w + 3] = right[r + 3];
+            r += 4;
+            w += 4;
+        } else if rv < lv {
+            dst[w] = rv;
+            r += 1;
+            w += 1;
+        } else {
+            dst[w] = lv;
+            l += 1;
+            w += 1;
+        }
+    }
+    while l < ln && r < rn {
+        let lv = left[l];
+        let rv = right[r];
+        if rv < lv {
+            dst[w] = rv;
+            r += 1;
+        } else {
+            dst[w] = lv;
+            l += 1;
+        }
+        w += 1;
+    }
+    if l < ln {
+        dst[w..w + (ln - l)].copy_from_slice(&left[l..]);
+    } else if r < rn {
+        dst[w..w + (rn - r)].copy_from_slice(&right[r..]);
+    }
 }
