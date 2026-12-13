@@ -1242,13 +1242,25 @@ fn merge_slice_f(left: &[f64], right: &[f64], dst: &mut [f64]) {
         let lv = left[l];
         let rv = right[r];
         if left[l + 15].to_bits() <= rv.to_bits() {
-            dst[w..w + 16].copy_from_slice(&left[l..l + 16]);
-            l += 16;
-            w += 16;
+            if l + 32 <= ln && left[l + 31].to_bits() <= rv.to_bits() {
+                dst[w..w + 32].copy_from_slice(&left[l..l + 32]);
+                l += 32;
+                w += 32;
+            } else {
+                dst[w..w + 16].copy_from_slice(&left[l..l + 16]);
+                l += 16;
+                w += 16;
+            }
         } else if right[r + 15].to_bits() < lv.to_bits() {
-            dst[w..w + 16].copy_from_slice(&right[r..r + 16]);
-            r += 16;
-            w += 16;
+            if r + 32 <= rn && right[r + 31].to_bits() < lv.to_bits() {
+                dst[w..w + 32].copy_from_slice(&right[r..r + 32]);
+                r += 32;
+                w += 32;
+            } else {
+                dst[w..w + 16].copy_from_slice(&right[r..r + 16]);
+                r += 16;
+                w += 16;
+            }
         } else if left[l + 7].to_bits() <= rv.to_bits() {
             dst[w..w + 8].copy_from_slice(&left[l..l + 8]);
             l += 8;
