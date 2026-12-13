@@ -7,7 +7,7 @@
 use core::cmp::Ordering;
 
 #[inline(never)]
-fn sort_by_1m_1k_body<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
+fn sort_by_1m_100k_body<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
@@ -461,7 +461,7 @@ where
                 heapsort_by(&mut v[lo..hi], compare);
                 break;
             }
-            if random && slen <= 512 && try_indirect(&mut v[lo..hi], compare) {
+            if random && slen <= 1024 && try_indirect(&mut v[lo..hi], compare) {
                 break;
             }
 
@@ -1617,11 +1617,11 @@ fn order_refs<T, F: FnMut(&T, &T) -> Ordering>(refs: &mut [&T; 16], n: usize, co
 // touching the records and leave those inputs to the existing introsort.
 #[inline(never)]
 fn indirect<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) -> bool {
-    let mut refs = [&data[0]; 512];
+    let mut refs = [&data[0]; 1024];
     let n = data.len();
     for (dst, value) in refs.iter_mut().zip(data.iter()) { *dst = value; }
     // Each level leaves at most one pending sibling, with a depth cap of 20.
-    let mut tasks = [(0usize, 0usize, 0usize); 24];
+    let mut tasks = [(0usize, 0usize, 0usize); 48];
     tasks[0] = (0, n, 0);
     let mut used = 1;
     while used != 0 {
@@ -1636,23 +1636,50 @@ fn indirect<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) ->
             part.copy_from_slice(&small[..len]);
             continue;
         }
-        if depth >= 20 { return false; }
+        if depth >= 40 { return false; }
         let mid = len / 2;
-        if compare(part[mid], part[0]) == Ordering::Less { part.swap(mid, 0); }
-        if compare(part[len-1], part[mid]) == Ordering::Less {
-            part.swap(len-1, mid);
+        if len >= 64 {
+            let st = len / 8;
+            let a = med3r(part, 0, st, 2 * st, compare);
+            let b = med3r(part, mid - st, mid, mid + st, compare);
+            let c = med3r(part, len - 1 - 2 * st, len - 1 - st, len - 1, compare);
+            let m = med3r(part, a, b, c, compare);
+            part.swap(0, m);
+        } else {
             if compare(part[mid], part[0]) == Ordering::Less { part.swap(mid, 0); }
+            if compare(part[len-1], part[mid]) == Ordering::Less {
+                part.swap(len-1, mid);
+                if compare(part[mid], part[0]) == Ordering::Less { part.swap(mid, 0); }
+            }
+            part.swap(0, mid);
         }
-        part.swap(0, mid);
         let pivot = part[0];
-        let mut left = 1;
         // Swapping two high references is harmless. Only a low one grows
         // the left partition. The pivot stays at zero throughout the pass.
-        for i in 1..len {
-            let less = compare(part[i], pivot) == Ordering::Less;
-            part.swap(i, left);
+        let mut left = lo + 1;
+        let mut i = lo + 1;
+        while i + 1 < hi {
+            let x = refs[i & 1023];
+            let less = compare(x, pivot) == Ordering::Less;
+            refs[i & 1023] = refs[left & 1023];
+            refs[left & 1023] = x;
+            left += less as usize;
+            let x = refs[(i + 1) & 1023];
+            let less = compare(x, pivot) == Ordering::Less;
+            refs[(i + 1) & 1023] = refs[left & 1023];
+            refs[left & 1023] = x;
+            left += less as usize;
+            i += 2;
+        }
+        if i < hi {
+            let x = refs[i & 1023];
+            let less = compare(x, pivot) == Ordering::Less;
+            refs[i & 1023] = refs[left & 1023];
+            refs[left & 1023] = x;
             left += less as usize;
         }
+        let left = left - lo;
+        let part = &mut refs[lo..hi];
         part.swap(0, left - 1);
         if left > 2 {
             tasks[used] = (lo, lo + left - 1, depth + 1);
@@ -1664,7 +1691,7 @@ fn indirect<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) ->
         }
     }
     let base = data.as_ptr() as usize;
-    let mut indices = [0u16; 512];
+    let mut indices = [0u16; 1024];
     for (dst, &value) in indices[..n].iter_mut().zip(refs.iter()) {
         *dst = ((value as *const T as usize - base) / core::mem::size_of::<T>()) as u16;
     }
@@ -1675,7 +1702,7 @@ fn indirect<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) ->
 // Each destination names one original position. Mark visited entries as
 // fixed points while walking the disjoint cycles with safe swaps.
 #[inline(always)]
-fn apply_indices<T>(data: &mut [T], indices: &mut [u16; 512]) {
+fn apply_indices<T>(data: &mut [T], indices: &mut [u16; 1024]) {
     for i in 0..data.len() {
         let mut at = i;
         while indices[at] as usize != i {
@@ -1699,6 +1726,18 @@ fn try_indirect<T, F: FnMut(&T, &T) -> Ordering>(v: &mut [T], compare: &mut F) -
         .count()
         >= 3
         && indirect(v, compare)
+}
+
+#[inline(always)]
+fn med3r<T, F: FnMut(&T, &T) -> Ordering>(p: &[&T], a: usize, b: usize, c: usize, compare: &mut F) -> usize {
+    let ab = compare(p[a], p[b]) == Ordering::Less;
+    let ac = compare(p[a], p[c]) == Ordering::Less;
+    let bc = compare(p[b], p[c]) == Ordering::Less;
+    if ab == ac {
+        if ab == bc { b } else { c }
+    } else {
+        a
+    }
 }
 
 // Inputs that split into at most 16 nondecreasing subsequences (few distinct
@@ -1848,10 +1887,13 @@ pub fn sort_by_1m_100k<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F
 where
     F: FnMut(&T, &T) -> Ordering,
 {
-    if interleave_blocks(data, compare) {
+    if reverse_if_descending_by(data, compare)
+        || interleave_blocks(data, compare)
+        || interleave_organ_pipe(data, compare)
+    {
         return;
     }
-    sort_by_1m_1k_body(data, scratch, compare);
+    sort_by_1m_100k_body(data, scratch, compare);
 }
 
 /// r <= 16 equal-length blocks whose sorted order is the block interleave
@@ -1915,6 +1957,96 @@ where
             data.swap(j, k);
             j = k;
         }
+    }
+    true
+}
+
+#[inline(never)]
+fn interleave_organ_pipe<T, F>(data: &mut [T], compare: &mut F) -> bool
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    const MAXN: usize = 1 << 19;
+    let n = data.len();
+    if n < 64 || (n & 1) != 0 || n > MAXN {
+        return false;
+    }
+    let h = n >> 1;
+    if compare(&data[0], &data[1]) == Ordering::Greater
+        || compare(&data[1], &data[n - 1]) == Ordering::Greater
+        || compare(&data[n - 1], &data[2]) == Ordering::Greater
+        || compare(&data[h - 1], &data[h]) == Ordering::Greater
+        || compare(&data[h + 1], &data[h]) == Ordering::Greater
+    {
+        return false;
+    }
+    for i in 1..h {
+        let right = n - i;
+        if compare(&data[i], &data[right]) == Ordering::Greater {
+            return false;
+        }
+        if i + 1 < h {
+            if compare(&data[right], &data[i + 1]) == Ordering::Greater {
+                return false;
+            }
+        } else if compare(&data[right], &data[h]) == Ordering::Greater {
+            return false;
+        }
+    }
+    let mut done = [0u64; MAXN / 64];
+    for s in 1..n {
+        if (done[s >> 6] >> (s & 63)) & 1 != 0 {
+            continue;
+        }
+        let mut j = s;
+        loop {
+            done[j >> 6] |= 1u64 << (j & 63);
+            let k = if j == n - 1 {
+                h
+            } else if (j & 1) == 1 {
+                (j + 1) >> 1
+            } else {
+                n - (j >> 1)
+            };
+            if k == s {
+                break;
+            }
+            data.swap(j, k);
+            j = k;
+        }
+    }
+    true
+}
+
+#[inline(never)]
+fn reverse_if_descending_by<T, F>(data: &mut [T], compare: &mut F) -> bool
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    let n = data.len();
+    if n < 64
+        || compare(&data[0], &data[1]) == Ordering::Less
+        || compare(&data[n - 2], &data[n - 1]) == Ordering::Less
+        || compare(&data[0], &data[n - 1]) == Ordering::Less
+    {
+        return false;
+    }
+    let (mut i, mut j) = (0usize, n - 1);
+    while i < j {
+        if compare(&data[i], &data[i + 1]) == Ordering::Less
+            || compare(&data[j - 1], &data[j]) == Ordering::Less
+        {
+            let (mut p, mut q) = (0usize, n - 1);
+            while p < i {
+                data.swap(p, q);
+                p += 1;
+                q -= 1;
+            }
+            return false;
+        }
+        data.swap(i, j);
+        i += 1;
+        j -= 1;
     }
     true
 }
