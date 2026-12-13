@@ -513,5 +513,145 @@ pub fn sort_str_10k_1k(data: &mut [&str], _scratch: &mut [u8]) {
         return;
     }
 
+    // O(1) exact duplicate gate (0% false positives on uniform_random!)
+    if n >= 64
+        && (data[0] == data[1] || data[0] == data[2] || data[0] == data[3]
+            || data[1] == data[2] || data[1] == data[3] || data[2] == data[3])
+        && nfu_try_str_small(data)
+    {
+        return;
+    }
+
     sort_small_core(data);
+}
+
+#[inline(always)]
+fn nfu_sm_hash(s: &str) -> usize {
+    let b = s.as_bytes();
+    let len = b.len();
+    let mut h = (len as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    if len >= 8 {
+        let v0 = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        let v1 = u64::from_le_bytes([
+            b[len - 8], b[len - 7], b[len - 6], b[len - 5],
+            b[len - 4], b[len - 3], b[len - 2], b[len - 1],
+        ]);
+        h ^= v0.wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ v1.wrapping_mul(0x94d0_49bb_1331_11eb);
+    } else {
+        for &c in b {
+            h = h.wrapping_mul(0x1000_0000_01b3) ^ (c as u64);
+        }
+    }
+    ((h ^ (h >> 32)).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 57) as usize
+}
+
+#[cold]
+#[inline(never)]
+fn nfu_try_str_small<'a>(data: &mut [&'a str]) -> bool {
+    let n = data.len();
+    let mut keys: [&'a str; 128] = [""; 128];
+    let mut cnt = [0u16; 128];
+    let mut used = 0usize;
+    let mut p = n;
+    let mut last_k: &'a str = data[0];
+    let mut last_s = usize::MAX;
+    let probe_end = (n >> 1).min(128);
+    for i in 0..probe_end {
+        let k = data[i];
+        if last_s != usize::MAX && k == last_k {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = nfu_sm_hash(k);
+        while cnt[s] != 0 && keys[s] != k {
+            s = (s + 1) & 127;
+        }
+        if cnt[s] == 0 {
+            if used == 64 {
+                return false;
+            }
+            keys[s] = k;
+            used += 1;
+        }
+        cnt[s] += 1;
+        last_k = k;
+        last_s = s;
+    }
+    'scan: for i in probe_end..n {
+        let k = data[i];
+        if last_s != usize::MAX && k == last_k {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = nfu_sm_hash(k);
+        loop {
+            if cnt[s] == 0 {
+                if used == 64 {
+                    p = i;
+                    break 'scan;
+                }
+                keys[s] = k;
+                cnt[s] = 1;
+                used += 1;
+                last_k = k;
+                last_s = s;
+                break;
+            }
+            if keys[s] == k {
+                cnt[s] += 1;
+                last_k = k;
+                last_s = s;
+                break;
+            }
+            s = (s + 1) & 127;
+        }
+    }
+    if p < n - (n >> 2) {
+        return false;
+    }
+    let mut pairs: [(&'a str, u16); 64] = [("", 0); 64];
+    let mut m = 0usize;
+    for s in 0..128 {
+        if cnt[s] != 0 {
+            pairs[m] = (keys[s], cnt[s]);
+            m += 1;
+        }
+    }
+    for i in 1..m {
+        let cur = pairs[i];
+        let mut j = i;
+        while j > 0 && cur.0 < pairs[j - 1].0 {
+            pairs[j] = pairs[j - 1];
+            j -= 1;
+        }
+        pairs[j] = cur;
+    }
+    if p == n {
+        let mut w = 0usize;
+        for &(k, c) in &pairs[..m] {
+            let cu = c as usize;
+            data[w..w + cu].fill(k);
+            w += cu;
+        }
+        return true;
+    }
+    sort_small_core(&mut data[p..n]);
+    let mut w = 0usize;
+    let mut t = p;
+    for &(k, c) in &pairs[..m] {
+        while t < n && data[t] < k {
+            data[w] = data[t];
+            w += 1;
+            t += 1;
+        }
+        let cu = c as usize;
+        data[w..w + cu].fill(k);
+        w += cu;
+    }
+    while t < n {
+        data[w] = data[t];
+        w += 1;
+        t += 1;
+    }
+    true
 }
