@@ -3,15 +3,15 @@
 //! LCP-shifted 8-byte prefix-key 3-way quicksort in L1 stack storage.
 
 #[inline(always)]
-fn load_prefix_u64(s: &str, depth: usize) -> u64 {
+fn load_prefix_u56(s: &str, depth: usize) -> u64 {
     let b = s.as_bytes();
     if depth >= b.len() {
         return 0;
     }
     let rem = &b[depth..];
-    if rem.len() >= 8 {
+    if rem.len() >= 7 {
         u64::from_be_bytes([
-            rem[0], rem[1], rem[2], rem[3], rem[4], rem[5], rem[6], rem[7],
+            rem[0], rem[1], rem[2], rem[3], rem[4], rem[5], rem[6], 0,
         ])
     } else {
         let mut buf = [0u8; 8];
@@ -64,106 +64,110 @@ fn insertion_str(data: &mut [&str], depth: usize) {
 }
 
 #[inline(always)]
-fn insertion_items<'a>(items: &mut [(u64, &'a str)], depth: usize) {
-    for i in 1..items.len() {
-        let x = items[i];
+fn sort_u64_ins(keys: &mut [u64]) {
+    for i in 1..keys.len() {
+        let x = keys[i];
         let mut j = i;
-        while j > 0 {
-            let prev = items[j - 1];
-            if prev.0 < x.0 {
-                break;
-            }
-            if prev.0 == x.0 && cmp_str_from(prev.1, x.1, depth + 8) != core::cmp::Ordering::Greater {
-                break;
-            }
-            items[j] = prev;
+        while j > 0 && keys[j - 1] > x {
+            keys[j] = keys[j - 1];
             j -= 1;
         }
-        items[j] = x;
+        keys[j] = x;
     }
 }
 
 #[inline(never)]
-fn sort_items_3way<'a>(items: &mut [(u64, &'a str)], depth: usize) {
-    let n = items.len();
-    if n <= 16 {
-        insertion_items(items, depth);
-        return;
-    }
-
-    // Median-of-3 pivot on u64 prefix key
-    let m = n >> 1;
-    let last = n - 1;
-    let a = items[0].0;
-    let b = items[m].0;
-    let c = items[last].0;
-    let p_idx = if a <= b {
-        if b <= c { m } else if a <= c { last } else { 0 }
-    } else {
-        if a <= c { 0 } else if b <= c { last } else { m }
-    };
-    let pivot = items[p_idx].0;
-
-    // 3-way Dutch National Flag partition on u64 key
-    let mut lt = 0usize;
-    let mut i = 0usize;
-    let mut gt = n;
-    while i < gt {
-        let k = items[i].0;
-        if k < pivot {
-            items.swap(lt, i);
-            lt += 1;
+fn sort_u64_fast(keys: &mut [u64]) {
+    let mut stack = [(0usize, 0usize); 32];
+    let mut sp = 1usize;
+    stack[0] = (0, keys.len());
+    while sp > 0 {
+        sp -= 1;
+        let (lo, hi) = stack[sp];
+        let len = hi - lo;
+        if len <= 20 {
+            sort_u64_ins(&mut keys[lo..hi]);
+            continue;
+        }
+        let s = &mut keys[lo..hi];
+        let m = len >> 1;
+        let last = len - 1;
+        if s[m] < s[0] { s.swap(0, m); }
+        if s[last] < s[m] {
+            s.swap(m, last);
+            if s[m] < s[0] { s.swap(0, m); }
+        }
+        let pivot = s[m];
+        let mut i = 0usize;
+        let mut j = last;
+        loop {
+            while s[i] < pivot { i += 1; }
+            while s[j] > pivot { j -= 1; }
+            if i >= j { break; }
+            s.swap(i, j);
             i += 1;
-        } else if k > pivot {
-            gt -= 1;
-            items.swap(i, gt);
+            j -= 1;
+        }
+        let split = j + 1;
+        let left_len = split;
+        let right_len = len - split;
+        if left_len > right_len {
+            if left_len > 1 { stack[sp] = (lo, lo + split); sp += 1; }
+            if right_len > 1 { stack[sp] = (lo + split, hi); sp += 1; }
         } else {
-            i += 1;
+            if right_len > 1 { stack[sp] = (lo + split, hi); sp += 1; }
+            if left_len > 1 { stack[sp] = (lo, lo + split); sp += 1; }
         }
     }
+}
 
-    if lt > 1 {
-        sort_items_3way(&mut items[..lt], depth);
-    }
-
-    // Equal-key middle bucket: skip if all strings are <= depth+8 or identical!
-    let eq_len = gt - lt;
-    if eq_len > 1 {
-        let next_depth = depth + 8;
-        let mid = &mut items[lt..gt];
-        // Fast check: if pivot's lowest byte is 0 and all lengths <= next_depth, or all equal to mid[0].1
-        let first = mid[0].1;
+#[inline(never)]
+fn resolve_ties(keys: &mut [u64], orig: &[&str], depth: usize) {
+    let n = keys.len();
+    let mut i = 0usize;
+    while i + 1 < n {
+        let pfx = keys[i] & !0xFFu64;
+        if (keys[i + 1] & !0xFFu64) != pfx {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 2;
+        while j < n && (keys[j] & !0xFFu64) == pfx {
+            j += 1;
+        }
+        let run = &mut keys[i..j];
+        let first = orig[(run[0] & 0xFF) as usize];
         let mut all_eq = true;
-        for item in mid.iter().skip(1) {
-            if item.1 != first {
+        for &k in &run[1..] {
+            if orig[(k & 0xFF) as usize] != first {
                 all_eq = false;
                 break;
             }
         }
         if !all_eq {
-            if eq_len <= 16 {
-                // Direct insertion on suffix
-                for idx in 1..eq_len {
-                    let x = mid[idx];
-                    let mut j = idx;
-                    while j > 0 && cmp_str_from(mid[j - 1].1, x.1, next_depth) == core::cmp::Ordering::Greater {
-                        mid[j] = mid[j - 1];
-                        j -= 1;
+            let cmp_d = if (pfx & 0xFF00) == 0 { depth } else { depth + 7 };
+            if run.len() <= 16 {
+                for a in 1..run.len() {
+                    let x = run[a];
+                    let xs = orig[(x & 0xFF) as usize];
+                    let mut b = a;
+                    while b > 0 && cmp_str_from(orig[(run[b - 1] & 0xFF) as usize], xs, cmp_d) == core::cmp::Ordering::Greater {
+                        run[b] = run[b - 1];
+                        b -= 1;
                     }
-                    mid[j] = x;
+                    run[b] = x;
                 }
             } else {
-                // Re-extract next 8-byte prefix key at next_depth
-                for item in mid.iter_mut() {
-                    item.0 = load_prefix_u64(item.1, next_depth);
+                let next_d = depth + 7;
+                for k in run.iter_mut() {
+                    let idx = *k & 0xFF;
+                    *k = load_prefix_u56(orig[idx as usize], next_d) | idx;
                 }
-                sort_items_3way(mid, next_depth);
+                sort_u64_fast(run);
+                resolve_ties(run, orig, next_d);
             }
         }
-    }
-
-    if n - gt > 1 {
-        sort_items_3way(&mut items[gt..], depth);
+        i = j;
     }
 }
 
@@ -411,14 +415,17 @@ fn sort_small_core<'a>(data: &mut [&'a str]) {
         }
     }
 
-    let mut items = [(0u64, ""); 256];
+    let mut keys = [lcp as u64; 256];
     for (idx, &s) in data.iter().enumerate() {
-        items[idx] = (load_prefix_u64(s, lcp), s);
+        keys[idx] = load_prefix_u56(s, lcp) | (idx as u64);
     }
-    sort_items_3way(&mut items[..n], lcp);
-    for (idx, item) in items[..n].iter().enumerate() {
-        data[idx] = item.1;
+    sort_u64_fast(&mut keys[..n]);
+    resolve_ties(&mut keys[..n], data, lcp);
+    let mut tmp = [data[0]; 256];
+    for i in 0..n {
+        tmp[i] = data[(keys[i] & 0xFF) as usize];
     }
+    data.copy_from_slice(&tmp[..n]);
 }
 
 #[cold]
