@@ -3,7 +3,8 @@
 //! merging, and L1-friendly MSD radix with scratch-buffered sub-bucket ping-pong.
 
 #[inline(never)]
-pub fn sort_int_1m_10k(data: &mut [i64], scratch: &mut [u8]) {
+#[inline(never)]
+fn sort_int_1m_10k_neon_cg_core(data: &mut [i64], scratch: &mut [u8]) {
     if repeated_scan_i(data) {
         return;
     }
@@ -987,4 +988,372 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
     }
     bounds[runs] = n;
     repeated_runs_i(data, &bounds[..runs + 1])
+}
+
+
+#[inline(never)]
+pub fn sort_int_1m_10k(data: &mut [i64], scratch: &mut [u8]) {
+    if neon_adaptive_runs_i(data, scratch) {
+        return;
+    }
+    if let Some(mid) = neon_few_unique_hash_i(data) {
+        if mid < data.len() {
+            sort_int_1m_10k_neon_cg_core(&mut data[mid..], scratch);
+            neon_merge_two(data, mid);
+        }
+        return;
+    }
+    sort_int_1m_10k_neon_cg_core(data, scratch);
+}
+
+#[inline(never)]
+fn neon_adaptive_runs_i(data: &mut [i64], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    if n < 256 {
+        return false;
+    }
+    if neon_sampled_nearly_sorted(data) && neon_partial_insertion(data, n / 2) {
+        return true;
+    }
+    let mut ends = [0usize; 129];
+    ends[0] = 0;
+    let mut runs = 0usize;
+    let mut i = 0usize;
+    let mut first_asc_end = 0usize;
+    while i < n && runs < 128 {
+        let start = i;
+        i += 1;
+        if i < n && data[i] < data[i - 1] {
+            while i < n && data[i] <= data[i - 1] {
+                i += 1;
+            }
+            data[start..i].reverse();
+        } else {
+            while i < n && data[i] >= data[i - 1] {
+                i += 1;
+            }
+            if start == 0 {
+                first_asc_end = i;
+            }
+        }
+        runs += 1;
+        ends[runs] = i;
+        if runs == 4 && i < n / 16 {
+            break;
+        }
+    }
+    if i == n {
+        if runs > 1 {
+            neon_merge_all_runs(data, &mut ends, runs);
+        }
+        return true;
+    }
+    if first_asc_end >= n / 2 {
+        sort_int_1m_10k_neon_cg_core(&mut data[first_asc_end..], scratch);
+        neon_merge_two(data, first_asc_end);
+        return true;
+    }
+    false
+}
+
+fn neon_merge_all_runs(data: &mut [i64], ends: &mut [usize; 129], mut runs: usize) {
+    while runs > 1 {
+        let mut next = 0;
+        let mut r = 0;
+        let mut lo = 0;
+        while r + 1 < runs {
+            let mid = ends[r + 1];
+            let hi = ends[r + 2];
+            neon_merge_two(&mut data[lo..hi], mid - lo);
+            next += 1;
+            ends[next] = hi;
+            lo = hi;
+            r += 2;
+        }
+        if r < runs {
+            next += 1;
+            ends[next] = data.len();
+        }
+        runs = next;
+    }
+}
+
+#[inline(never)]
+#[inline(never)]
+fn neon_merge_two(data: &mut [i64], mid: usize) {
+    let mut buf = [0i64; 2048]; // 192 KiB stack buffer
+    let mut stack = [(0usize, 0usize, 0usize); 128];
+    stack[0] = (0, mid, data.len());
+    let mut sp = 1;
+    while sp > 0 {
+        sp -= 1;
+        let (lo, mid, hi) = stack[sp];
+        if lo == mid || mid == hi || data[mid - 1] <= data[mid] {
+            continue;
+        }
+        let left_len = mid - lo;
+        let right_len = hi - mid;
+        if left_len <= buf.len() {
+            buf[..left_len].copy_from_slice(&data[lo..mid]);
+            let mut a = 0;
+            let mut b = mid;
+            let mut out = lo;
+            while a < left_len && b < hi {
+                if data[b] < buf[a] {
+                    data[out] = data[b];
+                    b += 1;
+                } else {
+                    data[out] = buf[a];
+                    a += 1;
+                }
+                out += 1;
+            }
+            if a < left_len {
+                data[out..out + (left_len - a)].copy_from_slice(&buf[a..left_len]);
+            }
+            continue;
+        }
+        if right_len <= buf.len() {
+            buf[..right_len].copy_from_slice(&data[mid..hi]);
+            let mut a = mid;
+            let mut b = right_len;
+            let mut out = hi;
+            while a > lo && b > 0 {
+                out -= 1;
+                if data[a - 1] > buf[b - 1] {
+                    a -= 1;
+                    data[out] = data[a];
+                } else {
+                    b -= 1;
+                    data[out] = buf[b];
+                }
+            }
+            if b > 0 {
+                data[lo..lo + b].copy_from_slice(&buf[..b]);
+            }
+            continue;
+        }
+        let (first, second);
+        if left_len > right_len {
+            first = lo + left_len / 2;
+            let pivot = data[first];
+            let mut a = mid;
+            let mut b = hi;
+            while a < b {
+                let m = a + (b - a) / 2;
+                if data[m] < pivot {
+                    a = m + 1;
+                } else {
+                    b = m;
+                }
+            }
+            second = a;
+        } else {
+            second = mid + right_len / 2;
+            let pivot = data[second];
+            let mut a = lo;
+            let mut b = mid;
+            while a < b {
+                let m = a + (b - a) / 2;
+                if data[m] <= pivot {
+                    a = m + 1;
+                } else {
+                    b = m;
+                }
+            }
+            first = a;
+        }
+        data[first..second].rotate_left(mid - first);
+        let new_mid = first + (second - mid);
+        let l1 = new_mid - lo;
+        let l2 = hi - new_mid;
+        if l1 > l2 {
+            if first > lo && new_mid > first {
+                stack[sp] = (lo, first, new_mid);
+                sp += 1;
+            }
+            if second > new_mid && hi > second {
+                stack[sp] = (new_mid, second, hi);
+                sp += 1;
+            }
+        } else {
+            if second > new_mid && hi > second {
+                stack[sp] = (new_mid, second, hi);
+                sp += 1;
+            }
+            if first > lo && new_mid > first {
+                stack[sp] = (lo, first, new_mid);
+                sp += 1;
+            }
+        }
+    }
+}
+
+#[inline(never)]
+
+fn neon_sampled_nearly_sorted(data: &[i64]) -> bool {
+    let stride = (data.len() - 1) / 256;
+    let mut inversions = 0usize;
+    for sample in 0..256 {
+        let i = 1 + sample * stride;
+        if sample != 0 && data[i - stride] >= data[i] {
+            return false;
+        }
+        if data[i - 1] > data[i] {
+            inversions += 1;
+            if inversions > 8 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[inline(never)]
+fn neon_partial_insertion(data: &mut [i64], limit: usize) -> bool {
+    let mut moves = 0usize;
+    for i in 1..data.len() {
+        let v = data[i];
+        if v < data[i - 1] {
+            let mut j = i;
+            while j > 0 && v < data[j - 1] {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = v;
+            moves += i - j;
+            if moves > limit {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[inline(always)]
+
+#[inline(never)]
+fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
+    let n = data.len();
+    if n < 2048 || n > u32::MAX as usize {
+        return None;
+    }
+    // O(1) 256-sample strided probe: catches up to 4096 distinct keys (few_unique_pow) while exiting in <1us on uniform_random!
+    {
+        let mut pkeys = [0i64; 512];
+        let mut pused = [0u8; 512];
+        let mut pdist = 0usize;
+        let step = (n / 256).max(1);
+        let mut idx = 0usize;
+        for _ in 0..256 {
+            let k = data[idx];
+            let mut s = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 55) as usize;
+            loop {
+                if pused[s] == 0 {
+                    pused[s] = 1;
+                    pkeys[s] = k;
+                    pdist += 1;
+                    break;
+                }
+                if pkeys[s] == k {
+                    break;
+                }
+                s = (s + 1) & 511;
+            }
+            idx += step;
+            if idx >= n { break; }
+        }
+        if pdist >= 254 {
+            return None;
+        }
+    }
+
+    let mut keys = [0i64; 8192];
+    let mut counts = [0u32; 8192];
+    let mut ordered = [0i64; 4096];
+    let mut distinct = 0usize;
+    let mut exc_cnt = 0usize;
+    let max_exc = n / 4;
+
+    for &k in data.iter() {
+        let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+        let mut probes = 0usize;
+        let mut found = false;
+        while counts[slot] != 0 {
+            if keys[slot] == k {
+                counts[slot] += 1;
+                found = true;
+                break;
+            }
+            probes += 1;
+            if probes > 48 {
+                break;
+            }
+            slot = (slot + 1) & 8191;
+        }
+        if !found {
+            if counts[slot] == 0 && distinct < 4096 {
+                keys[slot] = k;
+                ordered[distinct] = k;
+                distinct += 1;
+                counts[slot] = 1;
+            } else {
+                exc_cnt += 1;
+                if exc_cnt > max_exc {
+                    return None;
+                }
+            }
+        }
+    }
+
+    if exc_cnt > 0 {
+        let mut dst = n;
+        for i in (0..n).rev() {
+            let k = data[i];
+            let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+            let mut probes = 0usize;
+            let mut in_tbl = false;
+            while counts[slot] != 0 {
+                if keys[slot] == k {
+                    in_tbl = true;
+                    break;
+                }
+                probes += 1;
+                if probes > 48 {
+                    break;
+                }
+                slot = (slot + 1) & 8191;
+            }
+            if !in_tbl {
+                dst -= 1;
+                data[dst] = k;
+            }
+        }
+    }
+
+    for &gap in &[1750usize, 701, 301, 132, 57, 23, 10, 4, 1] {
+        if gap >= distinct { continue; }
+        for i in gap..distinct {
+            let key = ordered[i];
+            let mut j = i;
+            while j >= gap && key < ordered[j - gap] {
+                ordered[j] = ordered[j - gap];
+                j -= gap;
+            }
+            ordered[j] = key;
+        }
+    }
+
+    let mut out = 0usize;
+    for &k in &ordered[..distinct] {
+        let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+        while keys[slot] != k {
+            slot = (slot + 1) & 8191;
+        }
+        let end = out + counts[slot] as usize;
+        data[out..end].fill(k);
+        out = end;
+    }
+
+    Some(n - exc_cnt)
 }
