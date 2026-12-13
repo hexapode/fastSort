@@ -316,7 +316,7 @@ fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
                             let bucket = &mut buf[lo..hi];
                             let (low, high) = min_max(bucket);
                             if low != high {
-                                bucket_sort(bucket, low, (high as u64).wrapping_sub(low as u64));
+                                sort_crowded_bucket(bucket, low, (high as u64).wrapping_sub(low as u64));
                             }
                         } else if hi - lo > 1 {
                             insertion(&mut buf[lo..hi]);
@@ -550,4 +550,182 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
     }
     bounds[runs] = n;
     repeated_runs_i(data, &bounds[..runs + 1])
+}
+
+
+#[cold]
+#[inline(never)]
+fn sort_crowded_bucket(bucket: &mut [i64], low: i64, range: u64) {
+    if bucket.len() >= 64 && neon_runs_10k(bucket) {
+        return;
+    }
+    if bucket.len() <= 256 {
+        qsort3_i(bucket);
+        return;
+    }
+    bucket_sort(bucket, low, range);
+}
+
+
+#[cold]
+#[inline(never)]
+fn merge_two_i_buf(data: &mut [i64], mid: usize, buf: &mut [i64]) {
+    let n = data.len();
+    if mid == 0 || mid >= n || data[mid - 1] <= data[mid] {
+        return;
+    }
+    let right_len = n - mid;
+    if mid <= right_len {
+        buf[..mid].copy_from_slice(&data[..mid]);
+        let mut i = 0;
+        let mut j = mid;
+        let mut k = 0;
+        while i < mid && j < n {
+            if buf[i] <= data[j] {
+                data[k] = buf[i];
+                i += 1;
+            } else {
+                data[k] = data[j];
+                j += 1;
+            }
+            k += 1;
+        }
+        if i < mid {
+            data[k..k + (mid - i)].copy_from_slice(&buf[i..mid]);
+        }
+    } else {
+        buf[..right_len].copy_from_slice(&data[mid..n]);
+        let mut i = mid;
+        let mut j = right_len;
+        let mut k = n;
+        while i > 0 && j > 0 {
+            k -= 1;
+            if data[i - 1] > buf[j - 1] {
+                i -= 1;
+                data[k] = data[i];
+            } else {
+                j -= 1;
+                data[k] = buf[j];
+            }
+        }
+        if j > 0 {
+            data[..j].copy_from_slice(&buf[..j]);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn neon_runs_10k(data: &mut [i64]) -> bool {
+    let n = data.len();
+    if n < 64 || n > 2048 {
+        return false;
+    }
+    let mut ends = [0usize; 65];
+    ends[0] = 0;
+    let mut runs = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        if runs == 64 {
+            return false;
+        }
+        let start = i;
+        if i + 1 < n && data[i] > data[i + 1] {
+            i += 2;
+            while i < n && data[i - 1] >= data[i] {
+                i += 1;
+            }
+            data[start..i].reverse();
+        } else {
+            i += 1;
+            while i < n && data[i - 1] <= data[i] {
+                i += 1;
+            }
+        }
+        runs += 1;
+        ends[runs] = i;
+        if runs == 8 && i < n / 4 {
+            return false;
+        }
+    }
+    if runs <= 1 {
+        return true;
+    }
+    let mut buf = [0i64; 1024];
+    let mut cur = runs;
+    while cur > 1 {
+        let mut out = 0usize;
+        let mut r = 0usize;
+        while r + 1 < cur {
+            let lo = ends[r];
+            let mid = ends[r + 1];
+            let hi = ends[r + 2];
+            let l_len = mid - lo;
+            let r_len = hi - mid;
+            if l_len.min(r_len) <= 1024 {
+                merge_two_i_buf(&mut data[lo..hi], l_len, &mut buf);
+            } else {
+                // Should never happen for n <= 2048 since min(l, r) <= n/2 <= 1024
+                return false;
+            }
+            out += 1;
+            ends[out] = hi;
+            r += 2;
+        }
+        if r < cur {
+            out += 1;
+            ends[out] = ends[cur];
+        }
+        cur = out;
+    }
+    true
+}
+
+
+#[cold]
+#[inline(never)]
+fn qsort3_i(mut v: &mut [i64]) {
+    while v.len() > 24 {
+        let n = v.len();
+        let m = n >> 1;
+        let a = v[0];
+        let b = v[m];
+        let c = v[n - 1];
+        let pivot = if a <= b {
+            if b <= c { b } else if a <= c { c } else { a }
+        } else {
+            if a <= c { a } else if b <= c { c } else { b }
+        };
+        let mut lt = 0usize;
+        let mut i = 0usize;
+        let mut gt = n;
+        while i < gt {
+            let x = v[i];
+            if x < pivot {
+                v.swap(lt, i);
+                lt += 1;
+                i += 1;
+            } else if x > pivot {
+                gt -= 1;
+                v.swap(i, gt);
+            } else {
+                i += 1;
+            }
+        }
+        let right_len = n - gt;
+        if lt < right_len {
+            if lt > 1 {
+                qsort3_i(&mut v[..lt]);
+            }
+            v = &mut v[gt..];
+        } else {
+            if right_len > 1 {
+                qsort3_i(&mut v[gt..]);
+            }
+            v = &mut v[..lt];
+        }
+    }
+    if v.len() > 1 {
+        insertion(v);
+    }
 }
