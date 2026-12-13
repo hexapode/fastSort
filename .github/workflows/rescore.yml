@@ -1,0 +1,195 @@
+name: Rescore Leaderboard
+
+# Re-measures EVERY frontier cell from scratch with the current harness and EVAL_SEED.
+# Run it after any change to the benchmark suite or scoring, and after rotating the
+# FASTSORT_EVAL_SEED secret (scores from different suites/seeds are never compared: the PR gate
+# rejects with "baseline was measured with a different suite or seed" until this has run).
+#
+# - workflow_dispatch on main with `commit: true` commits the new scorecards + README.
+# - Pushes to `harness/**` branches run it as a dry run and upload the results as an artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit the rescored scorecards and README to the branch"
+        type: boolean
+        default: false
+  push:
+    branches: ["harness/**"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fastsort-rescore-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTFLAGS: "-C target-cpu=generic"
+  EVAL_SEED: ${{ secrets.FASTSORT_EVAL_SEED || '42' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: { image: "rust:1.85-bookworm" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'harness/src/**', 'fast_sort/Cargo.toml') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      - run: cargo build --release --bin harness
+      - run: cargo test --release -p harness
+      - run: ./target/release/harness lint
+      - run: ./target/release/harness verify --seed "$EVAL_SEED"
+      - run: ./target/release/harness verify --seed 42
+      - uses: actions/upload-artifact@v4
+        with: { name: harness-bin, path: target/release/harness, retention-days: 7 }
+
+  std:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    container: { image: "rust:1.85-bookworm" }
+    strategy:
+      fail-fast: false
+      matrix: { type: [int, float, str, by] }
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y --no-install-recommends valgrind python3 && rm -rf /var/lib/apt/lists/*
+      - uses: actions/download-artifact@v4
+        with: { name: harness-bin, path: target/release }
+      - run: chmod +x target/release/harness
+      - name: Std Callgrind reference (${{ matrix.type }})
+        shell: bash
+        run: |
+          rm -f scorecard.std.json
+          T=${{ matrix.type }}
+          FASTSORT_ONLY_PAIRS="${T}_1k_1k ${T}_10k_10k ${T}_100k_100k ${T}_1m_1m" \
+            ./scripts/eval_std_callgrind.sh "$EVAL_SEED" std_${T}.json
+      - uses: actions/upload-artifact@v4
+        with: { name: "std-${{ matrix.type }}", path: "std_${{ matrix.type }}.json", retention-days: 7 }
+
+  callgrind:
+    needs: std
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    container: { image: "rust:1.85-bookworm" }
+    strategy:
+      fail-fast: false
+      matrix: { type: [int, float, str, by] }
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y --no-install-recommends valgrind python3 && rm -rf /var/lib/apt/lists/*
+      - uses: actions/download-artifact@v4
+        with: { name: harness-bin, path: target/release }
+      - uses: actions/download-artifact@v4
+        with: { name: "std-${{ matrix.type }}", path: . }
+      - run: chmod +x target/release/harness
+      - name: Callgrind per distribution (${{ matrix.type }})
+        shell: bash
+        run: |
+          T=${{ matrix.type }}
+          TARGETS=""
+          for p in 1k_1k 10k_1k 10k_10k 100k_1k 100k_10k 100k_100k 1m_1k 1m_10k 1m_100k 1m_1m; do TARGETS="$TARGETS ${T}_${p}"; done
+          FASTSORT_STD_JSON="std_${T}.json" FASTSORT_ONLY_TARGETS="${TARGETS# }" \
+            ./scripts/eval_callgrind.sh "$EVAL_SEED" cg_${T}.json ""
+      - uses: actions/upload-artifact@v4
+        with: { name: "cg-${{ matrix.type }}", path: "cg_${{ matrix.type }}.json", retention-days: 7 }
+
+  scale:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    container: { image: "rust:1.85-bookworm" }
+    strategy:
+      fail-fast: false
+      matrix:
+        type: [int, float, str, by]
+        tier: ["10m|100m", "1g", "10g"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+      - uses: actions/download-artifact@v4
+        with: { name: harness-bin, path: target/release }
+      - run: chmod +x target/release/harness
+      - name: Native scale bench (${{ matrix.type }} ${{ matrix.tier }})
+        shell: bash
+        run: |
+          mkdir -p scale_out
+          TARGETS="$(ls fast_sort/src/algos/ | sed -n -E 's/^(${{ matrix.type }}_(${{ matrix.tier }})_[0-9a-z]+)\.rs$/\1/p' | sort)"
+          echo "Targets: $TARGETS"
+          for T in $TARGETS; do
+            ./target/release/harness bench --seed "$EVAL_SEED" --include-100m --include-1g --include-10g \
+              --filter "$T" --out "scale_out/sc_${T}.json" --verbose
+          done
+          python3 - <<'PY'
+          import glob, json, sys
+          sys.path.insert(0, "scripts")
+          from scorecard_tools import write_scorecard
+          docs = [json.load(open(p)) for p in sorted(glob.glob("scale_out/sc_*.json"))]
+          entries = {}
+          for d in docs:
+              entries.update(d["entries"])
+          tag = "${{ matrix.type }}_${{ matrix.tier }}".replace("|", "-")
+          write_scorecard(f"scale_{tag}.json", {"mode": docs[0]["mode"], "seed": docs[0]["seed"], "entries": entries})
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: "scale-${{ matrix.type }}-${{ strategy.job-index }}"
+          path: "scale_*.json"
+          retention-days: 7
+
+  assemble:
+    needs: [build, callgrind, scale]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    container: { image: "rust:1.85-bookworm" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: |
+          apt-get update && apt-get install -y --no-install-recommends python3 curl ca-certificates gnupg
+          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
+          chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
+          apt-get update && apt-get install -y --no-install-recommends gh && rm -rf /var/lib/apt/lists/*
+      - uses: actions/download-artifact@v4
+        with: { path: parts }
+      - name: Assemble scorecards, report and README
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p old
+          git show HEAD:scorecard.callgrind.json > old/scorecard.callgrind.json
+          git show HEAD:scorecard.scale.json > old/scorecard.scale.json
+          git show HEAD:scorecard.std.json > old/scorecard.std.json
+          python3 scripts/rescore_assemble.py parts
+          python3 scripts/rescore_report.py old . > docs/rescore-v2.md || true
+          python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rescore-results
+          path: |
+            scorecard.callgrind.json
+            scorecard.scale.json
+            scorecard.std.json
+            docs/rescore-v2.md
+            docs/progress.svg
+            README.md
+      - name: Commit (workflow_dispatch with commit=true only)
+        if: github.event_name == 'workflow_dispatch' && inputs.commit
+        shell: bash
+        run: |
+          git config user.name "fastSort-bot"
+          git config user.email "fastsort-bot@users.noreply.github.com"
+          git add scorecard.callgrind.json scorecard.scale.json scorecard.std.json README.md docs/progress.svg docs/rescore-v2.md
+          git commit -m "chore(leaderboard): full rescore with the current suite and seed [skip ci]" || exit 0
+          git push origin "HEAD:${GITHUB_REF_NAME}"

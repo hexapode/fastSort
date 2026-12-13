@@ -10,6 +10,12 @@ pub struct ScoreEntry {
     pub hash: String,
     pub cand_ms: Option<f64>,
     pub std_ms: Option<f64>,
+    /// `candidate / std` cost ratio on `uniform_random` alone (uncapped, lower is better).
+    pub rand: Option<f64>,
+    /// Raw total Callgrind estimated cycles over all arrays (informational).
+    pub cycles: Option<f64>,
+    /// Raw JSON object of per-distribution `candidate / std` ratios (informational).
+    pub dists: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -49,10 +55,19 @@ impl Scorecard {
         let len = self.entries.len();
         for (idx, (k, e)) in self.entries.iter().enumerate() {
             let comma = if idx + 1 < len { "," } else { "" };
-            let extra = match (e.cand_ms, e.std_ms) {
+            let mut extra = match (e.cand_ms, e.std_ms) {
                 (Some(c), Some(s)) => format!(", \"cand_ms\": {:.3}, \"std_ms\": {:.3}", c, s),
                 _ => String::new(),
             };
+            if let Some(r) = e.rand {
+                extra.push_str(&format!(", \"rand\": {:.6}", r));
+            }
+            if let Some(c) = e.cycles {
+                extra.push_str(&format!(", \"cycles\": {:.0}", c));
+            }
+            if let Some(d) = &e.dists {
+                extra.push_str(&format!(", \"dists\": {}", d));
+            }
             out.push_str(&format!(
                 "    \"{}\": {{ \"score\": {:.6}, \"hash\": \"{}\"{} }}{}\n",
                 k, e.score, e.hash, extra, comma
@@ -100,7 +115,10 @@ impl Scorecard {
                         .ok_or_else(|| format!("Missing hash for {}", key))?;
                     let cand_ms = extract_json_number(rest, "\"cand_ms\"");
                     let std_ms = extract_json_number(rest, "\"std_ms\"");
-                    entries.insert(key, ScoreEntry { score, hash, cand_ms, std_ms });
+                    let rand = extract_json_number(rest, "\"rand\"");
+                    let cycles = extract_json_number(rest, "\"cycles\"");
+                    let dists = extract_json_object(rest, "\"dists\"");
+                    entries.insert(key, ScoreEntry { score, hash, cand_ms, std_ms, rand, cycles, dists });
                 }
             }
         }
@@ -124,6 +142,26 @@ fn extract_json_number(s: &str, field: &str) -> Option<f64> {
     num_str.parse::<f64>().ok()
 }
 
+fn extract_json_object(s: &str, field: &str) -> Option<String> {
+    let idx = s.find(field)?;
+    let after = &s[idx + field.len()..];
+    let start = after.find('{')?;
+    let mut depth = 0usize;
+    for (i, c) in after[start..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(after[start..start + i + 1].to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn extract_json_string(s: &str, field: &str) -> Option<String> {
     let idx = s.find(field)?;
     let after = &s[idx + field.len()..];
@@ -137,12 +175,22 @@ fn extract_json_string(s: &str, field: &str) -> Option<String> {
 /// Enforces the `fastSort` acceptance rule:
 /// - At least ONE `(type, input_size, mem_budget)` triplet must improve by >= `min_improvement`.
 /// - ZERO triplets may regress by > `max_regression`.
+/// - ZERO modified triplets may regress on `uniform_random` alone by > `max_rand_regression`
+///   (a shortcut for structured inputs must not be paid for by unstructured data).
+/// - Baseline and candidate must come from the same suite (`mode`) and seed fingerprint.
 pub fn compare_scorecards(
     baseline: &Scorecard,
     candidate: &Scorecard,
     min_improvement: f64,
     max_regression: f64,
+    max_rand_regression: f64,
 ) -> Result<(), String> {
+    if baseline.mode != candidate.mode || baseline.seed != candidate.seed {
+        return Err(format!(
+            "REJECTED: baseline was measured with a different suite or seed (baseline mode={} seed id={:08x}, candidate mode={} seed id={:08x}). Maintainers: run the `Rescore Leaderboard` workflow.",
+            baseline.mode, baseline.seed, candidate.mode, candidate.seed
+        ));
+    }
     println!("| Target | Baseline | Candidate | Delta | Status |");
     println!("| :--- | ---: | ---: | ---: | :--- |");
 
@@ -165,7 +213,20 @@ pub fn compare_scorecards(
                     continue;
                 }
                 let relative_gain = (base_entry.score - cand_entry.score) / base_entry.score;
-                let status = if relative_gain >= min_improvement {
+                let rand_regress = match (base_entry.rand, cand_entry.rand) {
+                    (Some(b), Some(c)) if b > 0.0 => (c - b) / b,
+                    _ => 0.0,
+                };
+                let status = if rand_regress > max_rand_regression {
+                    regressed.push(format!(
+                        "{} regressed on uniform_random by {:.2}% ({:.4} -> {:.4} cost ratio vs std)",
+                        key,
+                        rand_regress * 100.0,
+                        base_entry.rand.unwrap_or(0.0),
+                        cand_entry.rand.unwrap_or(0.0)
+                    ));
+                    "REGRESSED (uniform_random)"
+                } else if relative_gain >= min_improvement {
                     improved_count += 1;
                     "IMPROVED"
                 } else if relative_gain < -max_regression {

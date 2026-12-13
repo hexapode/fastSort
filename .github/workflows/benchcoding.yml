@@ -28,7 +28,8 @@ jobs:
       image: rust:1.85-bookworm
     env:
       RUSTFLAGS: "-C target-cpu=generic"
-      # Hidden CI seed prevents benchmaxxing; falls back to public dev seed 42 on forks.
+      # Hidden CI seed (suite v2): drives every distribution's parameters and the holdout recipes.
+      # Scorecards store only `harness seed-id` of it. Falls back to public dev seed 42 on forks.
       EVAL_SEED: ${{ secrets.FASTSORT_EVAL_SEED || '42' }}
 
     steps:
@@ -95,7 +96,7 @@ jobs:
           done <<< "$CHANGED"
 
           # Always evaluate against origin/main's trusted baseline scorecards.
-          git checkout origin/main -- scorecard.callgrind.json scorecard.scale.json 2>/dev/null || true
+          git checkout origin/main -- scorecard.callgrind.json scorecard.scale.json scorecard.std.json 2>/dev/null || true
 
           if [ "$HAS_SCALE" -eq 1 ] && [ "$HAS_CALLGRIND" -eq 0 ]; then
             echo "EVAL_TIER=scale" >> "$GITHUB_ENV"
@@ -127,7 +128,7 @@ jobs:
       - name: Anti-cheat & strict isolation lint
         run: ./target/release/harness lint
 
-      - name: Incremental Callgrind Eval (1k-1m, 0.00% host-load noise)
+      - name: Incremental Callgrind Eval (1k-1m, per distribution, 0.00% host-load noise)
         if: github.event_name != 'pull_request' || env.EVAL_TIER == 'callgrind'
         run: |
           BASELINE=""
@@ -150,22 +151,7 @@ jobs:
             ./target/release/harness bench --seed "$EVAL_SEED" \
               --include-100m --include-1g --include-10g --include-100g \
               --filter "$T" --out "sc_${T}.json"
-            python3 - "$T" "sc_${T}.json" scorecard.scale.candidate.json <<'PY'
-          import json, sys
-          t, src, dst = sys.argv[1], sys.argv[2], sys.argv[3]
-          d = json.load(open(dst))
-          s = json.load(open(src))["entries"][t]
-          d["entries"][t] = s
-          lines = ["{", f'  "mode": "{d["mode"]}",', f'  "seed": {d["seed"]},', '  "entries": {']
-          keys = sorted(d["entries"].keys())
-          for idx, k in enumerate(keys):
-              e = d["entries"][k]
-              extra = f', "cand_ms": {e["cand_ms"]:.3f}, "std_ms": {e["std_ms"]:.3f}' if "cand_ms" in e else ""
-              comma = "," if idx + 1 < len(keys) else ""
-              lines.append(f'    "{k}": {{ "score": {e["score"]:.6f}, "hash": "{e["hash"]}"{extra} }}{comma}')
-          lines.extend(["  }", "}", ""])
-          open(dst, "w").write("\n".join(lines))
-          PY
+            python3 scripts/scorecard_tools.py merge-into scorecard.scale.candidate.json "sc_${T}.json" "$T"
           done
 
       - name: Update Baseline Scorecard & README Leaderboard (on main)
@@ -178,23 +164,7 @@ jobs:
           for attempt in 1 2 3 4 5; do
             git fetch origin main
             git checkout -B main origin/main
-            python3 - scorecard.callgrind.json scorecard.candidate.json <<'PY'
-          import json, os, sys
-          base_p, cand_p = sys.argv[1], sys.argv[2]
-          cand = json.load(open(cand_p))
-          base = json.load(open(base_p)) if os.path.isfile(base_p) else {"mode": cand["mode"], "seed": cand["seed"], "entries": {}}
-          for k, v in cand["entries"].items():
-              if k not in base["entries"] or v["score"] < base["entries"][k]["score"]:
-                  base["entries"][k] = v
-          lines = ["{", f'  "mode": "{base["mode"]}",', f'  "seed": {base["seed"]},', '  "entries": {']
-          keys = sorted(base["entries"].keys())
-          for idx, k in enumerate(keys):
-              e = base["entries"][k]
-              comma = "," if idx + 1 < len(keys) else ""
-              lines.append(f'    "{k}": {{ "score": {e["score"]:.6f}, "hash": "{e["hash"]}", "wall_secs": {e.get("wall_secs", 0.0):.2f} }}{comma}')
-          lines.extend(["  }", "}", ""])
-          open(base_p, "w").write("\n".join(lines))
-          PY
+            python3 scripts/scorecard_tools.py merge scorecard.callgrind.json scorecard.candidate.json ""
             python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
             git add scorecard.callgrind.json README.md docs/progress.svg
             if git diff --cached --quiet; then
@@ -217,11 +187,13 @@ jobs:
             CAND_FILE="scorecard.scale.candidate.json"
             MIN_GAIN="0.02"
             MAX_REGRESS="0.03"
+            MAX_RAND_REGRESS="0.03"
           else
             BASE_FILE="scorecard.callgrind.json"
             CAND_FILE="scorecard.candidate.json"
             MIN_GAIN="0.001"
             MAX_REGRESS="0.0"
+            MAX_RAND_REGRESS="0.0025"
           fi
 
           if [ ! -f "$BASE_FILE" ]; then
@@ -230,7 +202,7 @@ jobs:
           fi
 
           set +e
-          DIFF_OUT="$(./target/release/harness compare "$BASE_FILE" "$CAND_FILE" --min-gain "$MIN_GAIN" --max-regress "$MAX_REGRESS" 2>&1)"
+          DIFF_OUT="$(./target/release/harness compare "$BASE_FILE" "$CAND_FILE" --min-gain "$MIN_GAIN" --max-regress "$MAX_REGRESS" --max-rand-regress "$MAX_RAND_REGRESS" 2>&1)"
           GATE_RC=$?
           set -e
 
@@ -261,36 +233,10 @@ jobs:
           # PR for the same target can never overwrite a faster PR that landed while we ran.
           git fetch origin main
           git show "origin/main:${BASE_FILE}" > latest_base.json
-          python3 - latest_base.json "$CAND_FILE" "${EVAL_TARGETS:-}" <<'PY'
-          import json, sys
-          latest = json.load(open(sys.argv[1]))
-          cand = json.load(open(sys.argv[2]))
-          targets = set(sys.argv[3].split())
-          # Start from latest origin/main entries, overriding ONLY the target(s) evaluated by this PR.
-          merged = dict(latest["entries"])
-          for t in targets:
-              if t in cand["entries"]:
-                  merged[t] = cand["entries"][t]
-          cand["entries"] = merged
-          lines = ["{", f'  "mode": "{cand["mode"]}",', f'  "seed": {cand["seed"]},', '  "entries": {']
-          keys = sorted(cand["entries"].keys())
-          for idx, k in enumerate(keys):
-              e = cand["entries"][k]
-              parts = [f'"score": {e["score"]:.6f}', f'"hash": "{e["hash"]}"']
-              if "wall_secs" in e:
-                  parts.append(f'"wall_secs": {e["wall_secs"]:.2f}')
-              if "cand_ms" in e:
-                  parts.append(f'"cand_ms": {e["cand_ms"]:.3f}')
-              if "std_ms" in e:
-                  parts.append(f'"std_ms": {e["std_ms"]:.3f}')
-              comma = "," if idx + 1 < len(keys) else ""
-              lines.append(f'    "{k}": {{ {", ".join(parts)} }}{comma}')
-          lines.extend(["  }", "}", ""])
-          open("cand_rebased.json", "w").write("\n".join(lines))
-          PY
+          python3 scripts/scorecard_tools.py rebase latest_base.json "$CAND_FILE" "${EVAL_TARGETS:-}" cand_rebased.json
 
           set +e
-          RECHECK_OUT="$(./target/release/harness compare latest_base.json cand_rebased.json --min-gain "$MIN_GAIN" --max-regress "$MAX_REGRESS" 2>&1)"
+          RECHECK_OUT="$(./target/release/harness compare latest_base.json cand_rebased.json --min-gain "$MIN_GAIN" --max-regress "$MAX_REGRESS" --max-rand-regress "$MAX_RAND_REGRESS" 2>&1)"
           RECHECK_RC=$?
           set -e
           if [ "$RECHECK_RC" -ne 0 ]; then
@@ -349,34 +295,7 @@ jobs:
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
             git fetch origin main
             git checkout -B main origin/main
-            python3 - "$BASE_FILE" "$CAND_FILE" "${EVAL_TARGETS:-}" <<'PY'
-          import json, sys
-          base_p, cand_p, targets_s = sys.argv[1], sys.argv[2], sys.argv[3]
-          base = json.load(open(base_p))
-          cand = json.load(open(cand_p))
-          targets = set(targets_s.split()) if targets_s.strip() else set(cand["entries"].keys())
-          for k in targets:
-              v = cand["entries"].get(k)
-              if v is None:
-                  continue
-              if k not in base["entries"] or v["score"] < base["entries"][k]["score"]:
-                  base["entries"][k] = v
-          lines = ["{", f'  "mode": "{base["mode"]}",', f'  "seed": {base["seed"]},', '  "entries": {']
-          keys = sorted(base["entries"].keys())
-          for idx, k in enumerate(keys):
-              e = base["entries"][k]
-              parts = [f'"score": {e["score"]:.6f}', f'"hash": "{e["hash"]}"']
-              if "wall_secs" in e:
-                  parts.append(f'"wall_secs": {e["wall_secs"]:.2f}')
-              if "cand_ms" in e:
-                  parts.append(f'"cand_ms": {e["cand_ms"]:.3f}')
-              if "std_ms" in e:
-                  parts.append(f'"std_ms": {e["std_ms"]:.3f}')
-              comma = "," if idx + 1 < len(keys) else ""
-              lines.append(f'    "{k}": {{ {", ".join(parts)} }}{comma}')
-          lines.extend(["  }", "}", ""])
-          open(base_p, "w").write("\n".join(lines))
-          PY
+            python3 scripts/scorecard_tools.py merge "$BASE_FILE" "$CAND_FILE" "${EVAL_TARGETS:-}"
             python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
             git add "$BASE_FILE" README.md docs/progress.svg
             if git diff --cached --quiet; then

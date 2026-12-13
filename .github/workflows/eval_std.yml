@@ -51,10 +51,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json
+          python3 scripts/update_leaderboard.py scorecard.callgrind.json scorecard.std.json scorecard.scale.json
           git config user.name "fastSort-bot"
           git config user.email "fastsort-bot@users.noreply.github.com"
-          git add scorecard.std.json README.md
+          git add scorecard.std.json README.md docs/progress.svg
           if ! git diff --cached --quiet; then
             git commit -m "chore(leaderboard): populate Rust std Callgrind reference & vs-std ratios [skip ci]"
             git push

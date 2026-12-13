@@ -118,6 +118,24 @@ def fmt_handle(login: str) -> str:
     return login
 
 
+def cell_speedup(cg: dict | None, std: dict | None, sc: dict | None) -> float | None:
+    """Speedup vs std for one cell.
+
+    Suite v2 entries (with `cycles`) store score = capped weighted cost ratio vs std, so the
+    speedup is 1/score. Suite v1 Callgrind entries stored raw cycles, compared to that commit's
+    std cycles. Native entries always stored a cost ratio.
+    """
+    if cg and cg.get("score", 0) > 0:
+        if "cycles" in cg:
+            return 1.0 / cg["score"]
+        if std and std.get("score", 0) > 0 and "dists" not in std:
+            return std["score"] / cg["score"]
+        return None
+    if sc and sc.get("score", 0) > 0:
+        return 1.0 / sc["score"]
+    return None
+
+
 def compute_geomean_and_wins(
     cells: list[str], cg_entries: dict, std_entries: dict, scale_entries: dict
 ) -> tuple[float, int, int]:
@@ -125,14 +143,7 @@ def compute_geomean_and_wins(
     scored = 0
     beat = 0
     for c in cells:
-        r = None
-        cg = cg_entries.get(c)
-        std = std_entries.get(c)
-        sc = scale_entries.get(c)
-        if cg and std and cg.get("score", 0) > 0:
-            r = std["score"] / cg["score"]
-        elif sc and sc.get("score", 0) > 0:
-            r = 1.0 / sc["score"]
+        r = cell_speedup(cg_entries.get(c), std_entries.get(c), scale_entries.get(c))
         if r is not None and r > 0:
             scored += 1
             if r > 1.0:
@@ -183,7 +194,7 @@ def generate_progress_svg(
         log_out = subprocess.check_output(
             [
                 "git", "log", "--reverse", "--format=%H|%ct",
-                "--", "scorecard.callgrind.json", "scorecard.scale.json",
+                "--", "scorecard.callgrind.json", "scorecard.scale.json", "scorecard.std.json",
             ],
             text=True,
             stderr=subprocess.DEVNULL,
@@ -200,12 +211,22 @@ def generate_progress_svg(
         commits.append((sha, int(ts_s)))
         specs.append(f"{sha}:scorecard.callgrind.json")
         specs.append(f"{sha}:scorecard.scale.json")
+        specs.append(f"{sha}:scorecard.std.json")
 
     blobs = load_git_blobs(specs)
     points: list[tuple[int, float, int]] = []
+    v2_start: int | None = None
     for sha, ts in commits:
         cg_b = blobs.get(f"{sha}:scorecard.callgrind.json")
         sc_b = blobs.get(f"{sha}:scorecard.scale.json")
+        st_b = blobs.get(f"{sha}:scorecard.std.json")
+        try:
+            st_doc = json.loads(st_b) if st_b else {}
+        except Exception:
+            st_doc = {}
+        commit_std = st_doc.get("entries", std_entries)
+        if v2_start is None and str(st_doc.get("mode", "")).endswith("_v2"):
+            v2_start = ts
         try:
             cg = json.loads(cg_b).get("entries", {}) if cg_b else {}
         except Exception:
@@ -214,7 +235,7 @@ def generate_progress_svg(
             sc = json.loads(sc_b).get("entries", {}) if sc_b else {}
         except Exception:
             sc = {}
-        gm, _, beat = compute_geomean_and_wins(cells, cg, std_entries, sc)
+        gm, _, beat = compute_geomean_and_wins(cells, cg, commit_std, sc)
         points.append((ts, gm, beat))
 
     now_ts = max(int(datetime.datetime.now(datetime.timezone.utc).timestamp()), points[-1][0])
@@ -288,6 +309,14 @@ def generate_progress_svg(
             f'  <text x="{xp:.1f}" y="{pad_t + ph + 20}" text-anchor="middle" fill="#8b949e" font-size="11">{lbl}</text>'
         )
 
+    suite_marker_svg = ""
+    if v2_start is not None:
+        xm = x_px(v2_start)
+        suite_marker_svg = (
+            f'  <line x1="{xm:.1f}" y1="{pad_t}" x2="{xm:.1f}" y2="{pad_t + ph}" stroke="#a371f7" stroke-width="1.5" stroke-dasharray="4,3"/>\n'
+            f'  <text x="{xm - 6:.1f}" y="{pad_t + 12}" text-anchor="end" fill="#a371f7" font-size="11" font-weight="600">suite v2 rescore</text>'
+        )
+
     last_x, last_y = coords[-1]
     badge_text = f"{cur_geomean:.2f}x vs std  ·  {cur_beat}/{total_cells} beat std"
 
@@ -323,6 +352,8 @@ def generate_progress_svg(
 {std_label_svg}
   <line x1="{pad_l}" y1="{pad_t + ph}" x2="{pad_l + pw}" y2="{pad_t + ph}" stroke="#30363d" stroke-width="1"/>
 {chr(10).join(x_ticks_svg)}
+
+{suite_marker_svg}
 
   <!-- Area & line -->
   <path d="{area_d}" fill="url(#areaGrad)"/>
@@ -366,14 +397,13 @@ def main():
 
             ratio: float | None = None
             if cg:
-                cycles = cg["score"]
+                cycles = cg.get("cycles", cg["score"])
                 cycles_md = f"`{cycles:,.0f} cyc`"
-                if std and cycles > 0:
-                    std_md = f"`{std['score']:,.0f} cyc`"
-                    ratio = std["score"] / cycles
+                ratio = cell_speedup(cg, std, None)
+                std_md = f"`{std['score']:,.0f} cyc`" if std else "—"
+                if ratio is not None:
                     vs_std_md = f"**{ratio:.2f}x**" if ratio >= 1.0 else f"{ratio:.2f}x"
                 else:
-                    std_md = "—"
                     vs_std_md = "—"
             elif sc and sc["score"] > 0:
                 c_ms = sc.get("cand_ms")
@@ -427,7 +457,7 @@ def main():
         START_MARKER,
         "![fastSort Frontier Progress](docs/progress.svg)",
         "",
-        "_Deterministic Callgrind (`Estimated Cycles`, 0.00% host-load noise) for `1k`–`1m`, and native interleaved vs `std` for `10m`–`10g`. `vs std` > `1.00x` beats Rust's `slice::sort_unstable`._",
+        "_Scoring suite **v2** (see [Scoring history](#scoring-history)): `vs std` is the weighted geometric mean, over 20 distributions, of the per-distribution speedup vs Rust's `slice::sort_unstable`, each capped at `4x` (`uniform_random` weighs 3, `zipf_power_law` 2, others 1). Deterministic Callgrind (`Estimated Cycles`) for `1k`–`1m`; native interleaved timing for `10m`–`10g`. The cycle and time columns are raw totals. Per-distribution ratios are in `scorecard.*.json` (`dists`)._",
         "",
         "### Top Contributors (Current Frontier Holders)",
         "",
