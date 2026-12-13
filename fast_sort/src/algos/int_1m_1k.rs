@@ -1012,8 +1012,14 @@ fn neon_adaptive_runs_i(data: &mut [i64], scratch: &mut [u8]) -> bool {
     if n < 256 {
         return false;
     }
-    if neon_sampled_nearly_sorted(data) && neon_partial_insertion(data, n / 2) {
-        return true;
+    let dir = neon_sampled_nearly_sorted(data);
+    if dir != 0 {
+        if dir < 0 {
+            data.reverse();
+        }
+        if neon_partial_insertion(data, n * 4) {
+            return true;
+        }
     }
     let mut ends = [0usize; 129];
     ends[0] = 0;
@@ -1191,22 +1197,29 @@ fn neon_merge_two(data: &mut [i64], mid: usize) {
 
 #[inline(never)]
 
-fn neon_sampled_nearly_sorted(data: &[i64]) -> bool {
-    let stride = (data.len() - 1) / 256;
-    let mut inversions = 0usize;
-    for sample in 0..256 {
-        let i = 1 + sample * stride;
-        if sample != 0 && data[i - stride] >= data[i] {
-            return false;
-        }
-        if data[i - 1] > data[i] {
-            inversions += 1;
-            if inversions > 8 {
-                return false;
-            }
-        }
+fn neon_sampled_nearly_sorted(data: &[i64]) -> i8 {
+    let n = data.len();
+    if n < 512 {
+        return 0;
     }
-    true
+    let stride = (n - 1) / 64;
+    let mut asc_bad = 0usize;
+    let mut desc_bad = 0usize;
+    let mut prev = data[0];
+    for sample in 1..=64 {
+        let cur = data[sample * stride];
+        if prev > cur {
+            asc_bad += 1;
+        }
+        if prev < cur {
+            desc_bad += 1;
+        }
+        if asc_bad > 0 && desc_bad > 0 {
+            return 0;
+        }
+        prev = cur;
+    }
+    if asc_bad == 0 { 1 } else if desc_bad == 0 { -1 } else { 0 }
 }
 
 #[inline(never)]
