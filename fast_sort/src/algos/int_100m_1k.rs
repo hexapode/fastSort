@@ -451,30 +451,34 @@ fn msd_radix(data: &mut [i64], root_diff: u64) {
             continue;
         }
         let highest = 63 - diff.leading_zeros();
-        let shift = highest.saturating_sub(5);
-        let next_diff = diff & !((0x3fu64) << shift);
+        // Large and mid-sized slices take 8 bits per in-place pass (fewer passes);
+        // L3-sized ones (128K..2M keys) keep 6 bits and a 64-entry working set.
+        let (bits, nb) = if n > (1 << 21) || n < (1 << 17) { (8u32, 256usize) } else { (6u32, 64usize) };
+        let mask = (nb - 1) as u64;
+        let shift = highest.saturating_sub(bits - 1);
+        let next_diff = diff & !(mask << shift);
 
-        // 4-lane 64-bucket histogram (fits in 64-entry L1 dTLB!)
-        let mut c0 = [0usize; 64];
-        let mut c1 = [0usize; 64];
-        let mut c2 = [0usize; 64];
-        let mut c3 = [0usize; 64];
+        // 4-lane histogram over 64 or 256 buckets
+        let mut c0 = [0usize; 256];
+        let mut c1 = [0usize; 256];
+        let mut c2 = [0usize; 256];
+        let mut c3 = [0usize; 256];
         let chunks = slice.chunks_exact(4);
         let rem = chunks.remainder();
         for ch in chunks {
-            c0[((((ch[0] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
-            c1[((((ch[1] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
-            c2[((((ch[2] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
-            c3[((((ch[3] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
+            c0[((((ch[0] as u64) ^ (1u64 << 63)) >> shift) & mask) as usize] += 1;
+            c1[((((ch[1] as u64) ^ (1u64 << 63)) >> shift) & mask) as usize] += 1;
+            c2[((((ch[2] as u64) ^ (1u64 << 63)) >> shift) & mask) as usize] += 1;
+            c3[((((ch[3] as u64) ^ (1u64 << 63)) >> shift) & mask) as usize] += 1;
         }
         for &x in rem {
-            c0[((((x as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize] += 1;
+            c0[((((x as u64) ^ (1u64 << 63)) >> shift) & mask) as usize] += 1;
         }
-        let mut next = [0usize; 64];
-        let mut ends = [0usize; 64];
+        let mut next = [0usize; 256];
+        let mut ends = [0usize; 256];
         let mut sum = 0usize;
         let mut non_empty = 0usize;
-        for b in 0..64 {
+        for b in 0..nb {
             let cnt = c0[b] + c1[b] + c2[b] + c3[b];
             next[b] = sum;
             sum += cnt;
@@ -491,16 +495,16 @@ fn msd_radix(data: &mut [i64], root_diff: u64) {
             continue;
         }
 
-        // 4-lane overlapped cycle chasing across 64 L1-dTLB-friendly buckets
-        for bucket in 0..64 {
+        // 4-lane overlapped cycle chasing across the buckets
+        for bucket in 0..nb {
             while ends[bucket] - next[bucket] >= 4 {
                 let base = next[bucket];
                 let mut vals = [slice[base], slice[base + 1], slice[base + 2], slice[base + 3]];
                 let mut dests = [
-                    ((((vals[0] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize,
-                    ((((vals[1] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize,
-                    ((((vals[2] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize,
-                    ((((vals[3] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize,
+                    ((((vals[0] as u64) ^ (1u64 << 63)) >> shift) & mask) as usize,
+                    ((((vals[1] as u64) ^ (1u64 << 63)) >> shift) & mask) as usize,
+                    ((((vals[2] as u64) ^ (1u64 << 63)) >> shift) & mask) as usize,
+                    ((((vals[3] as u64) ^ (1u64 << 63)) >> shift) & mask) as usize,
                 ];
                 next[bucket] += 4;
                 while dests[0] != bucket || dests[1] != bucket || dests[2] != bucket || dests[3] != bucket {
@@ -510,7 +514,7 @@ fn msd_radix(data: &mut [i64], root_diff: u64) {
                             let pos = next[d];
                             next[d] = pos + 1;
                             vals[lane] = core::mem::replace(&mut slice[pos], vals[lane]);
-                            dests[lane] = ((((vals[lane] as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize;
+                            dests[lane] = ((((vals[lane] as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
                         }
                     }
                 }
@@ -522,13 +526,13 @@ fn msd_radix(data: &mut [i64], root_diff: u64) {
             while next[bucket] < ends[bucket] {
                 let idx = next[bucket];
                 let mut val = slice[idx];
-                let mut dest = ((((val as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize;
+                let mut dest = ((((val as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
                 if dest != bucket {
                     while dest != bucket {
                         let pos = next[dest];
                         next[dest] = pos + 1;
                         val = core::mem::replace(&mut slice[pos], val);
-                        dest = ((((val as u64) ^ (1u64 << 63)) >> shift) & 0x3f) as usize;
+                        dest = ((((val as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
                     }
                     slice[idx] = val;
                 }
@@ -540,7 +544,7 @@ fn msd_radix(data: &mut [i64], root_diff: u64) {
             continue;
         }
         let mut start = 0usize;
-        for b in 0..64 {
+        for b in 0..nb {
             let end = ends[b];
             let len = end - start;
             if len > 1 {
@@ -1105,28 +1109,35 @@ fn nw4_partial_insertion_i(data: &mut [i64], budget: usize) -> bool {
 #[cold]
 #[inline(never)]
 fn nw4_sample_has_dups_i(data: &[i64]) -> bool {
+    // 1024 spread samples: alphabets up to ~100K keys still show several
+    // repeats, while full-range keys show none.
     let n = data.len();
-    let mut s = [0i64; 64];
-    let step = n / 64;
-    for i in 0..64 {
-        s[i] = data[i * step];
+    let mut s = [0i64; 1024];
+    let step = n / 1024;
+    for i in 0..1024 {
+        s[i] = data[i * step + (i & 7)];
     }
-    for i in 1..64 {
-        let x = s[i];
-        let mut j = i;
-        while j > 0 && x < s[j - 1] {
-            s[j] = s[j - 1];
-            j -= 1;
+    let mut gap = 1usize;
+    while gap < 1024 / 3 {
+        gap = gap * 3 + 1;
+    }
+    while gap > 0 {
+        for i in gap..1024 {
+            let x = s[i];
+            let mut j = i;
+            while j >= gap && x < s[j - gap] {
+                s[j] = s[j - gap];
+                j -= gap;
+            }
+            s[j] = x;
         }
-        s[j] = x;
+        gap /= 3;
     }
     let mut dups = 0usize;
-    for i in 1..64 {
-        if s[i] == s[i - 1] {
-            dups += 1;
-        }
+    for i in 1..1024 {
+        dups += (s[i] == s[i - 1]) as usize;
     }
-    dups >= 2
+    dups >= 4
 }
 
 
