@@ -6,7 +6,7 @@
 use core::cmp::Ordering;
 
 #[inline(never)]
-fn sort_by_10g_10m_nbody<T, F>(data: &mut [T], _scratch: &mut [u8], compare: &mut F)
+fn sort_by_10m_1k_nbody<T, F>(data: &mut [T], _scratch: &mut [u8], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
@@ -2765,7 +2765,7 @@ where
     if neon_adaptive_runs_by(data, compare) {
         return;
     }
-    sort_by_10g_10m_nbody(data, scratch, compare);
+    sort_by_10m_1k_nbody(data, scratch, compare);
 }
 
 /// General O(1)-exit adaptive natural-run merge + single-pass checked reverse for generic `T`.
@@ -2780,32 +2780,46 @@ where
     if n < 256 || core::mem::size_of::<T>() == 0 {
         return false;
     }
-    // Fast single-pass checked reverse for non-ascending inputs.
-    if compare(&data[0], &data[1]) != Ordering::Less
-        && compare(&data[n - 2], &data[n - 1]) != Ordering::Less
-        && compare(&data[0], &data[n - 1]) != Ordering::Less
+    // O(1)-exit strided descending probe + reverse + linear insertion repair.
+    // Handles reversed inputs even when equal-key runs have ascending tie-breaker IDs.
+    let step = n >> 5;
+    if compare(&data[0], &data[step]) == Ordering::Greater
+        && compare(&data[n - 1 - step], &data[n - 1]) == Ordering::Greater
+        && compare(&data[0], &data[n - 1]) == Ordering::Greater
     {
-        let (mut i, mut j) = (0usize, n - 1);
-        let mut ok = true;
-        while i < j {
-            if compare(&data[i], &data[i + 1]) == Ordering::Less
-                || compare(&data[j - 1], &data[j]) == Ordering::Less
-            {
-                let (mut p, mut q) = (0usize, n - 1);
-                while p < i {
-                    data.swap(p, q);
-                    p += 1;
-                    q -= 1;
-                }
-                ok = false;
-                break;
+        let mut desc = 0usize;
+        let mut k = step;
+        while k < n {
+            if compare(&data[k - step], &data[k]) == Ordering::Greater {
+                desc += 1;
             }
-            data.swap(i, j);
-            i += 1;
-            j -= 1;
+            k += step;
         }
-        if ok {
-            return true;
+        if desc >= 28 {
+            data.reverse();
+            let mut shifts = 0usize;
+            let limit = n * 4;
+            let mut ok = true;
+            for i in 1..n {
+                if compare(&data[i], &data[i - 1]) == Ordering::Less {
+                    let mut j = i;
+                    while j > 0 && compare(&data[j], &data[j - 1]) == Ordering::Less {
+                        data.swap(j, j - 1);
+                        j -= 1;
+                        shifts += 1;
+                        if shifts > limit {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        break;
+                    }
+                }
+            }
+            if ok {
+                return true;
+            }
         }
     }
 
