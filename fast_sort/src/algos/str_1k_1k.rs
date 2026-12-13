@@ -16,35 +16,115 @@ pub fn sort_str_1k_1k<'a>(data: &mut [&'a str], _scratch: &mut [u8])
 }
 
 #[inline(always)]
-fn prefix_insertion(data: &mut [&str; 16]) {
-    // Equal padded prefixes always fall back to full lexicographic comparison.
-    let mut keys: [u64; 16] = core::array::from_fn(|i| {
-        let bytes = data[i].as_bytes();
-        if bytes.len() >= 8 {
-            u64::from_be_bytes(bytes[..8].try_into().unwrap())
-        } else {
-            let mut prefix = [0u8; 8];
-            prefix[..bytes.len()].copy_from_slice(bytes);
-            u64::from_be_bytes(prefix)
-        }
-    });
-    // Fixed insertion positions let the compiler remove loop/index overhead.
-    insert_at::<1>(data, &mut keys);
-    insert_at::<2>(data, &mut keys);
-    insert_at::<3>(data, &mut keys);
-    insert_at::<4>(data, &mut keys);
-    insert_at::<5>(data, &mut keys);
-    insert_at::<6>(data, &mut keys);
-    insert_at::<7>(data, &mut keys);
-    insert_at::<8>(data, &mut keys);
-    insert_at::<9>(data, &mut keys);
-    insert_at::<10>(data, &mut keys);
-    insert_at::<11>(data, &mut keys);
-    insert_at::<12>(data, &mut keys);
-    insert_at::<13>(data, &mut keys);
-    insert_at::<14>(data, &mut keys);
-    insert_at::<15>(data, &mut keys);
+fn cswap_u64(k: &mut [u64; 16], i: usize, j: usize) {
+    let a = k[i];
+    let b = k[j];
+    k[i] = a.min(b);
+    k[j] = a.max(b);
+}
 
+#[cold]
+#[inline(never)]
+fn sort_common_prefix_16(data: &mut [&str; 16]) {
+    if data[0] <= data[1] {
+        let mut i = 1;
+        while i < 15 && data[i] <= data[i + 1] {
+            i += 1;
+        }
+        if i == 15 {
+            return;
+        }
+    } else {
+        let mut i = 1;
+        while i < 15 && data[i] >= data[i + 1] {
+            i += 1;
+        }
+        if i == 15 {
+            data.reverse();
+            return;
+        }
+    }
+    for i in 1..16 {
+        let v = data[i];
+        let mut j = i;
+        while j > 0 && v < data[j - 1] {
+            data[j] = data[j - 1];
+            j -= 1;
+        }
+        data[j] = v;
+    }
+}
+
+#[inline(always)]
+fn load_prefix7(s: &str) -> u64 {
+    let bytes = s.as_bytes();
+    if bytes.len() >= 8 {
+        u64::from_be_bytes(bytes[..8].try_into().unwrap()) & !0xffu64
+    } else {
+        let mut prefix = [0u8; 8];
+        prefix[..bytes.len()].copy_from_slice(bytes);
+        u64::from_be_bytes(prefix) & !0xffu64
+    }
+}
+
+#[inline(always)]
+fn prefix_insertion(data: &mut [&str; 16]) {
+    let p0 = load_prefix7(data[0]);
+    let p15 = load_prefix7(data[15]);
+    if p0 == p15 {
+        sort_common_prefix_16(data);
+        return;
+    }
+    let mut k = [0u64; 16];
+    k[0] = p0;
+    k[15] = p15 | 15;
+    for i in 1..15 {
+        k[i] = load_prefix7(data[i]) | (i as u64);
+    }
+
+    cswap_u64(&mut k, 0, 1);   cswap_u64(&mut k, 2, 3);   cswap_u64(&mut k, 4, 5);   cswap_u64(&mut k, 6, 7);
+    cswap_u64(&mut k, 8, 9);   cswap_u64(&mut k, 10, 11); cswap_u64(&mut k, 12, 13); cswap_u64(&mut k, 14, 15);
+    cswap_u64(&mut k, 0, 2);   cswap_u64(&mut k, 1, 3);   cswap_u64(&mut k, 4, 6);   cswap_u64(&mut k, 5, 7);
+    cswap_u64(&mut k, 8, 10);  cswap_u64(&mut k, 9, 11);  cswap_u64(&mut k, 12, 14); cswap_u64(&mut k, 13, 15);
+    cswap_u64(&mut k, 0, 4);   cswap_u64(&mut k, 1, 5);   cswap_u64(&mut k, 2, 6);   cswap_u64(&mut k, 3, 7);
+    cswap_u64(&mut k, 8, 12);  cswap_u64(&mut k, 9, 13);  cswap_u64(&mut k, 10, 14); cswap_u64(&mut k, 11, 15);
+    cswap_u64(&mut k, 0, 8);   cswap_u64(&mut k, 1, 9);   cswap_u64(&mut k, 2, 10);  cswap_u64(&mut k, 3, 11);
+    cswap_u64(&mut k, 4, 12);  cswap_u64(&mut k, 5, 13);  cswap_u64(&mut k, 6, 14);  cswap_u64(&mut k, 7, 15);
+    cswap_u64(&mut k, 5, 10);  cswap_u64(&mut k, 6, 9);   cswap_u64(&mut k, 3, 12);  cswap_u64(&mut k, 13, 14);
+    cswap_u64(&mut k, 7, 11);  cswap_u64(&mut k, 1, 2);   cswap_u64(&mut k, 4, 8);
+    cswap_u64(&mut k, 1, 4);   cswap_u64(&mut k, 7, 13);  cswap_u64(&mut k, 2, 8);   cswap_u64(&mut k, 11, 14);
+    cswap_u64(&mut k, 2, 4);   cswap_u64(&mut k, 5, 6);   cswap_u64(&mut k, 9, 10);  cswap_u64(&mut k, 11, 13);
+    cswap_u64(&mut k, 3, 8);   cswap_u64(&mut k, 7, 12);
+    cswap_u64(&mut k, 6, 8);   cswap_u64(&mut k, 10, 12); cswap_u64(&mut k, 3, 5);   cswap_u64(&mut k, 7, 9);
+    cswap_u64(&mut k, 3, 4);   cswap_u64(&mut k, 5, 6);   cswap_u64(&mut k, 7, 8);   cswap_u64(&mut k, 9, 10);
+    cswap_u64(&mut k, 11, 12); cswap_u64(&mut k, 6, 7);   cswap_u64(&mut k, 8, 9);
+
+    let orig = *data;
+    for i in 0..16 {
+        data[i] = orig[(k[i] & 15) as usize];
+    }
+
+    let mut i = 1usize;
+    while i < 16 {
+        if (k[i] >> 8) == (k[i - 1] >> 8) {
+            let start = i - 1;
+            let pfx = k[i] >> 8;
+            while i < 16 && (k[i] >> 8) == pfx {
+                i += 1;
+            }
+            for a in (start + 1)..i {
+                let v = data[a];
+                let mut b = a;
+                while b > start && v < data[b - 1] {
+                    data[b] = data[b - 1];
+                    b -= 1;
+                }
+                data[b] = v;
+            }
+        } else {
+            i += 1;
+        }
+    }
 }
 
 #[inline(always)]
@@ -179,16 +259,3 @@ fn partition_3way<'a>(slice: &mut [&'a str]) -> (usize, usize)
     (lt, gt)
 }
 
-#[inline(always)]
-fn insert_at<const I: usize>(data: &mut [&str; 16], keys: &mut [u64; 16]) {
-    let value = data[I];
-    let key = keys[I];
-    let mut j = I;
-    while j > 0 && (key < keys[j - 1] || (key == keys[j - 1] && value < data[j - 1])) {
-        data[j] = data[j - 1];
-        keys[j] = keys[j - 1];
-        j -= 1;
-    }
-    data[j] = value;
-    keys[j] = key;
-}
