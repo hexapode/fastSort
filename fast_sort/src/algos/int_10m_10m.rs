@@ -73,7 +73,7 @@ pub fn sort_int_10m_10m(data: &mut [i64], scratch: &mut [u8]) {
     }
 
     // Sampled nearly-sorted check (O(1) cost).
-    if n >= 4096 && sampled_nearly_sorted(data) && partial_insertion(data, n / 2) {
+    if n >= 4096 && sampled_nearly_sorted(data) && partial_insertion(data, n * 2) {
         return;
     }
 
@@ -523,7 +523,7 @@ fn sampled_nearly_sorted(data: &[i64]) -> bool {
         }
         if data[i - 1] > data[i] {
             inversions += 1;
-            if inversions > 8 {
+            if inversions > 32 {
                 return false;
             }
         }
