@@ -1116,31 +1116,12 @@ fn natural_runs_i100k_cold(data: &mut [i64], first_e: usize, mut desc: u64) -> b
             let a = bounds[i];
             let m = bounds[i + 1];
             let b = bounds[i + 2];
-            if from_data {
-                let (mut l, mut r, mut w) = (a, m, a);
-                while l < m && r < b {
-                    if data[l] <= data[r] {
-                        buf[w] = data[l]; l += 1;
-                    } else {
-                        buf[w] = data[r]; r += 1;
-                    }
-                    w += 1;
-                }
-                if l < m { buf[w..w + (m - l)].copy_from_slice(&data[l..m]); }
-                else if r < b { buf[w..w + (b - r)].copy_from_slice(&data[r..b]); }
+            let (src_s, dst_s): (&[i64], &mut [i64]) = if from_data {
+                (&data[..n], &mut buf[..n])
             } else {
-                let (mut l, mut r, mut w) = (a, m, a);
-                while l < m && r < b {
-                    if buf[l] <= buf[r] {
-                        data[w] = buf[l]; l += 1;
-                    } else {
-                        data[w] = buf[r]; r += 1;
-                    }
-                    w += 1;
-                }
-                if l < m { data[w..w + (m - l)].copy_from_slice(&buf[l..m]); }
-                else if r < b { data[w..w + (b - r)].copy_from_slice(&buf[r..b]); }
-            }
+                (&buf[..n], &mut data[..n])
+            };
+            merge_slice(&src_s[a..m], &src_s[m..b], &mut dst_s[a..b]);
             next += 1;
             bounds[next] = b;
             i += 2;
@@ -1403,4 +1384,75 @@ fn nfu_try_i100k_512(data: &mut [i64], scratch: &mut [u8]) -> bool {
         ei += 1;
     }
     true
+}
+
+#[inline(always)]
+fn merge_slice(left: &[i64], right: &[i64], dst: &mut [i64]) {
+    let ln = left.len();
+    let rn = right.len();
+    if ln == 0 {
+        dst.copy_from_slice(right);
+        return;
+    }
+    if rn == 0 {
+        dst.copy_from_slice(left);
+        return;
+    }
+    if left[ln - 1] <= right[0] {
+        dst[..ln].copy_from_slice(left);
+        dst[ln..].copy_from_slice(right);
+        return;
+    }
+    if right[rn - 1] < left[0] {
+        dst[..rn].copy_from_slice(right);
+        dst[rn..].copy_from_slice(left);
+        return;
+    }
+    let mut l = 0usize;
+    let mut r = 0usize;
+    let mut w = 0usize;
+    while l + 4 <= ln && r + 4 <= rn {
+        let lv = left[l];
+        let rv = right[r];
+        if left[l + 3] <= rv {
+            dst[w] = lv;
+            dst[w + 1] = left[l + 1];
+            dst[w + 2] = left[l + 2];
+            dst[w + 3] = left[l + 3];
+            l += 4;
+            w += 4;
+        } else if right[r + 3] < lv {
+            dst[w] = rv;
+            dst[w + 1] = right[r + 1];
+            dst[w + 2] = right[r + 2];
+            dst[w + 3] = right[r + 3];
+            r += 4;
+            w += 4;
+        } else if lv <= rv {
+            dst[w] = lv;
+            l += 1;
+            w += 1;
+        } else {
+            dst[w] = rv;
+            r += 1;
+            w += 1;
+        }
+    }
+    while l < ln && r < rn {
+        let lv = left[l];
+        let rv = right[r];
+        if lv <= rv {
+            dst[w] = lv;
+            l += 1;
+        } else {
+            dst[w] = rv;
+            r += 1;
+        }
+        w += 1;
+    }
+    if l < ln {
+        dst[w..w + (ln - l)].copy_from_slice(&left[l..]);
+    } else if r < rn {
+        dst[w..w + (rn - r)].copy_from_slice(&right[r..]);
+    }
 }
