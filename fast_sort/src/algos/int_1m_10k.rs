@@ -15,6 +15,9 @@ pub fn sort_int_1m_10k(data: &mut [i64], scratch: &mut [u8]) {
         data.reverse();
         return;
     }
+    if n >= 8192 && n <= u32::MAX as usize && repeated_sample(data) && count_sparse(data) {
+        return;
+    }
     if n <= 32 {
         insertion(data);
         return;
@@ -776,6 +779,12 @@ fn append_tail<const CAP: usize>(data: &mut [i64]) -> bool {
     let mut in_buf = false;
     for p in 0..passes {
         let shift = p * w;
+        // A full-width span needs eight byte passes. The extra odd
+        // pass has no bits left, so just transfer the sorted tail.
+        if shift >= 64 {
+            buf[..t].copy_from_slice(&data[i0..]);
+            break;
+        }
         let mut cnt = [0usize; 256];
         {
             let src: &[i64] = if in_buf { &buf[..t] } else { &data[i0..] };
@@ -987,4 +996,72 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
     }
     bounds[runs] = n;
     repeated_runs_i(data, &bounds[..runs + 1])
+}
+
+// A small fingerprint table keeps high-cardinality inputs off the
+// histogram path. A collision only affects the choice of algorithm.
+#[inline(never)]
+fn repeated_sample(data: &[i64]) -> bool {
+    let mut seen = [0u64; 64];
+    let mut hits = 0;
+    for &x in &data[..256] {
+        let key = (x as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 52;
+        let slot = &mut seen[key as usize >> 6];
+        let bit = 1u64 << (key & 63);
+        hits += (*slot & bit != 0) as usize;
+        *slot |= bit;
+    }
+    hits >= 16
+}
+
+// Count arbitrary signed keys without relying on a compact value range.
+// Cap probing and load to avoid long collision chains. Until the count
+// succeeds the input stays intact and the regular sort remains available.
+#[inline(never)]
+fn count_sparse(data: &mut [i64]) -> bool {
+    const CAP: usize = 8192;
+    let mut keys = [data[0]; CAP];
+    let mut freq = [0u32; CAP];
+    let mut distinct = 0;
+    let slot = |x: i64| ((x as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+    for &x in data.iter() {
+        let mut h = slot(x);
+        let mut probes = 0;
+        while freq[h] != 0 && keys[h] != x {
+            probes += 1;
+            if probes > 32 {
+                return false;
+            }
+            h = (h + 1) & (CAP - 1);
+        }
+        if freq[h] == 0 {
+            if distinct == CAP / 2 {
+                return false;
+            }
+            keys[h] = x;
+            distinct += 1;
+        }
+        freq[h] += 1;
+    }
+    let mut used = 0;
+    for i in 0..CAP {
+        if freq[i] != 0 {
+            data[used] = keys[i];
+            used += 1;
+        }
+    }
+    heapsort(&mut data[..used]);
+    // Expand backwards so the unread distinct keys cannot be overwritten.
+    let mut end = data.len();
+    for i in (0..used).rev() {
+        let x = data[i];
+        let mut h = slot(x);
+        while freq[h] == 0 || keys[h] != x {
+            h = (h + 1) & (CAP - 1);
+        }
+        let start = end - freq[h] as usize;
+        data[start..end].fill(x);
+        end = start;
+    }
+    true
 }
