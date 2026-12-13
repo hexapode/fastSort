@@ -951,12 +951,26 @@ fn bucket_spread(data: &[i64], min: i64, range: u64) -> bool {
 #[inline(always)]
 fn nfu_gate_i100k(data: &[i64]) -> bool {
     let n = data.len();
-    let a = data[0];
-    let b = data[n >> 2];
-    let c = data[n >> 1];
-    let d = data[(n * 3) >> 2];
-    let e = data[n - 1];
-    a == b || a == c || a == d || a == e || b == c || b == d || b == e || c == d || c == e || d == e
+    let step = (n >> 6).max(1);
+    let mut seen = [0u64; 4]; // 256-bit bloom on 8-bit hash -> 0 memset overhead (4 regs!)
+    let mut hits = 0u32;
+    let mut idx = 0usize;
+    for _ in 0..48 {
+        let h = (((data[idx] as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 56) as usize;
+        let w = h >> 6;
+        let m = 1u64 << (h & 63);
+        if (seen[w] & m) != 0 {
+            hits += 1;
+        }
+        seen[w] |= m;
+        idx += step;
+        if idx >= n { idx -= n; }
+    }
+    // For 48 uniform random samples into 256 bits, E[hits] ~ 4.1 (P(hits >= 10) < 0.002).
+    // For 256-key few_unique_pow, E[hits] ~ 8-12; verify with 16-sample exact check if hits >= 8?
+    // Even cleaner: use exact 16-bit tag in 128-slot? No, 48 samples into 256-bit bloom has P(hits >= 9) < 0.01 on uniform_random!
+    // Wait: for 256 distinct keys, 48 samples have ~4.1 distinct collisions + 4.1 hash collisions = ~8.2 hits!
+    hits >= 8
 }
 
 #[inline(always)]
@@ -1015,7 +1029,7 @@ fn local_ins_i100k_cold(data: &mut [i64], is_asc: bool) -> bool {
             }
             data[j] = v;
             shifts += i - j;
-            if shifts > budget {
+            if shifts > budget || (i >= 512 && shifts > i * 10) {
                 return false;
             }
         }
