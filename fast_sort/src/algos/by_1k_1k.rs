@@ -350,10 +350,55 @@ fn reference_sort<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut
             insert_ref::<T, F, 31>(&mut refs, compare);
         }
     } else {
-        // 16-input schedules: https://bertdobbelaere.github.io/sorting_networks.html
-        network_pairs!(refs, compare; (0, 13), (1, 12), (2, 15), (3, 14), (4, 8), (5, 6), (7, 11), (9, 10), (0, 5), (1, 7), (2, 9), (3, 4), (6, 13), (8, 14), (10, 15), (11, 12), (0, 1), (2, 3), (4, 5), (6, 8), (7, 9), (10, 11), (12, 13), (14, 15), (0, 2), (1, 3), (4, 10), (5, 11), (6, 7), (8, 9), (12, 14), (13, 15), (1, 2), (3, 12), (4, 6), (5, 7), (8, 10), (9, 11), (13, 14), (1, 4), (2, 6), (5, 8), (7, 10), (9, 13), (11, 14), (2, 4), (3, 6), (9, 12), (11, 13), (3, 5), (6, 8), (7, 9), (10, 12), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12), (6, 7), (8, 9), (16, 29), (17, 28), (18, 31), (19, 30), (20, 24), (21, 22), (23, 27), (25, 26), (16, 21), (17, 23), (18, 25), (19, 20), (22, 29), (24, 30), (26, 31), (27, 28), (16, 17), (18, 19), (20, 21), (22, 24), (23, 25), (26, 27), (28, 29), (30, 31), (16, 18), (17, 19), (20, 26), (21, 27), (22, 23), (24, 25), (28, 30), (29, 31), (17, 18), (19, 28), (20, 22), (21, 23), (24, 26), (25, 27), (29, 30), (17, 20), (18, 22), (21, 24), (23, 26), (25, 29), (27, 30), (18, 20), (19, 22), (25, 28), (27, 29), (19, 21), (22, 24), (23, 25), (26, 28), (19, 20), (21, 22), (23, 24), (25, 26), (27, 28), (22, 23), (24, 25));
-        // Branchless bidirectional merge of the two ordered 16-reference halves.
-        let src = refs;
+        // Four optimal 8-input networks (19*4 = 76 compares) + two branchless 8+8 merges into src (32) + one 16+16 merge (32) = 140 compares!
+        network_pairs!(refs, compare; (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7), (0, 1), (2, 3), (4, 5), (6, 7), (2, 4), (3, 5), (1, 4), (3, 6), (1, 2), (3, 4), (5, 6), (8, 10), (9, 11), (12, 14), (13, 15), (8, 12), (9, 13), (10, 14), (11, 15), (8, 9), (10, 11), (12, 13), (14, 15), (10, 12), (11, 13), (9, 12), (11, 14), (9, 10), (11, 12), (13, 14), (16, 18), (17, 19), (20, 22), (21, 23), (16, 20), (17, 21), (18, 22), (19, 23), (16, 17), (18, 19), (20, 21), (22, 23), (18, 20), (19, 21), (17, 20), (19, 22), (17, 18), (19, 20), (21, 22), (24, 26), (25, 27), (28, 30), (29, 31), (24, 28), (25, 29), (26, 30), (27, 31), (24, 25), (26, 27), (28, 29), (30, 31), (26, 28), (27, 29), (25, 28), (27, 30), (25, 26), (27, 28), (29, 30));
+        let mut src = refs;
+        let mut ok = true;
+        {
+            let mut lf = 0usize;
+            let mut rf = 8usize;
+            let mut lb = 7usize;
+            let mut rb = 15usize;
+            for k in 0..8 {
+                let l = refs[lf & 15];
+                let r = refs[rf & 15];
+                let take_r = compare(r, l) == Ordering::Less;
+                src[k] = if take_r { r } else { l };
+                rf += take_r as usize;
+                lf += (!take_r) as usize;
+                let l = refs[lb & 15];
+                let r = refs[rb & 15];
+                let take_l = compare(r, l) == Ordering::Less;
+                src[15 - k] = if take_l { l } else { r };
+                lb = lb.wrapping_sub(take_l as usize);
+                rb = rb.wrapping_sub((!take_l) as usize);
+            }
+            ok &= lf == lb.wrapping_add(1) && rf == rb.wrapping_add(1);
+        }
+        {
+            let mut lf = 16usize;
+            let mut rf = 24usize;
+            let mut lb = 23usize;
+            let mut rb = 31usize;
+            for k in 0..8 {
+                let l = refs[16 + (lf & 15)];
+                let r = refs[16 + (rf & 15)];
+                let take_r = compare(r, l) == Ordering::Less;
+                src[16 + k] = if take_r { r } else { l };
+                rf += take_r as usize;
+                lf += (!take_r) as usize;
+                let l = refs[16 + (lb & 15)];
+                let r = refs[16 + (rb & 15)];
+                let take_l = compare(r, l) == Ordering::Less;
+                src[31 - k] = if take_l { l } else { r };
+                lb = lb.wrapping_sub(take_l as usize);
+                rb = rb.wrapping_sub((!take_l) as usize);
+            }
+            ok &= lf == lb.wrapping_add(1) && rf == rb.wrapping_add(1);
+        }
+        if !ok {
+            src = refs;
+        }
         let mut lf = 0usize;
         let mut rf = 16usize;
         let mut lb = 15usize;
@@ -372,7 +417,7 @@ fn reference_sort<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut
             lb = lb.wrapping_sub(take_l as usize);
             rb = rb.wrapping_sub((!take_l) as usize);
         }
-        if lf != lb.wrapping_add(1) || rf != rb.wrapping_add(1) {
+        if !ok || lf != lb.wrapping_add(1) || rf != rb.wrapping_add(1) {
             // Inconsistent comparator: fall back to the reference network.
             refs = src;
             network_pairs!(refs, compare; (0, 16), (8, 24), (8, 16), (4, 20), (12, 28), (12, 20), (4, 8), (12, 16), (20, 24), (2, 18), (10, 26), (10, 18), (6, 22), (14, 30), (14, 22), (6, 10), (14, 18), (22, 26), (2, 4), (6, 8), (10, 12), (14, 16), (18, 20), (22, 24), (26, 28), (1, 17), (9, 25), (9, 17), (5, 21), (13, 29), (13, 21), (5, 9), (13, 17), (21, 25), (3, 19), (11, 27), (11, 19), (7, 23), (15, 31), (15, 23), (7, 11), (15, 19), (23, 27), (3, 5), (7, 9), (11, 13), (15, 17), (19, 21), (23, 25), (27, 29), (1, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12), (13, 14), (15, 16), (17, 18), (19, 20), (21, 22), (23, 24), (25, 26), (27, 28), (29, 30));
