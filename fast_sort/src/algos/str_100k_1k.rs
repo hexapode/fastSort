@@ -632,10 +632,13 @@ fn nfu_str_quick_hit(data: &[&str]) -> bool {
 
 #[inline(never)]
 pub fn sort_str_100k_1k<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
-    if nfu_str_quick_hit(data) && nfu_try_str(data, scratch, sort_str_100k_1k_srbody) {
+    if nfu_str_quick_hit(data) && nfu_try_str(data, scratch, sort_str_100k_1k_pre_nfu) {
         return;
     }
-    sort_str_100k_1k_srbody(data, scratch);
+    if data.len() >= 256 && local_ins_gate_str(data) {
+        return;
+    }
+    sort_str_100k_1k_pre_nfu(data, scratch);
 }
 
 #[inline(always)]
@@ -950,9 +953,14 @@ fn local_ins_gate_str<'a>(data: &mut [&'a str]) -> bool {
     let a = lcl_b0(data[0]);
     let b = lcl_b0(data[step]);
     let c = lcl_b0(data[step * 2]);
+    let asc3 = a <= b && b <= c;
+    let desc3 = a >= b && b >= c;
+    if !asc3 && !desc3 {
+        return false;
+    }
     let d = lcl_b0(data[step * 3]);
-    let asc = a <= b && b <= c && c <= d;
-    let desc = a >= b && b >= c && c >= d;
+    let asc = asc3 && c <= d;
+    let desc = desc3 && c >= d;
     if !asc && !desc {
         return false;
     }
