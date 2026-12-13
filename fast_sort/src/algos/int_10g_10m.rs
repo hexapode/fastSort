@@ -7,7 +7,7 @@
 //! - 4-lane overlapped MSD radix + L1/L2 buffered MSD for sub-buckets <= 16384 (2 passes total!)
 
 #[inline(never)]
-pub fn sort_int_10g_10m(data: &mut [i64], scratch: &mut [u8]) {
+fn sort_int_10g_10m_rbody(data: &mut [i64], scratch: &mut [u8]) {
     if repeated_scan_i(data) {
         return;
     }
@@ -700,4 +700,43 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
     }
     bounds[runs] = n;
     repeated_runs_i(data, &bounds[..runs + 1])
+}
+
+/// Reversed inputs are reversed in one checked pass; everything else takes the
+/// unchanged specialist.
+#[inline(never)]
+pub fn sort_int_10g_10m(data: &mut [i64], scratch: &mut [u8]) {
+    if reverse_if_descending_i(data) {
+        return;
+    }
+    sort_int_10g_10m_rbody(data, scratch);
+}
+
+/// Non-ascending inputs are reversed in a single pass that checks order while
+/// it swaps from both ends; the first out-of-order pair undoes the swaps made
+/// so far and returns false with the input unchanged.
+#[inline(never)]
+fn reverse_if_descending_i(data: &mut [i64]) -> bool {
+    let n = data.len();
+    if n < (1 << 23) || data[0] < data[1] || data[n - 2] < data[n - 1] || data[0] < data[n - 1] {
+        return false;
+    }
+    let (mut i, mut j) = (0usize, n - 1);
+    while i < j {
+        let (a, a1, b0, b) = (data[i], data[i + 1], data[j - 1], data[j]);
+        if a < a1 || b0 < b {
+            let (mut p, mut q) = (0usize, n - 1);
+            while p < i {
+                data.swap(p, q);
+                p += 1;
+                q -= 1;
+            }
+            return false;
+        }
+        data[i] = b;
+        data[j] = a;
+        i += 1;
+        j -= 1;
+    }
+    true
 }
