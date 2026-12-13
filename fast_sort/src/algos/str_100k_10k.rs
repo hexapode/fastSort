@@ -14,24 +14,52 @@ fn sort_str_100k_10k_srbody(data: &mut [&str], scratch: &mut [u8]) {
 
 #[inline(always)]
 fn pack_prefix56(bytes: &[u8], idx: usize) -> u64 {
-    let p56 = if bytes.len() >= 7 {
-        ((bytes[0] as u64) << 48)
-            | ((bytes[1] as u64) << 40)
-            | ((bytes[2] as u64) << 32)
-            | ((bytes[3] as u64) << 24)
-            | ((bytes[4] as u64) << 16)
-            | ((bytes[5] as u64) << 8)
-            | (bytes[6] as u64)
+    let p56_hi = if bytes.len() >= 8 {
+        u64::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], 0])
+    } else if bytes.len() == 7 {
+        u64::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], 0])
     } else {
-        let mut p = 0u64;
-        let mut shift = 48;
-        for &b in bytes {
-            p |= (b as u64) << shift;
-            shift -= 8;
-        }
-        p
+        let mut a = [0u8; 8];
+        a[..bytes.len()].copy_from_slice(bytes);
+        u64::from_be_bytes(a)
     };
-    (p56 << 8) | (idx as u64)
+    p56_hi | (idx as u64)
+}
+
+#[inline(always)]
+fn insertion_pack56_inplace<'a>(data: &mut [&'a str], depth: usize) {
+    let m = data.len();
+    if m == 2 {
+        if data[0].as_bytes()[depth..] > data[1].as_bytes()[depth..] {
+            data.swap(0, 1);
+        }
+        return;
+    }
+    let mut packed = [0u64; 32];
+    for i in 0..m {
+        let bytes = &data[i].as_bytes()[depth..];
+        let key = pack_prefix56(bytes, i);
+        let k_hi = key & !0xFFu64;
+        let mut j = i;
+        while j > 0 {
+            let prev = packed[j - 1];
+            let p_hi = prev & !0xFFu64;
+            if k_hi < p_hi
+                || (k_hi == p_hi && bytes < &data[(prev & 0xFF) as usize].as_bytes()[depth..])
+            {
+                packed[j] = prev;
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+        packed[j] = key;
+    }
+    let mut tmp = [""; 32];
+    for i in 0..m {
+        tmp[i] = data[(packed[i] & 0xFF) as usize];
+    }
+    data.copy_from_slice(&tmp[..m]);
 }
 
 #[inline(always)]
@@ -81,7 +109,7 @@ fn sort_body<const N: usize>(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() >= 512 && template_sort::<N>(data, &mut buffer) {
         return;
     }
-    let mut digits = [data.len() as u8; 2048];
+    let mut digits = [data.len() as u8; N];
     let mut pending = [(0usize, 0usize, 0usize, false); 128];
     pending[0] = (0, data.len(), 0, false);
     let mut used = 1;
@@ -95,7 +123,7 @@ fn sort_body<const N: usize>(data: &mut [&str], scratch: &mut [u8]) {
             if in_buf {
                 insertion_pack56_copy(&buffer[lo..hi], &mut data[lo..hi], depth);
             } else {
-                insertion(&mut data[lo..hi], depth);
+                insertion_pack56_inplace(&mut data[lo..hi], depth);
             }
             continue;
         }
@@ -143,7 +171,7 @@ fn sort_body<const N: usize>(data: &mut [&str], scratch: &mut [u8]) {
                 if next_in_buf {
                     insertion_pack56_copy(&buffer[st..en], &mut data[st..en], depth + 1);
                 } else {
-                    insertion(&mut data[st..en], depth + 1);
+                    insertion_pack56_inplace(&mut data[st..en], depth + 1);
                 }
             } else {
                 if used == pending.len() {
@@ -410,7 +438,7 @@ fn common_prefix(data: &[&str], depth: usize) -> usize {
 
 #[inline(always)]
 fn prefix_histogram(data: &[&str], initial_depth: usize, depth: usize, verify: bool,
-    counts: &mut [u16; 257], digits: &mut [u8; 2048]) -> Option<(usize, usize)> {
+    counts: &mut [u16; 257], digits: &mut [u8]) -> Option<(usize, usize)> {
     let (mut minimum, mut maximum) = (256, 0);
     if verify && depth > initial_depth {
         let prefix = &data[0].as_bytes()[initial_depth..depth];
