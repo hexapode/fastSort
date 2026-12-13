@@ -951,12 +951,12 @@ fn bucket_spread(data: &[i64], min: i64, range: u64) -> bool {
 #[inline(always)]
 fn nfu_gate_i100k(data: &[i64]) -> bool {
     let n = data.len();
-    let step = (n >> 6).max(1);
-    let mut seen = [0u64; 4];
+    let step = (n / 96).max(1);
+    let mut seen = [0u64; 8]; // 512-bit bloom on 9-bit hash
     let mut hits = 0u32;
     let mut idx = 0usize;
-    for _ in 0..48 {
-        let h = (((data[idx] as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 56) as usize;
+    for _ in 0..96 {
+        let h = (((data[idx] as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 55) as usize;
         let w = h >> 6;
         let m = 1u64 << (h & 63);
         if (seen[w] & m) != 0 {
@@ -966,7 +966,7 @@ fn nfu_gate_i100k(data: &[i64]) -> bool {
         idx += step;
         if idx >= n { idx -= n; }
     }
-    hits >= 8
+    hits >= 14
 }
 
 #[inline(always)]
@@ -1300,7 +1300,7 @@ fn nfu_try_i100k_512(data: &mut [i64], scratch: &mut [u8]) -> bool {
                 keys[h] = k;
                 cnt[h] = 1;
                 uniq += 1;
-                if uniq > 96 {
+                if uniq > 116 {
                     return false;
                 }
                 break;
