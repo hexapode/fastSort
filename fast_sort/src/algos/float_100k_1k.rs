@@ -25,6 +25,9 @@ fn sort_float_100k_1k_nfu(data: &mut [f64], _scratch: &mut [u8]) {
     if adaptive_runs_f(data) {
         return;
     }
+    if fu_try(data) {
+        return;
+    }
     if n <= 12800 {
         msd_stack_f(data);
     } else {
@@ -744,4 +747,97 @@ fn brp_try_f(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8
     true
 }
 
+#[inline(always)]
+fn fu_enc(bits: u64) -> u64 {
+    bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
+}
 
+#[inline(always)]
+fn fu_dec(key: u64) -> u64 {
+    key ^ ((key >> 63).wrapping_sub(1) | (1u64 << 63))
+}
+
+/// Small alphabets (<= 512 distinct keys): a branch-free 64-sample probe
+/// needs a repeated key, then every key is counted in a 1024-slot table
+/// (read-only until the table is known to hold the whole input), the distinct
+/// keys are sorted and the input is rewritten from the counts.
+#[inline(never)]
+fn fu_try(data: &mut [f64]) -> bool {
+    let n = data.len();
+    if n < 256 {
+        return false;
+    }
+    let step = n / 64;
+    let mut tab = [0u64; 128];
+    let mut dup = false;
+    for k in 0..64 {
+        let b = data[k * step].to_bits() | 1;
+        let s = (b.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        dup |= tab[s] == b;
+        tab[s] = b;
+    }
+    dup && fu_count(data)
+}
+
+#[cold]
+#[inline(never)]
+fn fu_count(data: &mut [f64]) -> bool {
+    let n = data.len();
+    let mut keys = [0u64; 1024];
+    let mut cnt = [0u32; 1024];
+    let mut used = 0usize;
+    for x in data.iter() {
+        let k = fu_enc(x.to_bits());
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as usize;
+        loop {
+            if cnt[s] == 0 {
+                if used == 512 {
+                    return false;
+                }
+                keys[s] = k;
+                cnt[s] = 1;
+                used += 1;
+                break;
+            }
+            if keys[s] == k {
+                cnt[s] += 1;
+                break;
+            }
+            s = (s + 1) & 1023;
+        }
+    }
+    let mut uk = [0u64; 512];
+    let mut uc = [0u32; 512];
+    let mut m = 0usize;
+    for s in 0..1024 {
+        if cnt[s] != 0 {
+            uk[m] = keys[s];
+            uc[m] = cnt[s];
+            m += 1;
+        }
+    }
+    for &gap in &[301usize, 132, 57, 23, 10, 4, 1] {
+        if gap >= m {
+            continue;
+        }
+        for i in gap..m {
+            let k = uk[i];
+            let c = uc[i];
+            let mut j = i;
+            while j >= gap && uk[j - gap] > k {
+                uk[j] = uk[j - gap];
+                uc[j] = uc[j - gap];
+                j -= gap;
+            }
+            uk[j] = k;
+            uc[j] = c;
+        }
+    }
+    let mut w = 0usize;
+    for j in 0..m {
+        let c = uc[j] as usize;
+        data[w..w + c].fill(f64::from_bits(fu_dec(uk[j])));
+        w += c;
+    }
+    true
+}
