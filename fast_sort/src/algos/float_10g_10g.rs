@@ -1734,6 +1734,10 @@ fn sort_float_10g_10g_nw4_wrap(data: &mut [f64], scratch: &mut [u8]) {
         return;
     }
     if data.len() >= 65536 && neon_sample_has_dups_f(data) {
+        // Count small alphabets before the duplicate-aware quicksort takes them.
+        if few_unique_fs(data, scratch) || few_unique_fz(data, scratch) {
+            return;
+        }
         neon_quicksort_f(data);
         return;
     }
