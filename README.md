@@ -3,7 +3,7 @@
 **The Wanabee fastest safe, zero-dependency, memory-budget-aware sorting library for Rust.**
 
 <!-- HEADLINE_METRIC_START -->
-### ⚡ Overall Speedup vs Default Rust: **1.79x**
+### ⚡ Overall Speedup vs Default Rust: **1.80x**
 > Geometric mean across all **120** `(type, input_size, mem_budget)` frontier cells (**116** scored, **4** unscored counted as `1.00x`; **116/116** scored cells beat Rust `slice::sort_unstable`).
 <!-- HEADLINE_METRIC_END -->
 
@@ -147,7 +147,7 @@ _Scoring suite **v2** (see [Scoring history](#scoring-history)): `vs std` is the
 | [`str_1k_1k`](fast_sort/src/algos/str_1k_1k.rs) | `788,191,967 cyc` | `270,174,136 cyc` | **1.09x** | [@hexapode](https://github.com/hexapode) | [#1820](https://github.com/hexapode/fastSort/pull/1820) | 2026-12-13 |
 | [`str_10k_1k`](fast_sort/src/algos/str_10k_1k.rs) | `1,175,432,912 cyc` | `554,254,263 cyc` | **1.55x** | [@hexapode](https://github.com/hexapode) | [#1910](https://github.com/hexapode/fastSort/pull/1910) | 2026-12-13 |
 | [`str_10k_10k`](fast_sort/src/algos/str_10k_10k.rs) | `1,176,896,337 cyc` | `554,254,263 cyc` | **1.55x** | [@hexapode](https://github.com/hexapode) | [#1909](https://github.com/hexapode/fastSort/pull/1909) | 2026-12-13 |
-| [`str_100k_1k`](fast_sort/src/algos/str_100k_1k.rs) | `2,027,725,356 cyc` | `872,879,026 cyc` | **1.33x** | [@hexapode](https://github.com/hexapode) | [#1895](https://github.com/hexapode/fastSort/pull/1895) | 2026-12-13 |
+| [`str_100k_1k`](fast_sort/src/algos/str_100k_1k.rs) | `2,027,725,356 cyc` | `872,879,026 cyc` | **1.33x** | [@hexapode](https://github.com/hexapode) | [#1904](https://github.com/hexapode/fastSort/pull/1904) | 2026-12-13 |
 | [`str_100k_10k`](fast_sort/src/algos/str_100k_10k.rs) | `2,219,510,068 cyc` | `872,879,026 cyc` | **1.16x** | [@hexapode](https://github.com/hexapode) | [#1290](https://github.com/hexapode/fastSort/pull/1290) | 2026-12-13 |
 | [`str_100k_100k`](fast_sort/src/algos/str_100k_100k.rs) | `1,699,057,642 cyc` | `872,879,026 cyc` | **1.54x** | [@hexapode](https://github.com/hexapode) | [#1859](https://github.com/hexapode/fastSort/pull/1859) | 2026-12-13 |
 | [`str_1m_1k`](fast_sort/src/algos/str_1m_1k.rs) | `23,225,329,619 cyc` | `12,285,725,465 cyc` | **1.70x** | [@hexapode](https://github.com/hexapode) | [#1777](https://github.com/hexapode/fastSort/pull/1777) | 2026-12-13 |
@@ -166,7 +166,7 @@ _Scoring suite **v2** (see [Scoring history](#scoring-history)): `vs std` is the
 | [`str_1g_1k`](fast_sort/src/algos/str_1g_1k.rs) | `718.7 ms` | `1.69 s` | **2.37x** | [@hexapode](https://github.com/hexapode) | [#1723](https://github.com/hexapode/fastSort/pull/1723) | 2026-12-13 |
 | [`str_1g_1m`](fast_sort/src/algos/str_1g_1m.rs) | `663.4 ms` | `2.03 s` | **2.86x** | [@hexapode](https://github.com/hexapode) | [#1201](https://github.com/hexapode/fastSort/pull/1201) | 2026-12-13 |
 | [`str_1g_10m`](fast_sort/src/algos/str_1g_10m.rs) | `863.4 ms` | `1.76 s` | **2.40x** | [@hexapode](https://github.com/hexapode) | [#1202](https://github.com/hexapode/fastSort/pull/1202) | 2026-12-13 |
-| [`str_1g_100m`](fast_sort/src/algos/str_1g_100m.rs) | `966.5 ms` | `1.91 s` | **2.37x** | [@hexapode](https://github.com/hexapode) | [#1513](https://github.com/hexapode/fastSort/pull/1513) | 2026-12-13 |
+| [`str_1g_100m`](fast_sort/src/algos/str_1g_100m.rs) | `686.2 ms` | `2.05 s` | **2.84x** | [@hexapode](https://github.com/hexapode) | [#1912](https://github.com/hexapode/fastSort/pull/1912) | 2026-12-13 |
 | [`str_1g_1g`](fast_sort/src/algos/str_1g_1g.rs) | `807.2 ms` | `2.46 s` | **2.79x** | [@hexapode](https://github.com/hexapode) | [#1826](https://github.com/hexapode/fastSort/pull/1826) | 2026-12-13 |
 | [`str_10g_1k`](fast_sort/src/algos/str_10g_1k.rs) | `1.88 s` | `4.68 s` | **2.48x** | [@hexapode](https://github.com/hexapode) | [#1752](https://github.com/hexapode/fastSort/pull/1752) | 2026-12-13 |
 | [`str_10g_1m`](fast_sort/src/algos/str_10g_1m.rs) | `2.53 s` | `5.34 s` | **2.44x** | [@hexapode](https://github.com/hexapode) | [#1206](https://github.com/hexapode/fastSort/pull/1206) | 2026-12-13 |
