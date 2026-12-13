@@ -18,7 +18,7 @@ pub fn sort_float_10k_10k(data: &mut [f64], scratch: &mut [u8]) {
     if data.len() >= 256 && data.len() <= u32::MAX as usize && count_small_alphabet(data) {
         return;
     }
-    if natural_runs_f::<1280, 4>(data) {
+    if natural_runs_f::<1280, 32>(data) {
         return;
     }
     if data.len() > 32 && data.len() <= 1280 {
@@ -847,17 +847,44 @@ fn natural_runs_f<const CAP: usize, const MAXR: usize>(data: &mut [f64]) -> bool
     if n > CAP || n < 64 {
         return false;
     }
-    let mut bounds = [0usize; 17];
+    // Scan run 0 BEFORE allocating/zeroing `bounds` so random inputs exit with zero stack init!
+    let mut e = 1usize;
+    let mut prev = rkey(data[0]);
     let mut desc = 0u32;
-    let mut runs = 0;
-    let mut s = 0;
+    if rkey(data[1]) < prev {
+        while e < n {
+            let k = rkey(data[e]);
+            if k >= prev { break; }
+            prev = k;
+            e += 1;
+        }
+        desc = 1;
+    } else {
+        while e < n {
+            let k = rkey(data[e]);
+            if k < prev { break; }
+            prev = k;
+            e += 1;
+        }
+    }
+    if e < 24 {
+        return false;
+    }
+    natural_runs_f_cold::<CAP, MAXR>(data, e, desc)
+}
+
+#[cold]
+#[inline(never)]
+fn natural_runs_f_cold<const CAP: usize, const MAXR: usize>(data: &mut [f64], first_e: usize, mut desc: u32) -> bool {
+    let n = data.len();
+    let mut bounds = [0usize; 33];
+    let mut runs = 1usize;
+    let mut s = first_e;
     while s < n {
         if runs == MAXR {
-            // Many runs: only worth it as a sorted prefix plus a short tail.
-            if desc & 1 == 0 && bounds[1] * 4 >= n * 3 {
-                let tail_from = bounds[1];
-                bucket_sort(&mut data[tail_from..]);
-                tail_merge_f::<CAP>(data, tail_from);
+            if desc & 1 == 0 && first_e * 4 >= n * 3 {
+                bucket_sort(&mut data[first_e..]);
+                tail_merge_f::<CAP>(data, first_e);
                 return true;
             }
             return false;
@@ -867,9 +894,7 @@ fn natural_runs_f<const CAP: usize, const MAXR: usize>(data: &mut [f64]) -> bool
         if e < n && rkey(data[e]) < prev {
             while e < n {
                 let k = rkey(data[e]);
-                if k >= prev {
-                    break;
-                }
+                if k >= prev { break; }
                 prev = k;
                 e += 1;
             }
@@ -877,9 +902,7 @@ fn natural_runs_f<const CAP: usize, const MAXR: usize>(data: &mut [f64]) -> bool
         } else {
             while e < n {
                 let k = rkey(data[e]);
-                if k < prev {
-                    break;
-                }
+                if k < prev { break; }
                 prev = k;
                 e += 1;
             }
@@ -887,9 +910,7 @@ fn natural_runs_f<const CAP: usize, const MAXR: usize>(data: &mut [f64]) -> bool
         bounds[runs] = s;
         runs += 1;
         s = e;
-        if runs == 1 && e < 64 {
-            return false;
-        }
+        if runs == 4 && s < 192 { return false; }
     }
     bounds[runs] = n;
     if desc == 0 && repeated_runs_f(data, &bounds[..runs + 1]) {
