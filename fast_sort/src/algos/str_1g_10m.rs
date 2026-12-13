@@ -1699,7 +1699,13 @@ fn nsl_insert(data: &mut [&str]) -> bool {
 #[inline(never)]
 #[inline(never)]
 fn sort_str_1g_10m_opt_core(data: &mut [&str], scratch: &mut [u8]) {
-    sort_str_1g_10m_hot_inner(data, scratch);
+    let w = hot_part(data);
+    if w == data.len() {
+        sort_str_1g_10m_hot_inner(data, scratch);
+        return;
+    }
+    sort_str_1g_10m_hot_inner(&mut data[..w], scratch);
+    hot_merge(data, w);
 }
 
 #[inline(always)]
