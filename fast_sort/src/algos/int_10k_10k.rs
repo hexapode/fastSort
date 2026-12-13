@@ -69,7 +69,7 @@ pub fn sort_int_10k_10k(data: &mut [i64], _scratch: &mut [u8]) {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn count_range<const N: usize>(data: &mut [i64], min: i64, range: usize) {
     // Size the histogram to the observed range; the caller guards counter overflow.
     let mut counts = [0u32; N];
@@ -235,7 +235,7 @@ fn buffered_radix(data: &mut [i64], mut known_difference: u64) {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn count_compact<const N: usize>(data: &mut [i64], min: i64, range: usize) {
     // Size the histogram to the observed range; the caller guards counter overflow.
     let mut counts = [0u16; N];
