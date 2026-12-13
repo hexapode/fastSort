@@ -814,9 +814,9 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
     let mut ordered = [0i64; 4096];
     let mut distinct = 0usize;
     let mut exc_cnt = 0usize;
-    let max_exc = n / 4;
+    let max_exc = n / 16;
 
-    for &k in data.iter() {
+    for (fux_pos, &k) in data.iter().enumerate() {
         let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
         let mut probes = 0usize;
         let mut found = false;
@@ -840,7 +840,7 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
                 counts[slot] = 1;
             } else {
                 exc_cnt += 1;
-                if exc_cnt > max_exc {
+                if exc_cnt > max_exc || (fux_pos >= 65536 && exc_cnt * 16 > fux_pos) {
                     return None;
                 }
             }
