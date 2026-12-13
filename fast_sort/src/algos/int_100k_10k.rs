@@ -436,11 +436,11 @@ fn radix_small_inplace(data: &mut [i64], different: u64) {
 #[inline(never)]
 fn radix_inplace(data: &mut [i64], different: u64, scratch: &mut [u8]) {
     let z = data.len();
-    let mut pending = [(z, z, different); 2048];
+    let mut pending = [(z, z, different); 512];
     pending[0] = (0, z, different);
     let mut used = 1;
-    let mut counts = [0u32; 256];
-    let mut next = [0u32; 256];
+    let mut counts = [0u32; 2048];
+    let mut next = [0u32; 2048];
     let mut buf = [data[0]; 1024];
     while used > 0 {
         used -= 1;
@@ -459,7 +459,7 @@ fn radix_inplace(data: &mut [i64], different: u64, scratch: &mut [u8]) {
         }
         let bits = (usize::BITS - slice.len().leading_zeros())
             .saturating_sub(3)
-            .clamp(2, 8);
+            .clamp(2, 11);
         let bins = 1usize << bits;
         let mask = bins as u64 - 1;
         let shift = (63 - diff.leading_zeros()).saturating_sub(bits - 1);
@@ -1305,9 +1305,7 @@ fn nfu_try_i100k_512(data: &mut [i64], scratch: &mut [u8]) -> bool {
     let mut cnt = [0u32; 1024];
     let mut uniq = 0usize;
     let mut idx = 0usize;
-    let mut u_h1 = 0usize;
-    let mut u_h2 = 0usize;
-    for s_i in 0..128 {
+    for _ in 0..128 {
         let k = data[idx];
         let mut h = nfu512_hash(k);
         loop {
@@ -1315,8 +1313,7 @@ fn nfu_try_i100k_512(data: &mut [i64], scratch: &mut [u8]) -> bool {
                 keys[h] = k;
                 cnt[h] = 1;
                 uniq += 1;
-                if s_i < 64 { u_h1 += 1; } else { u_h2 += 1; }
-                if uniq > 116 || u_h1 >= 62 || u_h2 >= 62 {
+                if uniq > 116 {
                     return false;
                 }
                 break;
