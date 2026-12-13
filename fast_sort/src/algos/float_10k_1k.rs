@@ -96,7 +96,7 @@ fn encode(bits: u64) -> u64 {
     bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
 }
 
-#[inline(always)]
+#[inline(never)]
 fn radix(data: &mut [f64], different: u64) {
     // Overflow falls back to bounded-space heapsort for that bucket.
     let mut pending = [(0usize, 0usize, 0u64); 512];
@@ -192,7 +192,7 @@ fn hash(key: u64) -> usize {
     ((key ^ (key >> 32)).wrapping_mul(0x9e3779b97f4a7c15) >> 56) as usize
 }
 
-#[inline(always)]
+#[inline(never)]
 fn count_small_alphabet(data: &mut [f64]) -> bool {
     // The caller bounds n by u32::MAX. Exceeding either dictionary capacity or
     // the probe limit aborts before any input is changed.
@@ -243,7 +243,7 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
     true
 }
 
-#[inline(always)]
+#[inline(never)]
 fn partial_insertion(data: &mut [f64], budget: usize) -> bool {
     // Finish each insertion before checking the budget, preserving the input
     // multiset if the radix fallback is needed. At most one extra run is moved.
@@ -265,7 +265,7 @@ fn partial_insertion(data: &mut [f64], budget: usize) -> bool {
     true
 }
 
-#[inline(always)]
+#[inline(never)]
 fn heap_keys(a: &mut [f64]) {
     for start in (0..a.len() / 2).rev() {
         sift_keys(a, start, a.len());
@@ -275,7 +275,7 @@ fn heap_keys(a: &mut [f64]) {
         sift_keys(a, 0, end);
     }
 }
-#[inline(always)]
+#[inline(never)]
 fn sift_keys(a: &mut [f64], mut root: usize, end: usize) {
     loop {
         let left = root * 2 + 1;
@@ -431,7 +431,7 @@ macro_rules! sort_network {
     };
 }
 
-#[inline(always)]
+#[inline(never)]
 fn small_sort(data: &mut [f64]) {
     if data.len() <= 8 {
         for i in 1..data.len() {
@@ -460,7 +460,7 @@ fn small_sort(data: &mut [f64]) {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn natural_merge_keys(data: &mut [f64], scratch: &mut [u8]) -> bool {
     let mut ends = [0usize; 17];
     let mut runs = 0;
@@ -621,7 +621,7 @@ fn merge_keys(data: &mut [f64], mid: usize, scratch: &mut [u8]) {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn rough_tail(data: &[f64]) -> bool {
     if data.len() <= 128 {
         return false;
@@ -971,7 +971,7 @@ fn tail_merge_f<const CAP: usize>(data: &mut [f64], tail_from: usize) {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn nr_merge(src: &[f64], dst: &mut [f64], lo: usize, mid: usize, hi: usize) {
     let l = &src[lo..mid];
     let r = &src[mid..hi];
