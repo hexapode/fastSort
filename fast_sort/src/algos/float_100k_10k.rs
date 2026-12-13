@@ -439,6 +439,12 @@ fn sift_down_f(data: &mut [f64], mut root: usize, end: usize) {
 
 #[inline(never)]
 pub fn sort_float_100k_10k(data: &mut [f64], scratch: &mut [u8]) {
+    if brp_try(data, scratch, sort_float_100k_10k) {
+        return;
+    }
+    if fu_try(data) {
+        return;
+    }
     if nfu_try(data, scratch, sort_float_100k_10k_nfu) {
         return;
     }
@@ -570,3 +576,242 @@ fn nfu_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
     true
 }
 
+#[inline(always)]
+fn fu_enc(bits: u64) -> u64 {
+    bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn fu_dec(key: u64) -> u64 {
+    key ^ ((key >> 63).wrapping_sub(1) | (1u64 << 63))
+}
+
+/// Small alphabets (<= 512 distinct keys): a 64-sample probe needs a repeated
+/// key, then every key is counted in a 1024-slot table (read-only until the
+/// table is known to hold the whole input), the distinct keys are sorted and
+/// the input is rewritten from the counts.
+#[cold]
+#[inline(never)]
+fn fu_try(data: &mut [f64]) -> bool {
+    let n = data.len();
+    if n < 256 {
+        return false;
+    }
+    {
+        let mut pk = [0u64; 128];
+        let mut pu = [false; 128];
+        let step = n / 64;
+        let mut dup = false;
+        for k in 0..64 {
+            let b = data[k * step].to_bits();
+            let mut s = (b.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+            while pu[s] {
+                if pk[s] == b {
+                    dup = true;
+                    break;
+                }
+                s = (s + 1) & 127;
+            }
+            if dup {
+                break;
+            }
+            pu[s] = true;
+            pk[s] = b;
+        }
+        if !dup {
+            return false;
+        }
+    }
+    let mut keys = [0u64; 1024];
+    let mut cnt = [0u32; 1024];
+    let mut used = 0usize;
+    for x in data.iter() {
+        let k = fu_enc(x.to_bits());
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as usize;
+        loop {
+            if cnt[s] == 0 {
+                if used == 512 {
+                    return false;
+                }
+                keys[s] = k;
+                cnt[s] = 1;
+                used += 1;
+                break;
+            }
+            if keys[s] == k {
+                cnt[s] += 1;
+                break;
+            }
+            s = (s + 1) & 1023;
+        }
+    }
+    let mut uk = [0u64; 512];
+    let mut uc = [0u32; 512];
+    let mut m = 0usize;
+    for s in 0..1024 {
+        if cnt[s] != 0 {
+            uk[m] = keys[s];
+            uc[m] = cnt[s];
+            m += 1;
+        }
+    }
+    for &gap in &[301usize, 132, 57, 23, 10, 4, 1] {
+        if gap >= m {
+            continue;
+        }
+        for i in gap..m {
+            let k = uk[i];
+            let c = uc[i];
+            let mut j = i;
+            while j >= gap && uk[j - gap] > k {
+                uk[j] = uk[j - gap];
+                uc[j] = uc[j - gap];
+                j -= gap;
+            }
+            uk[j] = k;
+            uc[j] = c;
+        }
+    }
+    let mut w = 0usize;
+    for j in 0..m {
+        let c = uc[j] as usize;
+        data[w..w + c].fill(f64::from_bits(fu_dec(uk[j])));
+        w += c;
+    }
+    true
+}
+
+#[inline(always)]
+fn brp_key(x: f64) -> u64 {
+    let b = x.to_bits();
+    b ^ (((b as i64 >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn brp_ins(v: &mut [f64]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && brp_key(v[j - 1]) > brp_key(x) {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+/// One block repeated r (2..=16) times with a few changed elements: sort only
+/// the first block, then expand it in place (backward) with the short leftover
+/// tail and the exceptions. Anything else bails after a few sampled compares.
+#[cold]
+#[inline(never)]
+fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])) -> bool {
+    let n = data.len();
+    if n < 1024 {
+        return false;
+    }
+    let mut b = 0usize;
+    let mut r = 16usize;
+    while r >= 2 {
+        let bb = n / r;
+        let step = bb / 8;
+        let mut ok = true;
+        for k in 0..8 {
+            let i = k * step + 3;
+            let x = data[i];
+            if x.to_bits() != data[i + bb].to_bits() || x.to_bits() != data[i + (r - 1) * bb].to_bits() {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            b = bb;
+            break;
+        }
+        r -= 1;
+    }
+    if b == 0 {
+        return false;
+    }
+    let q = n / b;
+    let rem = n - q * b;
+    if rem > 16 {
+        return false;
+    }
+    let mut xp = [0f64; 8];
+    let mut ex = [0f64; 24];
+    let mut m = 0usize;
+    for c in 1..=q {
+        let lo = c * b;
+        let hi = (lo + b).min(n);
+        let len = hi - lo;
+        let (a, rest) = data.split_at(lo);
+        let mut off = 0usize;
+        while off < len {
+            let e = (off + 4096).min(len);
+            let src = &a[off..e];
+            let dst = &rest[off..e];
+            if !src.iter().zip(dst.iter()).all(|(x, y)| x.to_bits() == y.to_bits()) {
+                for (k, (&x, &y)) in dst.iter().zip(src.iter()).enumerate() {
+                    if x.to_bits() != y.to_bits() {
+                        if m == 8 {
+                            return false;
+                        }
+                        let _ = k;
+                        xp[m] = y;
+                        ex[m] = x;
+                        m += 1;
+                    }
+                }
+            }
+            off = e;
+        }
+    }
+    // One removal per distinct value keeps every expanded count >= 1.
+    for i in 0..m {
+        for j in 0..i {
+            if xp[i].to_bits() == xp[j].to_bits() {
+                return false;
+            }
+        }
+    }
+    ex[m..m + rem].copy_from_slice(&data[..rem]);
+    let ne0 = m + rem;
+    body(&mut data[..b], scratch);
+    brp_ins(&mut xp[..m]);
+    brp_ins(&mut ex[..ne0]);
+    let hn = b.min(16);
+    let mut head = [0f64; 16];
+    head[..hn].copy_from_slice(&data[..hn]);
+    let mut w = n;
+    let mut ne = ne0;
+    let mut np = m;
+    let mut i = b;
+    while i > 0 {
+        i -= 1;
+        let s = if i < 16 { head[i] } else { data[i] };
+        let ks = brp_key(s);
+        while ne > 0 && brp_key(ex[ne - 1]) > ks {
+            ne -= 1;
+            w -= 1;
+            data[w] = ex[ne];
+        }
+        let mut c = q;
+        if ne > 0 && brp_key(ex[ne - 1]) == ks {
+            ne -= 1;
+            c += 1;
+        }
+        if np > 0 && brp_key(xp[np - 1]) == ks {
+            np -= 1;
+            c -= 1;
+        }
+        w -= c;
+        data[w..w + c].fill(s);
+    }
+    while ne > 0 {
+        ne -= 1;
+        w -= 1;
+        data[w] = ex[ne];
+    }
+    true
+}
