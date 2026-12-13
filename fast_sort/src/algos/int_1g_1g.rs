@@ -826,19 +826,22 @@ fn sample_has_dups(data: &[i64]) -> bool {
     d >= 2
 }
 
-/// Out-of-place MSD radix through caller scratch: one global 8-bit scatter of
-/// `x - min` into scratch, then a cache-resident 8-bit scatter of each bucket
+/// Out-of-place MSD radix through caller scratch: one global 8..12-bit scatter
+/// of `x - min` into scratch, then a cache-resident 8-bit scatter of each bucket
 /// back into place, then tiny leaves.
 #[inline(never)]
 fn oop_msd(data: &mut [i64], scratch: &mut [u8], min: i64, max: i64) {
     let n = data.len();
+    // Wider first digits keep second-level buckets cache-resident as n grows.
+    let b1: u32 = (usize::BITS - 1 - n.leading_zeros()).saturating_sub(13).clamp(8, 12);
+    let nb = 1usize << b1;
     let s = &mut scratch[..n * 8];
     let kmin = (min as u64) ^ (1u64 << 63);
     let kmax = (max as u64) ^ (1u64 << 63);
     let mut top = 64 - (kmax - kmin).leading_zeros();
     let mut mk = kmin;
     loop {
-        let sh2 = top.saturating_sub(16);
+        let sh2 = top.saturating_sub(b1 + 8);
         mk = if sh2 == 0 { kmin } else { kmin & !((1u64 << sh2) - 1) };
         let t = 64 - (kmax - mk).leading_zeros();
         if t == top {
@@ -846,30 +849,30 @@ fn oop_msd(data: &mut [i64], scratch: &mut [u8], min: i64, max: i64) {
         }
         top = t;
     }
-    let sh1 = top.saturating_sub(8);
-    let mut c1 = [0usize; 256];
+    let sh1 = top.saturating_sub(b1);
+    let mut c1 = [0u32; 8192];
     for &x in data.iter() {
-        c1[(((((x as u64) ^ (1u64 << 63)) - mk) >> sh1) & 0xff) as usize] += 1;
+        c1[(((((x as u64) ^ (1u64 << 63)) - mk) >> sh1) as usize) & (nb - 1)] += 1;
     }
-    let mut o1 = [0usize; 256];
-    let mut acc = 0usize;
-    for b in 0..256 {
+    let mut o1 = [0u32; 8192];
+    let mut acc = 0u32;
+    for b in 0..nb {
         o1[b] = acc;
         acc += c1[b];
     }
     let mut w = o1;
     for &x in data.iter() {
-        let d = (((((x as u64) ^ (1u64 << 63)) - mk) >> sh1) & 0xff) as usize;
-        let p = w[d] * 8;
+        let d = (((((x as u64) ^ (1u64 << 63)) - mk) >> sh1) as usize) & (nb - 1);
+        let p = w[d] as usize * 8;
         w[d] += 1;
         s[p..p + 8].copy_from_slice(&x.to_le_bytes());
     }
-    let sh2 = top.saturating_sub(16);
+    let sh2 = top.saturating_sub(b1 + 8);
     let leaf = if sh2 == 0 { 0 } else { (1u64 << sh2) - 1 };
     let mut buf = [0i64; 4096];
-    for b in 0..256 {
-        let lo = o1[b];
-        let hi = lo + c1[b];
+    for b in 0..nb {
+        let lo = o1[b] as usize;
+        let hi = lo + c1[b] as usize;
         if hi == lo {
             continue;
         }
