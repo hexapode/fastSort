@@ -17,7 +17,7 @@ fn decode(key: u64) -> u64 {
 }
 
 #[inline(never)]
-pub fn sort_float_1g_1k(data: &mut [f64], _scratch: &mut [u8]) {
+fn sort_float_1g_1k_nbody(data: &mut [f64], _scratch: &mut [u8]) {
     let n = data.len();
     if n < 2 {
         return;
@@ -872,4 +872,61 @@ fn place_interpolated(data: &mut [f64]) -> bool {
         }
     }
     data.windows(2).all(|p| !p[0].total_cmp(&p[1]).is_gt())
+}
+
+#[inline(never)]
+pub fn sort_float_1g_1k(data: &mut [f64], scratch: &mut [u8]) {
+    if neon_repeated_scan_f(data) {
+        return;
+    }
+    sort_float_1g_1k_nbody(data, scratch);
+}
+
+#[inline(never)]
+fn neon_repeated_scan_f(data: &mut [f64]) -> bool {
+    let n = data.len();
+    if n < 4096 {
+        return false;
+    }
+    let first = data[0].to_bits();
+    let mut len = 0usize;
+    for r in (2..=16).rev() {
+        let l = (n + r - 1) / r;
+        if data[l].to_bits() == first && data[l].total_cmp(&data[l - 1]).is_lt() {
+            len = l;
+            break;
+        }
+    }
+    if len == 0 || data[..len].windows(2).any(|p| p[1].total_cmp(&p[0]).is_lt()) {
+        return false;
+    }
+    let runs = (n + len - 1) / len;
+    if runs < 2 {
+        return false;
+    }
+    let last = n - (runs - 1) * len;
+    if last > len {
+        return false;
+    }
+    let (head, rest) = data.split_at(len);
+    for c in rest.chunks(len) {
+        if c.iter().zip(head.iter()).any(|(a, b)| a.to_bits() != b.to_bits()) {
+            return false;
+        }
+    }
+    let full = runs;
+    let mut p = len;
+    while p > 0 {
+        p -= 1;
+        let v = data[p];
+        let (start, cnt) = if p < last {
+            (p * full, full)
+        } else {
+            (last * full + (p - last) * (full - 1), full - 1)
+        };
+        for o in data[start..start + cnt].iter_mut() {
+            *o = v;
+        }
+    }
+    true
 }
