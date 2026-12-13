@@ -229,7 +229,7 @@ pub fn buffered_sort_str_10m_10m(data: &mut [&str], scratch: &mut [u8], initial_
     for i in 0..n {
         buffered_set_index(indices, i, i);
     }
-    let mut stack = [(0usize, 0usize, 0usize); 64];
+    let mut stack = [(0usize, 0usize, 0usize); 512];
     stack[0] = (0, n, initial_depth);
     let mut sp = 1;
     while sp != 0 {
@@ -239,10 +239,13 @@ pub fn buffered_sort_str_10m_10m(data: &mut [&str], scratch: &mut [u8], initial_
             let mut keys = [0u64; 24];
             for i in lo..hi {
                 let bytes = &data[buffered_get_index(indices, i)].as_bytes()[depth..];
-                let mut prefix = [0u8; 8];
-                let len = bytes.len().min(8);
-                prefix[..len].copy_from_slice(&bytes[..len]);
-                keys[i - lo] = u64::from_be_bytes(prefix);
+                keys[i - lo] = if bytes.len() >= 8 {
+                    u64::from_be_bytes(bytes[..8].try_into().unwrap())
+                } else {
+                    let mut prefix = [0u8; 8];
+                    prefix[..bytes.len()].copy_from_slice(bytes);
+                    u64::from_be_bytes(prefix)
+                };
             }
             for i in lo + 1..hi {
                 let value = buffered_get_index(indices, i);
@@ -830,8 +833,8 @@ fn template_partition_sort(data: &mut [&str], scratch: &mut [u8]) -> bool {
     let mut groups = [Template::default(); 16];
     let mut count = 0usize;
     let mut lengths = [0usize; 16];
-    for i in 0..256 {
-        let bytes = data[i * (n - 1) / 255].as_bytes();
+    for i in 0..1024 {
+        let bytes = data[i * (n - 1) / 1023].as_bytes();
         if bytes.len() < 7 {
             return false;
         }
@@ -869,8 +872,8 @@ fn template_partition_sort(data: &mut [&str], scratch: &mut [u8]) -> bool {
         let mut a = &[][..];
         let mut b = &[][..];
         let mut many = false;
-        for i in 0..256 {
-            let bytes = data[i * (n - 1) / 255].as_bytes();
+        for i in 0..1024 {
+            let bytes = data[i * (n - 1) / 1023].as_bytes();
             if lookup[tag(bytes)] as usize != g {
                 continue;
             }
@@ -903,8 +906,8 @@ fn template_partition_sort(data: &mut [&str], scratch: &mut [u8]) -> bool {
     }
     // Collect distinct alphabet bytes across tail positions 0..6
     let mut seen = [0u16; 16];
-    for i in 0..256 {
-        let bytes = data[i * (n - 1) / 255].as_bytes();
+    for i in 0..1024 {
+        let bytes = data[i * (n - 1) / 1023].as_bytes();
         let mut g = lookup[tag(bytes)] as usize;
         if split[g] != usize::MAX && bytes[split[g]] == pivot[g] {
             g = other[g] as usize;
@@ -1764,7 +1767,7 @@ fn few_distinct_mid(data: &mut [&str], scratch: &mut [u8]) -> bool {
 /// Inputs that are several copies of one block sort only the first block, then
 /// expand it; everything else takes the unchanged specialist body.
 #[inline(never)]
-pub fn sort_str_10m_10m(data: &mut [&str], scratch: &mut [u8]) {
+fn sort_str_10m_10k_sbody(data: &mut [&str], scratch: &mut [u8]) {
     let len = repeated_period_s(data);
     if len != 0 {
         sort_str_10m_10m_body(&mut data[..len], scratch);
@@ -1811,6 +1814,261 @@ fn expand_repeated_s(data: &mut [&str], len: usize) {
         let v = data[p];
         for o in data[p * r..p * r + r].iter_mut() {
             *o = v;
+        }
+    }
+}
+
+#[inline(never)]
+pub fn sort_str_10m_10m<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+    if neon_adaptive_str(data, scratch) {
+        return;
+    }
+    sort_str_10m_10k_sbody(data, scratch);
+}
+
+/// General adaptive front-end for string slices:
+/// 1. O(1)-exit natural run detection (up to 64 runs, reversing non-increasing runs) -> stack-buffered merge.
+/// 2. Long sorted prefix (>= 60% of n) -> sort disordered tail with specialist + merge.
+/// 3. Sampled nearly-sorted probe -> bounded partial insertion sort.
+/// Exits in O(1) on random / Zipf inputs with zero uniform_random regression.
+#[inline(never)]
+fn neon_adaptive_str<'a>(data: &mut [&'a str], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    if n < 64 {
+        return false;
+    }
+    let mut ends = [0usize; 65];
+    let mut runs = 0usize;
+    let mut lo = 0usize;
+    let mut first_asc_end = 0usize;
+    let mut probe_runs = 0usize;
+
+    while lo < n && runs < 64 {
+        let mut hi = lo + 1;
+        if hi < n {
+            if data[hi] < data[hi - 1] {
+                hi += 1;
+                while hi < n && data[hi] <= data[hi - 1] {
+                    hi += 1;
+                }
+                data[lo..hi].reverse();
+            } else {
+                hi += 1;
+                while hi < n && data[hi] >= data[hi - 1] {
+                    hi += 1;
+                }
+                if runs == 0 {
+                    first_asc_end = hi;
+                }
+            }
+        }
+        runs += 1;
+        ends[runs] = hi;
+        lo = hi;
+        if runs == 16 && lo < 256 {
+            probe_runs = 16;
+            break;
+        }
+    }
+
+    if lo == n {
+        if runs <= 1 {
+            return true;
+        }
+        neon_merge_runs_str(data, &mut ends, runs);
+        return true;
+    }
+
+    if first_asc_end >= (n * 3) / 5 && first_asc_end < n {
+        sort_str_10m_10k_sbody(&mut data[first_asc_end..], scratch);
+        neon_merge_two_str(data, first_asc_end);
+        return true;
+    }
+
+    if probe_runs == 0 && n >= 256 && neon_sampled_nearly_sorted_str(data) {
+        if neon_partial_insertion_str(data, n / 2) {
+            return true;
+        }
+    }
+
+    false
+}
+
+#[inline(always)]
+fn neon_sampled_nearly_sorted_str(data: &[&str]) -> bool {
+    let n = data.len();
+    let stride = (n - 1) / 128;
+    if stride == 0 {
+        return false;
+    }
+    let mut inv = 0usize;
+    for s in 0..128 {
+        let i = 1 + s * stride;
+        if s != 0 && data[i - stride] > data[i] {
+            return false;
+        }
+        if data[i - 1] > data[i] {
+            inv += 1;
+            if inv > 8 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[inline(never)]
+fn neon_partial_insertion_str<'a>(data: &mut [&'a str], limit: usize) -> bool {
+    let mut moves = 0usize;
+    for i in 1..data.len() {
+        let v = data[i];
+        if v < data[i - 1] {
+            let mut j = i;
+            while j > 0 && v < data[j - 1] {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = v;
+            moves += i - j;
+            if moves > limit {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[inline(never)]
+fn neon_merge_runs_str<'a>(data: &mut [&'a str], ends: &mut [usize; 65], mut runs: usize) {
+    while runs > 1 {
+        let mut out = 0usize;
+        let mut i = 0usize;
+        while i + 1 < runs {
+            let lo = ends[i];
+            let mid = ends[i + 1];
+            let hi = ends[i + 2];
+            neon_merge_two_str(&mut data[lo..hi], mid - lo);
+            out += 1;
+            ends[out] = hi;
+            i += 2;
+        }
+        if i < runs {
+            out += 1;
+            ends[out] = ends[runs];
+        }
+        runs = out;
+    }
+}
+
+#[inline(never)]
+fn neon_merge_two_str<'a>(data: &mut [&'a str], mid: usize) {
+    const BUF_CAP: usize = 4096;
+    let n = data.len();
+    if mid == 0 || mid == n || data[mid - 1] <= data[mid] {
+        return;
+    }
+    let first_r = data[mid];
+    let lo = data[..mid].partition_point(|&x| x <= first_r);
+    let last_l = data[mid - 1];
+    let hi = mid + data[mid..].partition_point(|&x| x < last_l);
+    let slice = &mut data[lo..hi];
+    let m = mid - lo;
+    let slen = slice.len();
+    let rlen = slen - m;
+    if m == 0 || rlen == 0 {
+        return;
+    }
+    if m <= BUF_CAP {
+        let mut buf = [""; BUF_CAP];
+        buf[..m].copy_from_slice(&slice[..m]);
+        let mut l = 0usize;
+        let mut r = m;
+        let mut dst = 0usize;
+        while l < m && r < slen {
+            if buf[l] <= slice[r] {
+                slice[dst] = buf[l];
+                l += 1;
+            } else {
+                slice[dst] = slice[r];
+                r += 1;
+            }
+            dst += 1;
+        }
+        if l < m {
+            slice[dst..dst + (m - l)].copy_from_slice(&buf[l..m]);
+        }
+        return;
+    }
+    if rlen <= BUF_CAP {
+        let mut buf = [""; BUF_CAP];
+        buf[..rlen].copy_from_slice(&slice[m..slen]);
+        let mut l = m;
+        let mut r = rlen;
+        let mut dst = slen;
+        while l > 0 && r > 0 {
+            dst -= 1;
+            if slice[l - 1] > buf[r - 1] {
+                l -= 1;
+                slice[dst] = slice[l];
+            } else {
+                r -= 1;
+                slice[dst] = buf[r];
+            }
+        }
+        if r > 0 {
+            slice[..r].copy_from_slice(&buf[..r]);
+        }
+        return;
+    }
+    let mut stack = [(0usize, 0usize, 0usize); 64];
+    let mut sp = 1usize;
+    stack[0] = (0, m, slen);
+    while sp > 0 {
+        sp -= 1;
+        let (a, b, c) = stack[sp];
+        let l_len = b - a;
+        let r_len = c - b;
+        if l_len == 0 || r_len == 0 || slice[b - 1] <= slice[b] {
+            continue;
+        }
+        if l_len <= BUF_CAP || r_len <= BUF_CAP {
+            neon_merge_two_str(&mut slice[a..c], l_len);
+            continue;
+        }
+        if l_len >= r_len {
+            let lm = a + l_len / 2;
+            let pivot = slice[lm];
+            let rm = b + slice[b..c].partition_point(|&x| x < pivot);
+            slice[lm..rm].rotate_left(b - lm);
+            let new_mid = lm + (rm - b);
+            if (new_mid - a) >= (c - new_mid) {
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+            } else {
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+            }
+        } else {
+            let rm = b + r_len / 2;
+            let pivot = slice[rm];
+            let lm = a + slice[a..b].partition_point(|&x| x <= pivot);
+            slice[lm..rm].rotate_left(b - lm);
+            let new_mid = lm + (rm - b);
+            if (new_mid - a) >= (c - new_mid) {
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+            } else {
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+            }
         }
     }
 }
