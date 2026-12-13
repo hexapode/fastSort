@@ -1411,6 +1411,43 @@ fn merge_slice(left: &[i64], right: &[i64], dst: &mut [i64]) {
     let mut l = 0usize;
     let mut r = 0usize;
     let mut w = 0usize;
+    while l + 16 <= ln && r + 16 <= rn {
+        let lv = left[l];
+        let rv = right[r];
+        if left[l + 15] <= rv {
+            dst[w..w + 16].copy_from_slice(&left[l..l + 16]);
+            l += 16;
+            w += 16;
+        } else if right[r + 15] < lv {
+            dst[w..w + 16].copy_from_slice(&right[r..r + 16]);
+            r += 16;
+            w += 16;
+        } else if left[l + 7] <= rv {
+            dst[w..w + 8].copy_from_slice(&left[l..l + 8]);
+            l += 8;
+            w += 8;
+        } else if right[r + 7] < lv {
+            dst[w..w + 8].copy_from_slice(&right[r..r + 8]);
+            r += 8;
+            w += 8;
+        } else if left[l + 3] <= rv {
+            dst[w..w + 4].copy_from_slice(&left[l..l + 4]);
+            l += 4;
+            w += 4;
+        } else if right[r + 3] < lv {
+            dst[w..w + 4].copy_from_slice(&right[r..r + 4]);
+            r += 4;
+            w += 4;
+        } else if lv <= rv {
+            dst[w] = lv;
+            l += 1;
+            w += 1;
+        } else {
+            dst[w] = rv;
+            r += 1;
+            w += 1;
+        }
+    }
     while l + 8 <= ln && r + 8 <= rn {
         let lv = left[l];
         let rv = right[r];
