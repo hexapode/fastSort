@@ -1122,6 +1122,33 @@ fn neon_merge_two(data: &mut [i64], mid: usize) {
             let mut a = 0;
             let mut b = mid;
             let mut out = lo;
+            while a + 4 <= left_len && b + 4 <= hi {
+                let bv = buf[a];
+                let dv = data[b];
+                if buf[a + 3] <= dv {
+                    data[out] = bv;
+                    data[out + 1] = buf[a + 1];
+                    data[out + 2] = buf[a + 2];
+                    data[out + 3] = buf[a + 3];
+                    a += 4;
+                    out += 4;
+                } else if data[b + 3] < bv {
+                    data[out] = dv;
+                    data[out + 1] = data[b + 1];
+                    data[out + 2] = data[b + 2];
+                    data[out + 3] = data[b + 3];
+                    b += 4;
+                    out += 4;
+                } else if dv < bv {
+                    data[out] = dv;
+                    b += 1;
+                    out += 1;
+                } else {
+                    data[out] = bv;
+                    a += 1;
+                    out += 1;
+                }
+            }
             while a < left_len && b < hi {
                 if data[b] < buf[a] {
                     data[out] = data[b];
@@ -1142,6 +1169,33 @@ fn neon_merge_two(data: &mut [i64], mid: usize) {
             let mut a = mid;
             let mut b = right_len;
             let mut out = hi;
+            while a >= lo + 4 && b >= 4 {
+                let dv = data[a - 1];
+                let bv = buf[b - 1];
+                if data[a - 4] > bv {
+                    data[out - 1] = dv;
+                    data[out - 2] = data[a - 2];
+                    data[out - 3] = data[a - 3];
+                    data[out - 4] = data[a - 4];
+                    a -= 4;
+                    out -= 4;
+                } else if buf[b - 4] >= dv {
+                    data[out - 1] = bv;
+                    data[out - 2] = buf[b - 2];
+                    data[out - 3] = buf[b - 3];
+                    data[out - 4] = buf[b - 4];
+                    b -= 4;
+                    out -= 4;
+                } else if dv > bv {
+                    a -= 1;
+                    out -= 1;
+                    data[out] = dv;
+                } else {
+                    b -= 1;
+                    out -= 1;
+                    data[out] = bv;
+                }
+            }
             while a > lo && b > 0 {
                 out -= 1;
                 if data[a - 1] > buf[b - 1] {
