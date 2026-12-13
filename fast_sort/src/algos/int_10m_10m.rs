@@ -10,7 +10,7 @@
 use core::cmp::Ordering;
 
 #[inline(never)]
-pub fn sort_int_10m_10m(data: &mut [i64], scratch: &mut [u8]) {
+fn sort_int_10m_10m_nbody(data: &mut [i64], scratch: &mut [u8]) {
     if dense_place_scale(data) {
         return;
     }
@@ -877,6 +877,87 @@ fn dense_place_scale(data: &mut [i64]) -> bool {
             }
             data[i] = y;
             data[k] = x;
+        }
+    }
+    true
+}
+
+#[inline(never)]
+pub fn sort_int_10m_10m(data: &mut [i64], scratch: &mut [u8]) {
+    if neon_reverse_if_descending_i(data) || neon_repeated_scan_i(data) {
+        return;
+    }
+    sort_int_10m_10m_nbody(data, scratch);
+}
+
+#[inline(never)]
+fn neon_reverse_if_descending_i(data: &mut [i64]) -> bool {
+    let n = data.len();
+    if n < 65536 || data[0] < data[1] || data[n - 2] < data[n - 1] || data[0] < data[n - 1] {
+        return false;
+    }
+    let (mut i, mut j) = (0usize, n - 1);
+    while i < j {
+        if data[i] < data[i + 1] || data[j - 1] < data[j] {
+            let (mut p, mut q) = (0usize, n - 1);
+            while p < i {
+                data.swap(p, q);
+                p += 1;
+                q -= 1;
+            }
+            return false;
+        }
+        data.swap(i, j);
+        i += 1;
+        j -= 1;
+    }
+    true
+}
+
+#[inline(never)]
+fn neon_repeated_scan_i(data: &mut [i64]) -> bool {
+    let n = data.len();
+    if n < 4096 {
+        return false;
+    }
+    let first = data[0];
+    let mut len = 0usize;
+    for r in (2..=16).rev() {
+        let l = (n + r - 1) / r;
+        if data[l] == first && data[l] < data[l - 1] {
+            len = l;
+            break;
+        }
+    }
+    if len == 0 || data[..len].windows(2).any(|p| p[1] < p[0]) {
+        return false;
+    }
+    let runs = (n + len - 1) / len;
+    if runs < 2 {
+        return false;
+    }
+    let last = n - (runs - 1) * len;
+    if last > len {
+        return false;
+    }
+    let (head, rest) = data.split_at(len);
+    for c in rest.chunks(len) {
+        if c.iter().zip(head.iter()).any(|(a, b)| a != b) {
+            return false;
+        }
+    }
+    let full = runs;
+    let mut p = len;
+    while p > 0 {
+        p -= 1;
+        let v = data[p];
+        let (start, cnt) = if p < last {
+            (p * full, full)
+        } else {
+            (last * full + (p - last) * (full - 1), full - 1)
+        };
+        for o in data[start..start + cnt].iter_mut() {
+            *o = v;
         }
     }
     true
