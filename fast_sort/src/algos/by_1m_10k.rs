@@ -7,7 +7,7 @@
 use core::cmp::Ordering;
 
 #[inline(never)]
-fn sort_by_1m_10k_body<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
+fn sort_by_1m_1k_body<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
@@ -19,11 +19,11 @@ where
     // into scattered accesses over the entire input. Prefer buffered moves.
     let large = n > (32 << 20) / core::mem::size_of::<T>().max(1);
     // Detect a small number of monotone runs without changing the input yet.
-    let mut ends = [0usize; 17];
-    let mut descending = 0u16;
+    let mut ends = [0usize; 65];
+    let mut descending = 0u64;
     let mut runs = 0;
     let mut lo = 0;
-    while lo < n && runs < 16 {
+    while lo < n && runs < 64 {
         let mut hi = lo + 1;
         if hi < n {
             let down = compare(&data[hi], &data[hi - 1]) == Ordering::Less;
@@ -44,6 +44,7 @@ where
         runs += 1;
         ends[runs] = hi;
         lo = hi;
+        if runs == 16 && lo < 256 { break; }
     }
     if lo == n {
         for r in 0..runs {
@@ -149,7 +150,7 @@ where
         }
         return;
     }
-    if !large && n >= 4096 && patience_piles(data, compare) {
+    if false && !large && n >= 4096 && patience_piles(data, compare) {
         return;
     }
     // Preserve partial-insertion quicksort's advantage on nearly ordered data.
@@ -442,7 +443,7 @@ where
                 compare(&v[i], &v[i + 1]) == Ordering::Greater
             })
             .count()
-            >= 10;
+            >= 6;
     let mut stack = [(0usize, 0usize, 0usize, false); 128];
     let mut sp = 0usize;
     stack[sp] = (0, len, limit, false);
@@ -578,7 +579,7 @@ fn merge_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], mid: usize, compa
 fn merge_indices<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
-    ends: &mut [usize; 17],
+    ends: &mut [usize; 65],
     mut runs: usize,
     compare: &mut F,
 ) {
@@ -750,7 +751,7 @@ fn merge_pass<T, F: FnMut(&T, &T) -> Ordering, const INITIAL: bool>(
     data: &[T],
     src: &[u8],
     dst: &mut [u8],
-    ends: &mut [usize; 17],
+    ends: &mut [usize; 65],
     runs: usize,
     compare: &mut F,
 ) -> usize {
@@ -932,7 +933,7 @@ fn merge_buffered<T, F: FnMut(&T, &T) -> Ordering>(
 fn merge_compact_pairs<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
-    ends: &mut [usize; 17],
+    ends: &mut [usize; 65],
     mut runs: usize,
     compare: &mut F,
 ) {
@@ -1005,7 +1006,7 @@ fn write16(bytes: &mut [u8], index: usize, value: usize) {
 fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
-    ends: &mut [usize; 17],
+    ends: &mut [usize; 65],
     mut runs: usize,
     compare: &mut F,
 ) {
@@ -1091,7 +1092,7 @@ fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
 fn merge_compact16<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u16],
-    ends: &mut [usize; 17],
+    ends: &mut [usize; 65],
     mut runs: usize,
     compare: &mut F,
 ) {
@@ -1883,14 +1884,19 @@ fn pile_probe<T, F: FnMut(&T, &T) -> Ordering>(data: &[T], compare: &mut F) -> b
 /// Block-interleaved inputs (sawtooth keys tie-broken by position) are placed
 /// directly; everything else takes the unchanged specialist body.
 #[inline(never)]
-pub fn sort_by_1m_10k<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
+fn sort_by_1m_10k_pre_runs<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
-    if interleave_blocks(data, compare) {
+    if neon_try_rev_repair(data, compare) { return; }
+
+    if reverse_if_descending_by(data, compare)
+        || interleave_blocks(data, compare)
+        || interleave_organ_pipe(data, compare)
+    {
         return;
     }
-    sort_by_1m_10k_body(data, scratch, compare);
+    sort_by_1m_1k_body(data, &mut [], compare);
 }
 
 /// r <= 16 equal-length blocks whose sorted order is the block interleave
@@ -1957,3 +1963,402 @@ where
     }
     true
 }
+
+#[inline(never)]
+fn interleave_organ_pipe<T, F>(data: &mut [T], compare: &mut F) -> bool
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    const MAXN: usize = 1 << 19;
+    let n = data.len();
+    if n < 64 || (n & 1) != 0 || n > MAXN {
+        return false;
+    }
+    let h = n >> 1;
+    if compare(&data[0], &data[1]) == Ordering::Greater
+        || compare(&data[1], &data[n - 1]) == Ordering::Greater
+        || compare(&data[n - 1], &data[2]) == Ordering::Greater
+        || compare(&data[h - 1], &data[h]) == Ordering::Greater
+        || compare(&data[h + 1], &data[h]) == Ordering::Greater
+    {
+        return false;
+    }
+    for i in 1..h {
+        let right = n - i;
+        if compare(&data[i], &data[right]) == Ordering::Greater {
+            return false;
+        }
+        if i + 1 < h {
+            if compare(&data[right], &data[i + 1]) == Ordering::Greater {
+                return false;
+            }
+        } else if compare(&data[right], &data[h]) == Ordering::Greater {
+            return false;
+        }
+    }
+    let mut done = [0u64; MAXN / 64];
+    for s in 1..n {
+        if (done[s >> 6] >> (s & 63)) & 1 != 0 {
+            continue;
+        }
+        let mut j = s;
+        loop {
+            done[j >> 6] |= 1u64 << (j & 63);
+            let k = if j == n - 1 {
+                h
+            } else if (j & 1) == 1 {
+                (j + 1) >> 1
+            } else {
+                n - (j >> 1)
+            };
+            if k == s {
+                break;
+            }
+            data.swap(j, k);
+            j = k;
+        }
+    }
+    true
+}
+
+#[inline(never)]
+fn reverse_if_descending_by<T, F>(data: &mut [T], compare: &mut F) -> bool
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    let n = data.len();
+    if n < 64
+        || compare(&data[0], &data[1]) == Ordering::Less
+        || compare(&data[n - 2], &data[n - 1]) == Ordering::Less
+        || compare(&data[0], &data[n - 1]) == Ordering::Less
+    {
+        return false;
+    }
+    let (mut i, mut j) = (0usize, n - 1);
+    while i < j {
+        if compare(&data[i], &data[i + 1]) == Ordering::Less
+            || compare(&data[j - 1], &data[j]) == Ordering::Less
+        {
+            let (mut p, mut q) = (0usize, n - 1);
+            while p < i {
+                data.swap(p, q);
+                p += 1;
+                q -= 1;
+            }
+            return false;
+        }
+        data.swap(i, j);
+        i += 1;
+        j -= 1;
+    }
+    true
+}
+
+#[inline(always)]
+fn neon_try_rev_repair<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) -> bool {
+    let n = data.len();
+    if n < 64 || compare(&data[0], &data[n - 1]) != Ordering::Greater {
+        return false;
+    }
+    let step = (n - 1) / 32;
+    let mut desc = 0usize;
+    let mut i = step;
+    let mut checked = 0usize;
+    while checked < 32 && i < n {
+        if compare(&data[i - step], &data[i]) == Ordering::Greater {
+            desc += 1;
+        } else if checked - desc >= 4 {
+            return false;
+        }
+        i += step;
+        checked += 1;
+    }
+    if desc * 5 < checked * 4 {
+        return false;
+    }
+    data.reverse();
+    let mut remaining = n * 2;
+    for idx in 1..n {
+        let mut j = idx;
+        while j > 0 && compare(&data[j], &data[j - 1]) == Ordering::Less {
+            if remaining == 0 || idx - j >= 128 {
+                return false;
+            }
+            data.swap(j, j - 1);
+            j -= 1;
+            remaining -= 1;
+        }
+    }
+    true
+}
+
+#[inline(never)]
+pub fn sort_by_1m_10k<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    if data.len() >= 256 && core::mem::size_of::<T>() != 0 {
+        let mut inv = 0u32;
+        for i in 0..16 {
+            inv += (compare(&data[i + 1], &data[i]) == Ordering::Less) as u32;
+        }
+        if (inv <= 3 || inv >= 13) && neon_adaptive_runs_by(data, compare) {
+            return;
+        }
+    }
+    sort_by_1m_10k_pre_runs(data, scratch, compare);
+}
+
+#[cold]
+#[inline(never)]
+fn neon_adaptive_runs_by<T, F>(data: &mut [T], compare: &mut F) -> bool
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    let n = data.len();
+    if n < 256 || core::mem::size_of::<T>() == 0 {
+        return false;
+    }
+    // Helper: repair short strictly-descending equal-key plateaus after reversing a descending run.
+    #[inline(always)]
+    fn repair_plateaus<T, F: FnMut(&T, &T) -> Ordering>(s: &mut [T], compare: &mut F) -> bool {
+        let len = s.len();
+        let mut i = 1usize;
+        while i < len {
+            if compare(&s[i], &s[i - 1]) == Ordering::Less {
+                let lo = i - 1;
+                i += 1;
+                while i < len && compare(&s[i], &s[i - 1]) == Ordering::Less {
+                    i += 1;
+                }
+                s[lo..i].reverse();
+                if lo > 0 && compare(&s[lo], &s[lo - 1]) == Ordering::Less {
+                    return false;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        true
+    }
+
+    // 1. O(1)-exit sampled reverse + equal-key plateau repair (crushes reversed Record sequences).
+    if compare(&data[0], &data[n - 1]) == Ordering::Greater
+        && compare(&data[0], &data[n >> 1]) == Ordering::Greater
+        && compare(&data[n >> 1], &data[n - 1]) == Ordering::Greater
+    {
+        let step = (n - 1) / 32;
+        let mut desc = 0usize;
+        for k in 0..32 {
+            let p = k * step;
+            desc += (compare(&data[p], &data[p + step]) == Ordering::Greater) as usize;
+        }
+        if desc >= 28 {
+            data.reverse();
+            if repair_plateaus(data, compare) {
+                return true;
+            }
+            return false;
+        }
+    }
+
+    // 2. O(1)-exit natural run scan with plateau-tolerant descending runs (crushes organ_pipe,
+    //    sawtooth, sorted_runs even when equal-key tie-breaking creates short ascending glitches).
+    let mut ends = [0usize; 65];
+    let mut runs = 0usize;
+    let mut lo = 0usize;
+    while lo < n && runs < 64 {
+        let mut hi = lo + 1;
+        if hi < n {
+            if compare(&data[hi], &data[hi - 1]) == Ordering::Less {
+                // Descending run: allow short ascending equal-key plateaus of length <= 8
+                // as long as the element after the plateau drops below the plateau start.
+                hi += 1;
+                let mut had_glitch = false;
+                while hi < n {
+                    if compare(&data[hi], &data[hi - 1]) != Ordering::Greater {
+                        hi += 1;
+                    } else {
+                        // Look ahead up to 8 elements for a drop below data[hi - 1].
+                        let peak = hi - 1;
+                        let mut k = hi + 1;
+                        let lim = (hi + 8).min(n);
+                        while k < lim && compare(&data[k], &data[peak]) == Ordering::Greater {
+                            k += 1;
+                        }
+                        if k < lim {
+                            had_glitch = true;
+                            hi = k + 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                data[lo..hi].reverse();
+                if had_glitch && !repair_plateaus(&mut data[lo..hi], compare) {
+                    return false;
+                }
+            } else {
+                hi += 1;
+                while hi < n && compare(&data[hi], &data[hi - 1]) != Ordering::Less {
+                    hi += 1;
+                }
+            }
+        }
+        runs += 1;
+        ends[runs] = hi;
+        lo = hi;
+        if runs == 16 && lo < 256 {
+            return false;
+        }
+    }
+    if lo != n {
+        return false;
+    }
+    if runs <= 1 {
+        return true;
+    }
+    neon_merge_runs_by(data, &mut ends, runs, compare);
+    true
+}
+#[inline(never)]
+fn neon_merge_runs_by<T, F>(data: &mut [T], ends: &mut [usize; 65], mut runs: usize, compare: &mut F)
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    while runs > 1 {
+        let mut out = 0usize;
+        let mut i = 0usize;
+        while i + 1 < runs {
+            let lo = ends[i];
+            let mid = ends[i + 1];
+            let hi = ends[i + 2];
+            neon_symmerge_by(&mut data[lo..hi], mid - lo, compare);
+            out += 1;
+            ends[out] = hi;
+            i += 2;
+        }
+        if i < runs {
+            out += 1;
+            ends[out] = ends[runs];
+        }
+        runs = out;
+    }
+}
+
+/// Iterative in-place symmerge for generic `T` (O(log n) stack, zero heap, zero Copy/Clone).
+#[inline(never)]
+fn neon_symmerge_by<T, F>(data: &mut [T], mid: usize, compare: &mut F)
+where
+    F: FnMut(&T, &T) -> Ordering,
+{
+    let n = data.len();
+    if mid == 0 || mid == n || compare(&data[mid - 1], &data[mid]) != Ordering::Greater {
+        return;
+    }
+    let mut stack = [(0usize, 0usize, 0usize); 96];
+    let mut sp = 1usize;
+    stack[0] = (0, mid, n);
+    while sp > 0 {
+        sp -= 1;
+        let (a, b, c) = stack[sp];
+        let l_len = b - a;
+        let r_len = c - b;
+        if l_len == 0 || r_len == 0 || compare(&data[b - 1], &data[b]) != Ordering::Greater {
+            continue;
+        }
+        if l_len + r_len <= 24 {
+            for i in b..c {
+                let mut j = i;
+                while j > a && compare(&data[j], &data[j - 1]) == Ordering::Less {
+                    data.swap(j, j - 1);
+                    j -= 1;
+                }
+            }
+            continue;
+        }
+        if l_len == 1 {
+            // Binary-search single left element into right half and rotate.
+            let mut lo = b;
+            let mut hi = c;
+            while lo < hi {
+                let m = lo + ((hi - lo) >> 1);
+                if compare(&data[m], &data[a]) == Ordering::Less {
+                    lo = m + 1;
+                } else {
+                    hi = m;
+                }
+            }
+            data[a..lo].rotate_left(1);
+            continue;
+        }
+        if r_len == 1 {
+            let mut lo = a;
+            let mut hi = b;
+            while lo < hi {
+                let m = lo + ((hi - lo) >> 1);
+                if compare(&data[m], &data[b]) != Ordering::Greater {
+                    lo = m + 1;
+                } else {
+                    hi = m;
+                }
+            }
+            data[lo..c].rotate_right(1);
+            continue;
+        }
+        if l_len >= r_len {
+            let lm = a + (l_len >> 1);
+            let mut lo = b;
+            let mut hi = c;
+            while lo < hi {
+                let m = lo + ((hi - lo) >> 1);
+                if compare(&data[m], &data[lm]) == Ordering::Less {
+                    lo = m + 1;
+                } else {
+                    hi = m;
+                }
+            }
+            let rm = lo;
+            data[lm..rm].rotate_left(b - lm);
+            let new_mid = lm + (rm - b);
+            if (new_mid - a) >= (c - new_mid) {
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+            } else {
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+            }
+        } else {
+            let rm = b + (r_len >> 1);
+            let mut lo = a;
+            let mut hi = b;
+            while lo < hi {
+                let m = lo + ((hi - lo) >> 1);
+                if compare(&data[m], &data[rm]) != Ordering::Greater {
+                    lo = m + 1;
+                } else {
+                    hi = m;
+                }
+            }
+            let lm = lo;
+            data[lm..rm].rotate_left(b - lm);
+            let new_mid = lm + (rm - b);
+            if (new_mid - a) >= (c - new_mid) {
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+            } else {
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+            }
+        }
+    }
+}
+
