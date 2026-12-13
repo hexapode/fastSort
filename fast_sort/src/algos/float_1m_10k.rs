@@ -117,8 +117,10 @@ fn radix(data: &mut [f64], different: u64) {
     let mut pending = [(z, z, different); 4096];
     pending[0] = (0, data.len(), different);
     let mut used = 1;
-    let mut counts = [z; 2048];
-    let mut next = [z; 2048];
+    let z32 = z as u32;
+    let mut counts = [z32; 2048];
+    let mut next = [z32; 2048];
+    let mut buf = [data[0]; 1024];
     while used > 0 {
         used -= 1;
         let (base, limit, different) = pending[used];
@@ -141,36 +143,47 @@ fn radix(data: &mut [f64], different: u64) {
             counts[((value.to_bits() >> shift) & mask) as usize] += 1;
         }
 
-        let mut sum = 0;
+        let mut sum = 0u32;
         for b in 0..bins {
             next[b] = sum;
             sum += counts[b];
         }
-        let mut start = 0;
-        for b in 0..bins {
-            let end = start + counts[b];
-            while next[b] < end {
-                let pos = next[b];
-                let mut value = data[pos];
-                loop {
-                    let dest = ((value.to_bits() >> shift) & mask) as usize;
-                    let index = next[dest];
-                    next[dest] += 1;
-                    let displaced = data[index];
-                    data[index] = value;
-                    value = displaced;
-                    if dest == b {
-                        break;
+        if data.len() <= 1024 {
+            for &value in data.iter() {
+                let dest = ((value.to_bits() >> shift) & mask) as usize;
+                let idx = next[dest] as usize;
+                next[dest] = (idx + 1) as u32;
+                buf[idx] = value;
+            }
+            data.copy_from_slice(&buf[..data.len()]);
+        } else {
+            let mut start = 0u32;
+            for b in 0..bins {
+                let end = start + counts[b];
+                while next[b] < end {
+                    let pos = next[b] as usize;
+                    let mut value = data[pos];
+                    loop {
+                        let dest = ((value.to_bits() >> shift) & mask) as usize;
+                        let index = next[dest] as usize;
+                        next[dest] = (index + 1) as u32;
+                        let displaced = data[index];
+                        data[index] = value;
+                        value = displaced;
+                        if dest == b {
+                            break;
+                        }
                     }
                 }
+                start = end;
             }
-            start = end;
         }
         if shift == 0 {
             continue;
         }
-        let mut start = 0;
-        for &count in &counts[..bins] {
+        let mut start = 0usize;
+        for &count_u32 in &counts[..bins] {
+            let count = count_u32 as usize;
             let end = start + count;
             if count > 32 {
                 let bucket = &data[start..end];
