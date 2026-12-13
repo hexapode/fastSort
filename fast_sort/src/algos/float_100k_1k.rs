@@ -329,7 +329,7 @@ fn msd_stack_f(data: &mut [f64]) {
         return;
     }
 
-    let mut stack = [(0usize, 0usize, 0u64); 512];
+    let mut stack = [(0usize, 0usize, 0u64); 1024];
     stack[0] = (0, n, root_diff);
     let mut sp = 1usize;
 
@@ -352,6 +352,59 @@ fn msd_stack_f(data: &mut [f64]) {
             }
         }
         let highest = 63 - diff.leading_zeros();
+        if len >= 2048 && highest >= 10 {
+            let shift = highest - 10;
+            let next_diff = diff & !((0x7ffu64) << shift);
+            let mut counts = [0u16; 2048];
+            for &k in slice.iter() {
+                counts[((k >> shift) & 0x7ff) as usize] += 1;
+            }
+            let mut offsets = [0u16; 2048];
+            let mut sum = 0u16;
+            let mut non_empty = 0usize;
+            for b in 0..2048 {
+                let c = counts[b];
+                offsets[b] = sum;
+                sum += c;
+                if c > 0 {
+                    non_empty += 1;
+                }
+            }
+            if non_empty <= 1 {
+                if next_diff != 0 {
+                    stack[sp] = (lo, hi, next_diff);
+                    sp += 1;
+                }
+                continue;
+            }
+            let mut write = offsets;
+            for &k in slice.iter() {
+                let b = ((k >> shift) & 0x7ff) as usize;
+                let p = write[b] as usize;
+                write[b] = (p + 1) as u16;
+                buf[p] = k;
+            }
+            slice.copy_from_slice(&buf[..len]);
+            if next_diff == 0 {
+                continue;
+            }
+            for b in 0..2048 {
+                let c = counts[b] as usize;
+                if c > 1 {
+                    let st = lo + offsets[b] as usize;
+                    let en = st + c;
+                    if c <= 24 {
+                        insertion_u64(&mut keys[st..en]);
+                    } else if sp < stack.len() {
+                        stack[sp] = (st, en, if c > 256 { 0 } else { next_diff });
+                        sp += 1;
+                    } else {
+                        heapsort_u64(&mut keys[st..en]);
+                    }
+                }
+            }
+            continue;
+        }
         let shift = highest.saturating_sub(7);
         let next_diff = diff & !((0xffu64) << shift);
 
@@ -395,10 +448,11 @@ fn msd_stack_f(data: &mut [f64]) {
                 let en = st + c;
                 if c <= 24 {
                     insertion_u64(&mut keys[st..en]);
-                } else {
-                    // Pass 0 for large skewed buckets so we skip constant middle bits
+                } else if sp < stack.len() {
                     stack[sp] = (st, en, if c > 256 { 0 } else { next_diff });
                     sp += 1;
+                } else {
+                    heapsort_u64(&mut keys[st..en]);
                 }
             }
         }
@@ -441,6 +495,43 @@ fn insertion_f(data: &mut [f64]) {
 }
 
 #[inline(never)]
+#[inline(never)]
+fn heapsort_u64(data: &mut [u64]) {
+    let n = data.len();
+    if n < 2 { return; }
+    let mut start = n / 2;
+    while start > 0 {
+        start -= 1;
+        let mut root = start;
+        loop {
+            let left = 2 * root + 1;
+            if left >= n { break; }
+            let mut best = if data[left] > data[root] { left } else { root };
+            let right = left + 1;
+            if right < n && data[right] > data[best] { best = right; }
+            if best == root { break; }
+            data.swap(root, best);
+            root = best;
+        }
+    }
+    let mut end = n - 1;
+    while end > 0 {
+        data.swap(0, end);
+        let mut root = 0;
+        loop {
+            let left = 2 * root + 1;
+            if left >= end { break; }
+            let mut best = if data[left] > data[root] { left } else { root };
+            let right = left + 1;
+            if right < end && data[right] > data[best] { best = right; }
+            if best == root { break; }
+            data.swap(root, best);
+            root = best;
+        }
+        end -= 1;
+    }
+}
+
 fn heapsort_f(data: &mut [f64]) {
     let n = data.len();
     for start in (0..n / 2).rev() {
