@@ -8,9 +8,6 @@
 
 #[inline(never)]
 pub fn sort_int_10m_1m(data: &mut [i64], scratch: &mut [u8]) {
-    if repeated_scan_i(data) {
-        return;
-    }
     let n = data.len();
     if n < 2 {
         return;
@@ -90,6 +87,10 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
         insertion(data);
         return;
     }
+    if n >= 65536 && sample_has_dups(data) {
+        quicksort(data);
+        return;
+    }
     let mut min = data[0];
     let mut max = min;
     let first_key = (min as u64) ^ (1u64 << 63);
@@ -112,6 +113,10 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
     }
     if range < 16384 && n <= u32::MAX as usize {
         count_range_4lane(data, min, range as usize + 1);
+        return;
+    }
+    if diff.leading_zeros() < 24 && n >= (1 << 23) && n < (1 << 26) {
+        quicksort(data);
         return;
     }
     if n <= 24576 {
@@ -766,4 +771,147 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
     }
     bounds[runs] = n;
     repeated_runs_i(data, &bounds[..runs + 1])
+}
+
+#[inline(always)]
+fn qs_median3(v: &[i64], a: usize, b: usize, c: usize) -> usize {
+    let x = v[a] < v[b];
+    let y = v[a] < v[c];
+    if x == y {
+        let z = v[b] < v[c];
+        if z ^ x { c } else { b }
+    } else {
+        a
+    }
+}
+
+fn qs_median3_rec(v: &[i64], mut a: usize, mut b: usize, mut c: usize, n: usize) -> usize {
+    if n * 8 >= 64 {
+        let n8 = n / 8;
+        a = qs_median3_rec(v, a, a + n8 * 4, a + n8 * 7, n8);
+        b = qs_median3_rec(v, b, b + n8 * 4, b + n8 * 7, n8);
+        c = qs_median3_rec(v, c, c + n8 * 4, c + n8 * 7, n8);
+    }
+    qs_median3(v, a, b, c)
+}
+
+#[inline(always)]
+fn choose_pivot(v: &[i64]) -> usize {
+    let len = v.len();
+    let l8 = len / 8;
+    if len < 64 {
+        qs_median3(v, 0, l8 * 4, l8 * 7)
+    } else {
+        qs_median3_rec(v, 0, l8 * 4, l8 * 7, l8)
+    }
+}
+
+/// Branchless Lomuto: moves elements with `pred` to the front, returns their count.
+#[inline(always)]
+fn partition_lt(v: &mut [i64], pivot: i64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let less = x < pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += less as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn partition_le(v: &mut [i64], pivot: i64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let le = x <= pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += le as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn qs_insertion(v: &mut [i64]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && x < v[j - 1] {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+fn qs_heapsort(v: &mut [i64]) {
+    let n = v.len();
+    let sift = |v: &mut [i64], mut root: usize, end: usize| loop {
+        let mut child = 2 * root + 1;
+        if child >= end { break; }
+        if child + 1 < end && v[child] < v[child + 1] { child += 1; }
+        if v[root] >= v[child] { break; }
+        v.swap(root, child);
+        root = child;
+    };
+    for i in (0..n / 2).rev() { sift(v, i, n); }
+    for end in (1..n).rev() { v.swap(0, end); sift(v, 0, end); }
+}
+
+fn qs(mut v: &mut [i64], mut ancestor: Option<i64>, mut limit: u32) {
+    loop {
+        let n = v.len();
+        if n <= 20 {
+            qs_insertion(v);
+            return;
+        }
+        if limit == 0 {
+            qs_heapsort(v);
+            return;
+        }
+        limit -= 1;
+        let pidx = choose_pivot(v);
+        let pivot = v[pidx];
+        v.swap(0, pidx);
+        if let Some(a) = ancestor {
+            if !(a < pivot) {
+                let le = partition_le(&mut v[1..], pivot);
+                let rest = core::mem::take(&mut v);
+                v = &mut rest[le + 1..];
+                ancestor = None;
+                continue;
+            }
+        }
+        let mid = partition_lt(&mut v[1..], pivot);
+        v.swap(0, mid);
+        let rest = core::mem::take(&mut v);
+        let (left, right) = rest.split_at_mut(mid);
+        qs(left, ancestor, limit);
+        ancestor = Some(pivot);
+        v = &mut right[1..];
+    }
+}
+
+fn quicksort(v: &mut [i64]) {
+    let limit = 2 * (usize::BITS - v.len().leading_zeros());
+    qs(v, None, limit);
+}
+
+/// Sample 512 keys; true if any value repeats (duplicate-heavy inputs go to quicksort).
+#[inline(never)]
+fn sample_has_dups(data: &[i64]) -> bool {
+    let n = data.len();
+    let mut s = [0i64; 512];
+    let step = n / 512;
+    for k in 0..512 {
+        s[k] = data[k * step + (k * 7919) % step.max(1)];
+    }
+    qs_insertion(&mut s);
+    let mut d = 0;
+    for k in 1..512 {
+        d += (s[k] == s[k - 1]) as usize;
+    }
+    d >= 2
 }
