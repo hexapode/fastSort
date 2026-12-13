@@ -172,7 +172,7 @@ fn radix(data: &mut [f64], different: u64) {
         let mut start = 0;
         for &count in &counts[..bins] {
             let end = start + count;
-            if count > 1 {
+            if count > 32 {
                 let bucket = &data[start..end];
                 let first = bucket[0].to_bits();
                 let mut diff = 0;
@@ -187,6 +187,8 @@ fn radix(data: &mut [f64], different: u64) {
                         heap_keys(&mut data[start..end]);
                     }
                 }
+            } else if count > 1 {
+                small_sort(&mut data[start..end]);
             }
             start = end;
         }
