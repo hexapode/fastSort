@@ -7,7 +7,7 @@
 use core::cmp::Ordering;
 
 #[inline(never)]
-fn sort_by_1m_100k_body<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
+fn sort_by_1m_1k_body<T, F>(data: &mut [T], scratch: &mut [u8], compare: &mut F)
 where
     F: FnMut(&T, &T) -> Ordering,
 {
@@ -51,16 +51,12 @@ where
                 data[ends[r]..ends[r + 1]].reverse();
             }
         }
-        if runs > 1 && !large && n <= u16::MAX as usize && scratch.len() / 2 >= n {
-            if runs > 2 && n <= 32768 {
-                // u16 indices on the stack index directly instead of
-                // decoding byte pairs from scratch on every access.
-                let z = n as u16;
-                let mut stack_buf = [z; 49152];
-                merge_compact16(data, &mut stack_buf, &mut ends, runs, compare);
-                return;
-            }
-            merge_compact(data, scratch, &mut ends, runs, compare);
+        if runs > 1 && !large && n <= 32768 {
+            // Three bytes per record keeps several runs on the single-permutation
+            // path instead of permuting the records after every merge level.
+            let z = n as u16;
+            let mut stack_buf = [z; 49152];
+            merge_compact16(data, &mut stack_buf, &mut ends, runs, compare);
             return;
         }
         if runs > 1
@@ -132,11 +128,12 @@ where
     if descending & 1 == 0 && ends[1] > n / 2 {
         let mid = ends[1];
         pdqsort_by(&mut data[mid..], compare);
-        if !large && n <= u16::MAX as usize && scratch.len() / 2 >= n {
+        if !large && n <= 32768 {
+            let mut stack_buf = [0u8; 65536];
             ends[0] = 0;
             ends[1] = mid;
             ends[2] = n;
-            merge_compact(data, scratch, &mut ends, 2, compare);
+            merge_compact(data, &mut stack_buf, &mut ends, 2, compare);
         } else if large && mid > 512 {
             let (buffer, rest) = data.split_at_mut(512);
             merge_buffered(rest, mid - 512, buffer, compare);
@@ -464,14 +461,7 @@ where
                 heapsort_by(&mut v[lo..hi], compare);
                 break;
             }
-            if random
-                && slen <= 512
-                && (0..8).filter(|&k| {
-                    let i = lo + k * slen / 8;
-                    compare(&v[i], &v[i + 1]) == Ordering::Greater
-                }).count() >= 3
-                && indirect(&mut v[lo..hi], compare)
-            {
+            if random && slen <= 512 && try_indirect(&mut v[lo..hi], compare) {
                 break;
             }
 
@@ -1097,6 +1087,88 @@ fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
     }
 }
 
+#[inline(always)]
+fn merge_compact16<T, F: FnMut(&T, &T) -> Ordering>(
+    data: &mut [T],
+    scratch: &mut [u16],
+    ends: &mut [usize; 17],
+    mut runs: usize,
+    compare: &mut F,
+) {
+    let n = data.len();
+    let (indices, spare) = scratch.split_at_mut(n);
+    for i in 0..n {
+        indices[i] = i as u16;
+    }
+    while runs > 1 {
+        let (mut out, mut r, mut lo) = (0, 0, 0);
+        while r + 1 < runs {
+            let mid = ends[r + 1];
+            let hi = ends[r + 2];
+            if mid - lo <= hi - mid {
+                let len = mid - lo;
+                spare[..len].copy_from_slice(&indices[lo..mid]);
+                let (mut a, mut b, mut dest) = (0, mid, lo);
+                while a < len && b < hi {
+                    let x = spare[a] as usize;
+                    let y = indices[b] as usize;
+                    let take_left = compare(&data[x], &data[y]) != Ordering::Greater;
+                    indices[dest] = (if take_left { x } else { y }) as u16;
+                    a += take_left as usize;
+                    b += (!take_left) as usize;
+                    dest += 1;
+                }
+                while a < len {
+                    indices[dest] = spare[a];
+                    a += 1;
+                    dest += 1;
+                }
+            } else {
+                let len = hi - mid;
+                spare[..len].copy_from_slice(&indices[mid..hi]);
+                let (mut a, mut b, mut dest) = (mid, len, hi);
+                while a > lo && b > 0 {
+                    let x = indices[a - 1] as usize;
+                    let y = spare[b - 1] as usize;
+                    dest -= 1;
+                    let take_left = compare(&data[x], &data[y]) == Ordering::Greater;
+                    indices[dest] = (if take_left { x } else { y }) as u16;
+                    a -= take_left as usize;
+                    b -= (!take_left) as usize;
+                }
+                while b > 0 {
+                    b -= 1;
+                    dest -= 1;
+                    indices[dest] = spare[b];
+                }
+            }
+            out += 1;
+            ends[out] = hi;
+            lo = hi;
+            r += 2;
+        }
+        if r < runs {
+            out += 1;
+            ends[out] = n;
+        }
+        runs = out;
+    }
+    for i in 0..n {
+        let mut current = i;
+        let mut next = indices[current] as usize;
+        if next == i {
+            continue;
+        }
+        while next != i {
+            data.swap(current, next);
+            indices[current] = current as u16;
+            current = next;
+            next = indices[current] as usize;
+        }
+        indices[current] = current as u16;
+    }
+}
+
 #[inline(never)]
 fn order_refs<T, F: FnMut(&T, &T) -> Ordering>(refs: &mut [&T; 16], n: usize, compare: &mut F) {
     // Comparator schedules: https://bertdobbelaere.github.io/sorting_networks.html
@@ -1616,6 +1688,19 @@ fn apply_indices<T>(data: &mut [T], indices: &mut [u16; 512]) {
     }
 }
 
+#[inline(never)]
+fn try_indirect<T, F: FnMut(&T, &T) -> Ordering>(v: &mut [T], compare: &mut F) -> bool {
+    let slen = v.len();
+    (0..8)
+        .filter(|&k| {
+            let i = k * slen / 8;
+            compare(&v[i], &v[i + 1]) == Ordering::Greater
+        })
+        .count()
+        >= 3
+        && indirect(v, compare)
+}
+
 // Inputs that split into at most 16 nondecreasing subsequences (few distinct
 // keys with ordered tie-breaks, lightly perturbed orders): deal each record
 // onto the pile with the greatest top not above it (binary search over at
@@ -1756,88 +1841,6 @@ fn pile_probe<T, F: FnMut(&T, &T) -> Ordering>(data: &[T], compare: &mut F) -> b
     piles >= 12
 }
 
-#[inline(always)]
-fn merge_compact16<T, F: FnMut(&T, &T) -> Ordering>(
-    data: &mut [T],
-    scratch: &mut [u16],
-    ends: &mut [usize; 17],
-    mut runs: usize,
-    compare: &mut F,
-) {
-    let n = data.len();
-    let (indices, spare) = scratch.split_at_mut(n);
-    for i in 0..n {
-        indices[i] = i as u16;
-    }
-    while runs > 1 {
-        let (mut out, mut r, mut lo) = (0, 0, 0);
-        while r + 1 < runs {
-            let mid = ends[r + 1];
-            let hi = ends[r + 2];
-            if mid - lo <= hi - mid {
-                let len = mid - lo;
-                spare[..len].copy_from_slice(&indices[lo..mid]);
-                let (mut a, mut b, mut dest) = (0, mid, lo);
-                while a < len && b < hi {
-                    let x = spare[a] as usize;
-                    let y = indices[b] as usize;
-                    let take_left = compare(&data[x], &data[y]) != Ordering::Greater;
-                    indices[dest] = (if take_left { x } else { y }) as u16;
-                    a += take_left as usize;
-                    b += (!take_left) as usize;
-                    dest += 1;
-                }
-                while a < len {
-                    indices[dest] = spare[a];
-                    a += 1;
-                    dest += 1;
-                }
-            } else {
-                let len = hi - mid;
-                spare[..len].copy_from_slice(&indices[mid..hi]);
-                let (mut a, mut b, mut dest) = (mid, len, hi);
-                while a > lo && b > 0 {
-                    let x = indices[a - 1] as usize;
-                    let y = spare[b - 1] as usize;
-                    dest -= 1;
-                    let take_left = compare(&data[x], &data[y]) == Ordering::Greater;
-                    indices[dest] = (if take_left { x } else { y }) as u16;
-                    a -= take_left as usize;
-                    b -= (!take_left) as usize;
-                }
-                while b > 0 {
-                    b -= 1;
-                    dest -= 1;
-                    indices[dest] = spare[b];
-                }
-            }
-            out += 1;
-            ends[out] = hi;
-            lo = hi;
-            r += 2;
-        }
-        if r < runs {
-            out += 1;
-            ends[out] = n;
-        }
-        runs = out;
-    }
-    for i in 0..n {
-        let mut current = i;
-        let mut next = indices[current] as usize;
-        if next == i {
-            continue;
-        }
-        while next != i {
-            data.swap(current, next);
-            indices[current] = current as u16;
-            current = next;
-            next = indices[current] as usize;
-        }
-        indices[current] = current as u16;
-    }
-}
-
 /// Block-interleaved inputs (sawtooth keys tie-broken by position) are placed
 /// directly; everything else takes the unchanged specialist body.
 #[inline(never)]
@@ -1848,7 +1851,7 @@ where
     if interleave_blocks(data, compare) {
         return;
     }
-    sort_by_1m_100k_body(data, scratch, compare);
+    sort_by_1m_1k_body(data, scratch, compare);
 }
 
 /// r <= 16 equal-length blocks whose sorted order is the block interleave
