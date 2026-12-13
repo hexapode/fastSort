@@ -2074,6 +2074,9 @@ fn neon_merge_two_str<'a>(data: &mut [&'a str], mid: usize) {
 }
 
 pub fn sort_str_10m_1m<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+    if nsl_try(data) {
+        return;
+    }
     if brp_try(data, scratch, sort_str_10m_1m_brp) {
         return;
     }
@@ -2208,6 +2211,59 @@ fn brp_try<'a>(data: &mut [&'a str], scratch: &mut [u8], body: fn(&mut [&'a str]
         ne -= 1;
         w -= 1;
         data[w] = ex[ne];
+    }
+    true
+}
+
+/// Nearly sorted inputs (a few short-range swaps): 255 sampled adjacent pairs
+/// must show <= 24 descents (not all in the last quarter), then a straight
+/// insertion sort runs while it has moved at most 2i + 4096 references by
+/// position i. Past that it stops; the slice is still a permutation of
+/// the input and the regular sort takes over.
+#[inline(never)]
+fn nsl_try(data: &mut [&str]) -> bool {
+    let n = data.len();
+    if n < 4096 {
+        return false;
+    }
+    let step = (n - 1) / 256;
+    let mut desc = 0usize;
+    let mut head = 0usize;
+    for k in 0..255 {
+        let i = k * step;
+        let d = (data[i] > data[i + 1]) as usize;
+        desc += d;
+        if k < 192 {
+            head += d;
+        }
+    }
+    // Descents only in the last quarter: a sorted run with an appended tail.
+    if desc > 24 || head == 0 {
+        return false;
+    }
+    nsl_insert(data)
+}
+
+#[cold]
+#[inline(never)]
+fn nsl_insert(data: &mut [&str]) -> bool {
+    let n = data.len();
+    let mut moves = 0usize;
+    for i in 1..n {
+        let x = data[i];
+        if x < data[i - 1] {
+            let mut j = i;
+            while j > 0 && data[j - 1] > x {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            moves += i - j;
+            // Local disorder costs O(1) moves per position; a far-reaching tail does not.
+            if moves > 2 * i + 4096 {
+                return false;
+            }
+        }
     }
     true
 }
