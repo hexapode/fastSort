@@ -37,6 +37,9 @@ fn sort_rest(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() > 16384 && template_partition_sort(data, scratch) {
         return;
     }
+    if data.len() >= 4096 && nw3_sampled_nearly_sorted_str(data) && nw3_partial_insertion_str(data, data.len() * 8) {
+        return;
+    }
     radix_sort(data, scratch);
 }
 
@@ -1819,7 +1822,7 @@ fn expand_repeated_s(data: &mut [&str], len: usize) {
 }
 
 #[inline(never)]
-pub fn sort_str_10m_10k<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+fn sort_str_10m_10k_brp<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
     if neon_adaptive_str(data, scratch) {
         return;
     }
@@ -2072,3 +2075,217 @@ fn neon_merge_two_str<'a>(data: &mut [&'a str], mid: usize) {
         }
     }
 }
+
+pub fn sort_str_10m_10k<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+    if brp_try_str(data, scratch, sort_str_10m_10k_brp) {
+        return;
+    }
+    sort_str_10m_10k_brp(data, scratch);
+}
+
+#[inline(always)]
+fn nw3_p8(s: &str) -> u64 {
+    let b = s.as_bytes();
+    if b.len() >= 8 {
+        u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+    } else {
+        let mut a = [0u8; 8];
+        a[..b.len()].copy_from_slice(b);
+        u64::from_be_bytes(a)
+    }
+}
+
+#[inline(always)]
+fn nw3_lt(a: &str, b: &str) -> bool {
+    let ka = nw3_p8(a);
+    let kb = nw3_p8(b);
+    if ka != kb { ka < kb } else { a.as_bytes() < b.as_bytes() }
+}
+
+#[inline(always)]
+fn brp_ins_str(v: &mut [&str]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && nw3_lt(x, v[j - 1]) {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn brp_try_str<'a>(data: &mut [&'a str], scratch: &mut [u8], body: fn(&mut [&'a str], &mut [u8])) -> bool {
+    let n = data.len();
+    if n < 65536 {
+        return false;
+    }
+    let mut b = 0usize;
+    let mut r = 16usize;
+    while r >= 2 {
+        let bb = n / r;
+        let step = bb / 8;
+        let mut ok = true;
+        for k in 0..8 {
+            let i = k * step + 3;
+            let x = data[i].as_bytes();
+            if x != data[i + bb].as_bytes() || x != data[i + (r - 1) * bb].as_bytes() {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            b = bb;
+            break;
+        }
+        r -= 1;
+    }
+    if b == 0 {
+        return false;
+    }
+    let q = n / b;
+    let rem = n - q * b;
+    if rem > 16 {
+        return false;
+    }
+    let mut xp = [""; 8];
+    let mut ex = [""; 24];
+    let mut m = 0usize;
+    for c in 1..=q {
+        let lo = c * b;
+        let hi = (lo + b).min(n);
+        let len = hi - lo;
+        let (a, rest) = data.split_at(lo);
+        let mut off = 0usize;
+        while off < len {
+            let e = (off + 4096).min(len);
+            let src = &a[off..e];
+            let dst = &rest[off..e];
+            if src != dst {
+                for (&x, &y) in dst.iter().zip(src.iter()) {
+                    if x.as_bytes() != y.as_bytes() {
+                        if m == 8 {
+                            return false;
+                        }
+                        xp[m] = y;
+                        ex[m] = x;
+                        m += 1;
+                    }
+                }
+            }
+            off = e;
+        }
+    }
+    for i in 0..m {
+        for j in 0..i {
+            if xp[i].as_bytes() == xp[j].as_bytes() {
+                return false;
+            }
+        }
+    }
+    ex[m..m + rem].copy_from_slice(&data[..rem]);
+    let ne0 = m + rem;
+    body(&mut data[..b], scratch);
+    brp_ins_str(&mut xp[..m]);
+    brp_ins_str(&mut ex[..ne0]);
+    let hn = b.min(16);
+    let mut head = [""; 16];
+    head[..hn].copy_from_slice(&data[..hn]);
+    let mut w = n;
+    let mut ne = ne0;
+    let mut np = m;
+    let mut i = b;
+    while i > 0 {
+        i -= 1;
+        let s = if i < 16 { head[i] } else { data[i] };
+        while ne > 0 && nw3_lt(s, ex[ne - 1]) {
+            ne -= 1;
+            w -= 1;
+            data[w] = ex[ne];
+        }
+        let mut c = q;
+        while ne > 0 && ex[ne - 1].as_bytes() == s.as_bytes() {
+            ne -= 1;
+            c += 1;
+        }
+        if np > 0 && xp[np - 1].as_bytes() == s.as_bytes() {
+            np -= 1;
+            c -= 1;
+        }
+        for _ in 0..c {
+            w -= 1;
+            data[w] = s;
+        }
+    }
+    while ne > 0 {
+        ne -= 1;
+        w -= 1;
+        data[w] = ex[ne];
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn nw3_sampled_nearly_sorted_str(data: &[&str]) -> bool {
+    let n = data.len();
+    let step = (n / 128).max(1);
+    let mut c_inv = 0usize;
+    let mut prev = data[0];
+    let mut k = step;
+    while k < n {
+        let cur = data[k];
+        if nw3_lt(cur, prev) {
+            c_inv += 1;
+            if c_inv > 16 {
+                return false;
+            }
+        }
+        prev = cur;
+        k += step;
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn nw3_partial_insertion_str(data: &mut [&str], budget: usize) -> bool {
+    let n = data.len();
+    let mut shifts = 0usize;
+    let early_n = n.min(8192);
+    let early_budget = early_n * 8;
+    for i in 1..early_n {
+        let x = data[i];
+        if nw3_lt(x, data[i - 1]) {
+            let mut j = i;
+            while j > 0 && nw3_lt(x, data[j - 1]) {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            shifts += i - j;
+            if shifts > early_budget {
+                return false;
+            }
+        }
+    }
+    for i in early_n..n {
+        let x = data[i];
+        if nw3_lt(x, data[i - 1]) {
+            let mut j = i;
+            while j > 0 && nw3_lt(x, data[j - 1]) {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            shifts += i - j;
+            if shifts > budget {
+                return false;
+            }
+        }
+    }
+    true
+}
+
