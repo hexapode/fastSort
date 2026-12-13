@@ -229,7 +229,7 @@ pub fn buffered_sort_str_10m_100k(data: &mut [&str], scratch: &mut [u8], initial
     for i in 0..n {
         buffered_set_index(indices, i, i);
     }
-    let mut stack = [(0usize, 0usize, 0usize); 64];
+    let mut stack = [(0usize, 0usize, 0usize); 512];
     stack[0] = (0, n, initial_depth);
     let mut sp = 1;
     while sp != 0 {
@@ -239,10 +239,13 @@ pub fn buffered_sort_str_10m_100k(data: &mut [&str], scratch: &mut [u8], initial
             let mut keys = [0u64; 24];
             for i in lo..hi {
                 let bytes = &data[buffered_get_index(indices, i)].as_bytes()[depth..];
-                let mut prefix = [0u8; 8];
-                let len = bytes.len().min(8);
-                prefix[..len].copy_from_slice(&bytes[..len]);
-                keys[i - lo] = u64::from_be_bytes(prefix);
+                keys[i - lo] = if bytes.len() >= 8 {
+                    u64::from_be_bytes(bytes[..8].try_into().unwrap())
+                } else {
+                    let mut prefix = [0u8; 8];
+                    prefix[..bytes.len()].copy_from_slice(bytes);
+                    u64::from_be_bytes(prefix)
+                };
             }
             for i in lo + 1..hi {
                 let value = buffered_get_index(indices, i);
@@ -1764,7 +1767,7 @@ fn few_distinct_mid(data: &mut [&str], scratch: &mut [u8]) -> bool {
 /// Inputs that are several copies of one block sort only the first block, then
 /// expand it; everything else takes the unchanged specialist body.
 #[inline(never)]
-fn sort_str_10m_100k_sbody(data: &mut [&str], scratch: &mut [u8]) {
+fn sort_str_10m_10k_sbody(data: &mut [&str], scratch: &mut [u8]) {
     let len = repeated_period_s(data);
     if len != 0 {
         sort_str_10m_100k_body(&mut data[..len], scratch);
@@ -1820,7 +1823,7 @@ pub fn sort_str_10m_100k<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
     if neon_adaptive_str(data, scratch) {
         return;
     }
-    sort_str_10m_100k_sbody(data, scratch);
+    sort_str_10m_10k_sbody(data, scratch);
 }
 
 /// General adaptive front-end for string slices:
@@ -1877,7 +1880,7 @@ fn neon_adaptive_str<'a>(data: &mut [&'a str], scratch: &mut [u8]) -> bool {
     }
 
     if first_asc_end >= (n * 3) / 5 && first_asc_end < n {
-        sort_str_10m_100k_sbody(&mut data[first_asc_end..], scratch);
+        sort_str_10m_10k_sbody(&mut data[first_asc_end..], scratch);
         neon_merge_two_str(data, first_asc_end);
         return true;
     }
