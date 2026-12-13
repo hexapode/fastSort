@@ -1318,13 +1318,25 @@ fn neon_merge_two_str<'a>(data: &mut [&'a str], mid: usize) {
             let bv = buf[l];
             let sv = slice[r];
             if buf[l + 7] <= sv {
-                slice[dst..dst + 8].copy_from_slice(&buf[l..l + 8]);
-                l += 8;
-                dst += 8;
+                if l + 16 <= m && buf[l + 15] <= sv {
+                    slice[dst..dst + 16].copy_from_slice(&buf[l..l + 16]);
+                    l += 16;
+                    dst += 16;
+                } else {
+                    slice[dst..dst + 8].copy_from_slice(&buf[l..l + 8]);
+                    l += 8;
+                    dst += 8;
+                }
             } else if slice[r + 7] < bv {
-                slice.copy_within(r..r + 8, dst);
-                r += 8;
-                dst += 8;
+                if r + 16 <= slen && slice[r + 15] < bv {
+                    slice.copy_within(r..r + 16, dst);
+                    r += 16;
+                    dst += 16;
+                } else {
+                    slice.copy_within(r..r + 8, dst);
+                    r += 8;
+                    dst += 8;
+                }
             } else if buf[l + 3] <= sv {
                 slice[dst..dst + 4].copy_from_slice(&buf[l..l + 4]);
                 l += 4;
@@ -1395,13 +1407,25 @@ fn neon_merge_two_str<'a>(data: &mut [&'a str], mid: usize) {
             let sv = slice[l - 1];
             let bv = buf[r - 1];
             if slice[l - 8] > bv {
-                slice.copy_within(l - 8..l, dst - 8);
-                l -= 8;
-                dst -= 8;
+                if l >= 16 && slice[l - 16] > bv {
+                    slice.copy_within(l - 16..l, dst - 16);
+                    l -= 16;
+                    dst -= 16;
+                } else {
+                    slice.copy_within(l - 8..l, dst - 8);
+                    l -= 8;
+                    dst -= 8;
+                }
             } else if buf[r - 8] >= sv {
-                slice[dst - 8..dst].copy_from_slice(&buf[r - 8..r]);
-                r -= 8;
-                dst -= 8;
+                if r >= 16 && buf[r - 16] >= sv {
+                    slice[dst - 16..dst].copy_from_slice(&buf[r - 16..r]);
+                    r -= 16;
+                    dst -= 16;
+                } else {
+                    slice[dst - 8..dst].copy_from_slice(&buf[r - 8..r]);
+                    r -= 8;
+                    dst -= 8;
+                }
             } else if slice[l - 4] > bv {
                 slice.copy_within(l - 4..l, dst - 4);
                 l -= 4;
