@@ -6,7 +6,7 @@
 //!   (O(n) worst-case; immune to NaN/inf/log-uniform/skewed bucket collisions).
 
 #[inline(never)]
-pub fn sort_float_100k_10k(data: &mut [f64], _scratch: &mut [u8]) {
+fn sort_float_100k_10k_nfu(data: &mut [f64], _scratch: &mut [u8]) {
     let n = data.len();
     if n < 2 {
         return;
@@ -436,3 +436,137 @@ fn sift_down_f(data: &mut [f64], mut root: usize, end: usize) {
         root = best;
     }
 }
+
+#[inline(never)]
+pub fn sort_float_100k_10k(data: &mut [f64], scratch: &mut [u8]) {
+    if nfu_try(data, scratch, sort_float_100k_10k_nfu) {
+        return;
+    }
+    sort_float_100k_10k_nfu(data, scratch);
+}
+
+#[inline(always)]
+fn nfu_enc(bits: u64) -> u64 {
+    bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn nfu_dec(key: u64) -> u64 {
+    key ^ ((key >> 63).wrapping_sub(1) | (1u64 << 63))
+}
+
+/// Few distinct keys followed by a short tail of fresh values: count the
+/// prefix in a tiny hash table (read-only until it is known to apply), sort
+/// only the tail, then merge the counted keys with it.
+#[cold]
+#[inline(never)]
+fn nfu_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])) -> bool {
+    let n = data.len();
+    if n < 4096 {
+        return false;
+    }
+    let mut keys = [0u64; 128];
+    let mut cnt = [0usize; 128];
+    let mut used = 0usize;
+    let mut p = n;
+    let mut last_k = nfu_enc(data[0].to_bits());
+    let mut last_s = usize::MAX;
+    // Cheap gates first: a head of few keys, and a tail of fresh ones.
+    for (i, x) in data[..4096].iter().enumerate() {
+        let k = nfu_enc(x.to_bits());
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        while cnt[s] != 0 && keys[s] != k {
+            s = (s + 1) & 127;
+        }
+        if cnt[s] == 0 {
+            if used == 64 {
+                return false;
+            }
+            keys[s] = k;
+            used += 1;
+        }
+        cnt[s] += 1;
+        if i == 4095 {
+            last_k = k;
+            last_s = s;
+        }
+    }
+    let mut fresh = 0;
+    for x in data[n - 16..].iter() {
+        let k = nfu_enc(x.to_bits());
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        while cnt[s] != 0 && keys[s] != k {
+            s = (s + 1) & 127;
+        }
+        fresh += (cnt[s] == 0) as usize;
+    }
+    if fresh < 8 {
+        return false;
+    }
+    'scan: for i in 4096..n {
+        let k = nfu_enc(data[i].to_bits());
+        if k == last_k && last_s != usize::MAX {
+            cnt[last_s] += 1;
+            continue;
+        }
+        let mut s = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57) as usize;
+        loop {
+            if cnt[s] == 0 {
+                if used == 64 {
+                    p = i;
+                    break 'scan;
+                }
+                keys[s] = k;
+                cnt[s] = 1;
+                used += 1;
+                break;
+            }
+            if keys[s] == k {
+                cnt[s] += 1;
+                break;
+            }
+            s = (s + 1) & 127;
+        }
+        last_k = k;
+        last_s = s;
+    }
+    // No tail: the file's own few-unique path is faster. Long tail: not this shape.
+    if p == n || p < n - n / 8 {
+        return false;
+    }
+    let mut uk = [0u64; 64];
+    let mut uc = [0usize; 64];
+    let mut m = 0usize;
+    for s in 0..128 {
+        if cnt[s] != 0 {
+            let (k, c) = (keys[s], cnt[s]);
+            let mut j = m;
+            while j > 0 && uk[j - 1] > k {
+                uk[j] = uk[j - 1];
+                uc[j] = uc[j - 1];
+                j -= 1;
+            }
+            uk[j] = k;
+            uc[j] = c;
+            m += 1;
+        }
+    }
+    body(&mut data[p..], scratch);
+    // The counted prefix is free space now: merge forward, the write cursor
+    // never passes the tail read cursor (placed prefix keys <= p).
+    let mut w = 0usize;
+    let mut t = p;
+    for j in 0..m {
+        let k = uk[j];
+        while t < n && nfu_enc(data[t].to_bits()) < k {
+            data[w] = data[t];
+            w += 1;
+            t += 1;
+        }
+        let c = uc[j];
+        data[w..w + c].fill(f64::from_bits(nfu_dec(k)));
+        w += c;
+    }
+    true
+}
+
