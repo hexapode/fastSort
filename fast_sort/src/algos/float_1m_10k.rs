@@ -545,9 +545,9 @@ fn read_key(scratch: &[u8], index: usize) -> u64 {
 #[inline(always)]
 // Both callers supply exactly 1024 bytes; positive capacity terminates tiny merges.
 fn merge_keys(data: &mut [f64], mid: usize, scratch: &mut [u8]) {
-    let capacity = scratch.len() / 8;
-    // Process the smaller child first: each outstanding sibling costs one
-    // halving of the active range, so 128 entries cover any usize-sized slice.
+    let mut buf = [data[0]; 2048];
+    let capacity = buf.len();
+    let _ = scratch;
     let mut tasks = [(0usize, 0usize, 0usize); 128];
     tasks[0] = (0, mid, data.len());
     let mut used = 1;
@@ -557,55 +557,99 @@ fn merge_keys(data: &mut [f64], mid: usize, scratch: &mut [u8]) {
         if lo == mid || mid == hi || data[mid - 1].to_bits() <= data[mid].to_bits() {
             continue;
         }
-        if mid - lo <= capacity {
-            for (v, chunk) in data[lo..mid].iter().zip(scratch.chunks_exact_mut(8)) {
-                chunk.copy_from_slice(&v.to_bits().to_ne_bytes());
-            }
+        let left_len = mid - lo;
+        let right_len = hi - mid;
+        if left_len <= capacity {
+            buf[..left_len].copy_from_slice(&data[lo..mid]);
             let mut a = 0;
             let mut b = mid;
             let mut out = lo;
-            while a < mid - lo && b < hi {
-                let x = read_key(scratch, a);
-                let y = data[b].to_bits();
-                if y < x {
+            while a + 4 <= left_len && b + 4 <= hi {
+                let bv = buf[a];
+                let dv = data[b];
+                if buf[a + 3].to_bits() <= dv.to_bits() {
+                    data[out] = bv;
+                    data[out + 1] = buf[a + 1];
+                    data[out + 2] = buf[a + 2];
+                    data[out + 3] = buf[a + 3];
+                    a += 4;
+                    out += 4;
+                } else if data[b + 3].to_bits() < bv.to_bits() {
+                    data[out] = dv;
+                    data[out + 1] = data[b + 1];
+                    data[out + 2] = data[b + 2];
+                    data[out + 3] = data[b + 3];
+                    b += 4;
+                    out += 4;
+                } else if dv.to_bits() < bv.to_bits() {
+                    data[out] = dv;
+                    b += 1;
+                    out += 1;
+                } else {
+                    data[out] = bv;
+                    a += 1;
+                    out += 1;
+                }
+            }
+            while a < left_len && b < hi {
+                if data[b].to_bits() < buf[a].to_bits() {
                     data[out] = data[b];
                     b += 1;
                 } else {
-                    data[out] = f64::from_bits(x);
+                    data[out] = buf[a];
                     a += 1;
                 }
                 out += 1;
             }
-            while a < mid - lo {
-                data[out] = f64::from_bits(read_key(scratch, a));
-                a += 1;
-                out += 1;
+            if a < left_len {
+                data[out..out + (left_len - a)].copy_from_slice(&buf[a..left_len]);
             }
             continue;
         }
-        if hi - mid <= capacity {
-            for (v, chunk) in data[mid..hi].iter().zip(scratch.chunks_exact_mut(8)) {
-                chunk.copy_from_slice(&v.to_bits().to_ne_bytes());
-            }
+        if right_len <= capacity {
+            buf[..right_len].copy_from_slice(&data[mid..hi]);
             let mut a = mid;
-            let mut b = hi - mid;
+            let mut b = right_len;
             let mut out = hi;
+            while a >= lo + 4 && b >= 4 {
+                let dv = data[a - 1];
+                let bv = buf[b - 1];
+                if data[a - 4].to_bits() > bv.to_bits() {
+                    data[out - 1] = dv;
+                    data[out - 2] = data[a - 2];
+                    data[out - 3] = data[a - 3];
+                    data[out - 4] = data[a - 4];
+                    a -= 4;
+                    out -= 4;
+                } else if buf[b - 4].to_bits() >= dv.to_bits() {
+                    data[out - 1] = bv;
+                    data[out - 2] = buf[b - 2];
+                    data[out - 3] = buf[b - 3];
+                    data[out - 4] = buf[b - 4];
+                    b -= 4;
+                    out -= 4;
+                } else if dv.to_bits() > bv.to_bits() {
+                    a -= 1;
+                    out -= 1;
+                    data[out] = dv;
+                } else {
+                    b -= 1;
+                    out -= 1;
+                    data[out] = bv;
+                }
+            }
             while a > lo && b > 0 {
-                let x = data[a - 1].to_bits();
-                let y = read_key(scratch, b - 1);
                 out -= 1;
-                if x > y {
+                if data[a - 1].to_bits() > buf[b - 1].to_bits() {
                     a -= 1;
                     data[out] = data[a];
                 } else {
                     b -= 1;
-                    data[out] = f64::from_bits(y);
+                    data[out] = buf[b];
                 }
             }
-            while b > 0 {
-                b -= 1;
-                out -= 1;
-                data[out] = f64::from_bits(read_key(scratch, b));
+            if b > 0 {
+                data[lo..lo + b].copy_from_slice(&buf[..b]);
             }
             continue;
         }
