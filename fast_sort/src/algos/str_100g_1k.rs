@@ -4,8 +4,7 @@
 use core::cmp::Ordering;
 
 #[inline(never)]
-pub fn sort_str_100g_1k<'a>(data: &mut [&'a str], _scratch: &mut [u8])
-{
+fn sort_str_100g_1k_brp<'a>(data: &mut [&'a str], _scratch: &mut [u8]) {
     introsort(data);
 }
 
@@ -139,4 +138,143 @@ fn partition_3way<'a>(slice: &mut [&'a str]) -> (usize, usize)
         }
     }
     (lt, gt)
+}
+
+pub fn sort_str_100g_1k<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+    if brp_try(data, scratch, sort_str_100g_1k_brp) {
+        return;
+    }
+    sort_str_100g_1k_brp(data, scratch);
+}
+
+#[inline(always)]
+fn brp_key<'a>(x: &'a str) -> &'a str {
+    x
+}
+
+#[inline(always)]
+fn brp_ins<'a>(v: &mut [&'a str]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && brp_key(v[j - 1]) > brp_key(x) {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+/// One block repeated r (2..=16) times with a few changed elements: sort only
+/// the first block, then expand it in place (backward) with the short leftover
+/// tail and the exceptions. Anything else bails after a few sampled compares.
+fn brp_try<'a>(data: &mut [&'a str], scratch: &mut [u8], body: fn(&mut [&'a str], &mut [u8])) -> bool {
+    let n = data.len();
+    if n < 65536 {
+        return false;
+    }
+    let mut b = 0usize;
+    let mut r = 16usize;
+    while r >= 2 {
+        let bb = n / r;
+        let step = bb / 8;
+        let mut ok = true;
+        for k in 0..8 {
+            let i = k * step + 3;
+            let x = data[i];
+            if x != data[i + bb] || x != data[i + (r - 1) * bb] {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            b = bb;
+            break;
+        }
+        r -= 1;
+    }
+    if b == 0 {
+        return false;
+    }
+    let q = n / b;
+    let rem = n - q * b;
+    if rem > 16 {
+        return false;
+    }
+    let mut xp = [""; 8];
+    let mut ex = [""; 24];
+    let mut m = 0usize;
+    for c in 1..=q {
+        let lo = c * b;
+        let hi = (lo + b).min(n);
+        let len = hi - lo;
+        let (a, rest) = data.split_at(lo);
+        let mut off = 0usize;
+        while off < len {
+            let e = (off + 4096).min(len);
+            let src = &a[off..e];
+            let dst = &rest[off..e];
+            if src != dst {
+                for (k, (&x, &y)) in dst.iter().zip(src.iter()).enumerate() {
+                    if x != y {
+                        if m == 8 {
+                            return false;
+                        }
+                        let _ = k;
+                        xp[m] = y;
+                        ex[m] = x;
+                        m += 1;
+                    }
+                }
+            }
+            off = e;
+        }
+    }
+    // One removal per distinct value keeps every expanded count >= 1.
+    for i in 0..m {
+        for j in 0..i {
+            if xp[i] == xp[j] {
+                return false;
+            }
+        }
+    }
+    ex[m..m + rem].copy_from_slice(&data[..rem]);
+    let ne0 = m + rem;
+    body(&mut data[..b], scratch);
+    brp_ins(&mut xp[..m]);
+    brp_ins(&mut ex[..ne0]);
+    let hn = b.min(16);
+    let mut head = [""; 16];
+    head[..hn].copy_from_slice(&data[..hn]);
+    let mut w = n;
+    let mut ne = ne0;
+    let mut np = m;
+    let mut i = b;
+    while i > 0 {
+        i -= 1;
+        let s = if i < 16 { head[i] } else { data[i] };
+        let ks = brp_key(s);
+        while ne > 0 && brp_key(ex[ne - 1]) > ks {
+            ne -= 1;
+            w -= 1;
+            data[w] = ex[ne];
+        }
+        let mut c = q;
+        if ne > 0 && brp_key(ex[ne - 1]) == ks {
+            ne -= 1;
+            c += 1;
+        }
+        if np > 0 && brp_key(xp[np - 1]) == ks {
+            np -= 1;
+            c -= 1;
+        }
+        w -= c;
+        data[w..w + c].fill(s);
+    }
+    while ne > 0 {
+        ne -= 1;
+        w -= 1;
+        data[w] = ex[ne];
+    }
+    true
 }
