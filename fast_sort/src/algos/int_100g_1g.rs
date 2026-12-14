@@ -6,6 +6,9 @@ use core::cmp::Ordering;
 #[inline(never)]
 pub fn sort_int_100g_1g(data: &mut [i64], _scratch: &mut [u8])
 {
+    if dense_place_scale(data) {
+        return;
+    }
     introsort(data);
 }
 
@@ -139,4 +142,78 @@ fn partition_3way(slice: &mut [i64]) -> (usize, usize)
         }
     }
     (lt, gt)
+}
+
+/// Keys forming a permutation of n consecutive integers (sorted with swaps): cheap
+/// gate on the first 64 keys (distinct, some adjacent pair one apart) and 16 samples
+/// spanning most of n; vectorized strict sorted/reversed exits; exact min/max with
+/// span n - 1; then cycle each key to `key - min`, stopping on a duplicate (data stays
+/// a permutation of the input for the fallback). A completed placement is sorted.
+#[inline(never)]
+fn dense_place_scale(data: &mut [i64]) -> bool {
+    let n = data.len();
+    if n < 4096 || n > u32::MAX as usize {
+        return false;
+    }
+    let mut unit = false;
+    for w in data[..64].windows(2) {
+        let d = w[1].wrapping_sub(w[0]);
+        if d == 0 {
+            return false;
+        }
+        unit |= d == 1 || d == -1;
+    }
+    if !unit {
+        return false;
+    }
+    let b0 = data[0];
+    let step = n / 16;
+    let span = n as i64;
+    let mut lo = 0i64;
+    let mut hi = 0i64;
+    let mut i = 1;
+    while i < 16 {
+        let t = data[i * step].wrapping_sub(b0);
+        if t <= -span || t >= span {
+            return false;
+        }
+        if t < lo { lo = t; }
+        if t > hi { hi = t; }
+        i += 1;
+    }
+    if hi - lo < span - span / 4 {
+        return false;
+    }
+    if data.windows(2).all(|p| p[0] < p[1]) {
+        return true;
+    }
+    if data.windows(2).all(|p| p[0] > p[1]) {
+        data.reverse();
+        return true;
+    }
+    let mut mn = data[0];
+    let mut mx = mn;
+    for &x in data.iter() {
+        mn = mn.min(x);
+        mx = mx.max(x);
+    }
+    if (mx as u64).wrapping_sub(mn as u64) != n as u64 - 1 {
+        return false;
+    }
+    for i in 0..n {
+        loop {
+            let x = data[i];
+            let k = (x as u64).wrapping_sub(mn as u64) as usize;
+            if k == i {
+                break;
+            }
+            let y = data[k];
+            if y == x {
+                return false;
+            }
+            data[i] = y;
+            data[k] = x;
+        }
+    }
+    true
 }
