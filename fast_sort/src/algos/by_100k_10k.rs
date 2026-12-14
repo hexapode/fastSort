@@ -2217,16 +2217,26 @@ where
                 while i + 8 <= mid && j + 8 <= hi {
                     if compare(&data[src[i + 7] as usize], &data[src[j] as usize]) != Ordering::Greater {
                         if i + 16 <= mid && compare(&data[src[i + 15] as usize], &data[src[j] as usize]) != Ordering::Greater {
-                            dst[k..k + 16].copy_from_slice(&src[i..i + 16]);
-                            i += 16; k += 16;
+                            if i + 32 <= mid && compare(&data[src[i + 31] as usize], &data[src[j] as usize]) != Ordering::Greater {
+                                dst[k..k + 32].copy_from_slice(&src[i..i + 32]);
+                                i += 32; k += 32;
+                            } else {
+                                dst[k..k + 16].copy_from_slice(&src[i..i + 16]);
+                                i += 16; k += 16;
+                            }
                         } else {
                             dst[k..k + 8].copy_from_slice(&src[i..i + 8]);
                             i += 8; k += 8;
                         }
                     } else if compare(&data[src[j + 7] as usize], &data[src[i] as usize]) == Ordering::Less {
                         if j + 16 <= hi && compare(&data[src[j + 15] as usize], &data[src[i] as usize]) == Ordering::Less {
-                            dst[k..k + 16].copy_from_slice(&src[j..j + 16]);
-                            j += 16; k += 16;
+                            if j + 32 <= hi && compare(&data[src[j + 31] as usize], &data[src[i] as usize]) == Ordering::Less {
+                                dst[k..k + 32].copy_from_slice(&src[j..j + 32]);
+                                j += 32; k += 32;
+                            } else {
+                                dst[k..k + 16].copy_from_slice(&src[j..j + 16]);
+                                j += 16; k += 16;
+                            }
                         } else {
                             dst[k..k + 8].copy_from_slice(&src[j..j + 8]);
                             j += 8; k += 8;
