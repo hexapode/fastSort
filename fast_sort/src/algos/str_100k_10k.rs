@@ -778,6 +778,9 @@ fn nfu_str_quick_hit(data: &[&str]) -> bool {
 
 #[inline(never)]
 pub fn sort_str_100k_10k<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+    if data.windows(2).all(|w| w[0] <= w[1]) {
+        return;
+    }
     if nfu_str_quick_hit(data) && nfu_try_str(data, scratch, sort_str_100k_10k_brp) {
         return;
     }
