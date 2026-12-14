@@ -2104,10 +2104,10 @@ where
                     return false;
                 }
             } else {
-                hi += 1;
-                while hi < n && compare(&data[hi], &data[hi - 1]) != Ordering::Less {
-                    hi += 1;
-                }
+                hi = match data[lo + 1..].windows(2).position(|w| compare(&w[1], &w[0]) == Ordering::Less) {
+                    Some(p) => lo + p + 2,
+                    None => n,
+                };
             }
         }
         runs += 1;
