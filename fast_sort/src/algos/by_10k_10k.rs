@@ -1194,7 +1194,7 @@ fn natural_compact<T, F: FnMut(&T, &T) -> Ordering>(
     let n = data.len();
     let mut ends = [0usize; 17];
     ends[1] = first_end;
-    let mut descending = first_down as u16;
+    let mut descending = first_down as u32;
     let mut runs = 1;
     let mut lo = first_end;
     while lo < n && runs < 16 {
@@ -1214,11 +1214,65 @@ fn natural_compact<T, F: FnMut(&T, &T) -> Ordering>(
         lo = hi;
     }
     if lo != n {
+        if lo * 3 < n {
+            return false;
+        }
+        return natural_compact_more(data, scratch, compare, &ends, descending, lo);
+    }
+    natural_finish(data, scratch, compare, &mut ends, runs, descending)
+}
+
+// More than 16 runs that already cover a third of the input: keep scanning
+// up to 32 runs. Cold so the common path keeps its small run table.
+#[cold]
+#[inline(never)]
+fn natural_compact_more<T, F: FnMut(&T, &T) -> Ordering>(
+    data: &mut [T],
+    scratch: &mut [u8],
+    compare: &mut F,
+    first: &[usize; 17],
+    mut descending: u32,
+    mut lo: usize,
+) -> bool {
+    let n = data.len();
+    let mut ends = [0usize; 33];
+    ends[..17].copy_from_slice(first);
+    let mut runs = 16;
+    while lo < n && runs < 32 {
+        let mut hi = lo + 1;
+        if hi < n {
+            let down = compare(&data[hi], &data[hi - 1]) == Ordering::Less;
+            hi += 1;
+            while hi < n && (compare(&data[hi], &data[hi - 1]) == Ordering::Less) == down {
+                hi += 1;
+            }
+            if down {
+                descending |= 1 << runs;
+            }
+        }
+        runs += 1;
+        ends[runs] = hi;
+        lo = hi;
+    }
+    if lo != n {
         return false;
     }
+    natural_finish(data, scratch, compare, &mut ends, runs, descending)
+}
+
+#[inline(always)]
+fn natural_finish<T, F: FnMut(&T, &T) -> Ordering>(
+    data: &mut [T],
+    scratch: &mut [u8],
+    compare: &mut F,
+    ends: &mut [usize],
+    runs: usize,
+    descending: u32,
+) -> bool {
+    let n = data.len();
     // Reverse reference runs, then move records only in the final permutation.
     if n <= 512 {
-        merge_reference_runs(data, &mut ends, runs, descending, compare);
+        merge_reference_runs(data, ends, runs, descending, compare);
         return true;
     }
     for r in 0..runs {
@@ -1227,7 +1281,7 @@ fn natural_compact<T, F: FnMut(&T, &T) -> Ordering>(
         }
     }
     if runs > 1 {
-        merge_compact(data, scratch, &mut ends, runs, compare);
+        merge_compact(data, scratch, ends, runs, compare);
     }
     true
 }
@@ -1237,7 +1291,7 @@ fn natural_compact<T, F: FnMut(&T, &T) -> Ordering>(
 fn merge_compact_pairs<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
-    ends: &mut [usize; 17],
+    ends: &mut [usize],
     mut runs: usize,
     compare: &mut F,
 ) {
@@ -1310,7 +1364,7 @@ fn write16(bytes: &mut [u8], index: usize, value: usize) {
 fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
-    ends: &mut [usize; 17],
+    ends: &mut [usize],
     mut runs: usize,
     compare: &mut F,
 ) {
@@ -1404,7 +1458,7 @@ fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
 
 // Merge references before moving records; bounded independently of input size.
 #[inline(never)]
-fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &mut [usize; 17], runs: usize, descending: u16, compare: &mut F) {
+fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &mut [usize], runs: usize, descending: u32, compare: &mut F) {
     if data.len() <= 320 {
         merge_reference_bounded::<T, F, 320, 160>(data, ends, runs, descending, compare);
     } else {
@@ -1412,7 +1466,7 @@ fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &
     }
 }
 #[inline(never)]
-fn merge_reference_bounded<T, F: FnMut(&T, &T) -> Ordering, const N: usize, const M: usize>(data: &mut [T], ends: &mut [usize; 17], mut runs: usize, descending: u16, compare: &mut F) {
+fn merge_reference_bounded<T, F: FnMut(&T, &T) -> Ordering, const N: usize, const M: usize>(data: &mut [T], ends: &mut [usize], mut runs: usize, descending: u32, compare: &mut F) {
     let n = data.len();
     let base = data.as_ptr() as usize;
     let mut refs = [&data[0]; N];
