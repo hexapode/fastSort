@@ -428,7 +428,7 @@ where
                 compare(&v[i], &v[i + 1]) == Ordering::Greater
             })
             .count()
-            >= 10;
+            >= 7;
     let mut stack = [(0usize, 0usize, 0usize, false); 128];
     let mut sp = 0usize;
     stack[sp] = (0, len, limit, false);
@@ -452,7 +452,7 @@ where
                 && (0..8).filter(|&k| {
                     let i = lo + k * slen / 8;
                     compare(&v[i], &v[i + 1]) == Ordering::Greater
-                }).count() >= 3
+                }).count() >= 2
                 && indirect(&mut v[lo..hi], compare)
             {
                 break;
