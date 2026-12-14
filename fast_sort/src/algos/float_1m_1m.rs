@@ -1197,15 +1197,11 @@ fn neon_adaptive_runs_f(data: &mut [f64], scratch: &mut [u8]) -> bool {
         if hi < n {
             if nf_key(data[hi]) < nf_key(data[hi - 1]) {
                 hi += 1;
-                while hi < n && nf_key(data[hi]) <= nf_key(data[hi - 1]) {
-                    hi += 1;
-                }
+                hi += data[hi - 1..].windows(2).position(|w| !(nf_key(w[1]) <= nf_key(w[0]))).unwrap_or(n - hi);
                 data[lo..hi].reverse();
             } else {
                 hi += 1;
-                while hi < n && nf_key(data[hi]) >= nf_key(data[hi - 1]) {
-                    hi += 1;
-                }
+                hi += data[hi - 1..].windows(2).position(|w| !(nf_key(w[1]) >= nf_key(w[0]))).unwrap_or(n - hi);
                 if runs == 0 {
                     first_asc_end = hi;
                 }
@@ -1287,15 +1283,9 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
             let sk = nf_key(sv);
             if nf_key(buf[l + 7]) <= sk {
                 if l + 16 <= m && nf_key(buf[l + 15]) <= sk {
-                    if l + 32 <= m && nf_key(buf[l + 31]) <= sk {
-                        slice[dst..dst + 32].copy_from_slice(&buf[l..l + 32]);
-                        l += 32;
-                        dst += 32;
-                    } else {
-                        slice[dst..dst + 16].copy_from_slice(&buf[l..l + 16]);
-                        l += 16;
-                        dst += 16;
-                    }
+                    slice[dst..dst + 16].copy_from_slice(&buf[l..l + 16]);
+                    l += 16;
+                    dst += 16;
                 } else {
                     slice[dst..dst + 8].copy_from_slice(&buf[l..l + 8]);
                     l += 8;
@@ -1303,15 +1293,9 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
                 }
             } else if nf_key(slice[r + 7]) < bk {
                 if r + 16 <= slen && nf_key(slice[r + 15]) < bk {
-                    if r + 32 <= slen && nf_key(slice[r + 31]) < bk {
-                        slice.copy_within(r..r + 32, dst);
-                        r += 32;
-                        dst += 32;
-                    } else {
-                        slice.copy_within(r..r + 16, dst);
-                        r += 16;
-                        dst += 16;
-                    }
+                    slice.copy_within(r..r + 16, dst);
+                    r += 16;
+                    dst += 16;
                 } else {
                     slice.copy_within(r..r + 8, dst);
                     r += 8;
@@ -1363,15 +1347,9 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
             let bk = nf_key(bv);
             if nf_key(slice[l - 8]) > bk {
                 if l >= 16 && nf_key(slice[l - 16]) > bk {
-                    if l >= 32 && nf_key(slice[l - 32]) > bk {
-                        slice.copy_within(l - 32..l, dst - 32);
-                        l -= 32;
-                        dst -= 32;
-                    } else {
-                        slice.copy_within(l - 16..l, dst - 16);
-                        l -= 16;
-                        dst -= 16;
-                    }
+                    slice.copy_within(l - 16..l, dst - 16);
+                    l -= 16;
+                    dst -= 16;
                 } else {
                     slice.copy_within(l - 8..l, dst - 8);
                     l -= 8;
@@ -1379,15 +1357,9 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
                 }
             } else if nf_key(buf[r - 8]) >= sk {
                 if r >= 16 && nf_key(buf[r - 16]) >= sk {
-                    if r >= 32 && nf_key(buf[r - 32]) >= sk {
-                        slice[dst - 32..dst].copy_from_slice(&buf[r - 32..r]);
-                        r -= 32;
-                        dst -= 32;
-                    } else {
-                        slice[dst - 16..dst].copy_from_slice(&buf[r - 16..r]);
-                        r -= 16;
-                        dst -= 16;
-                    }
+                    slice[dst - 16..dst].copy_from_slice(&buf[r - 16..r]);
+                    r -= 16;
+                    dst -= 16;
                 } else {
                     slice[dst - 8..dst].copy_from_slice(&buf[r - 8..r]);
                     r -= 8;
