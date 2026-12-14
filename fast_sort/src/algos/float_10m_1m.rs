@@ -1297,6 +1297,9 @@ fn sort_float_10m_1m_nfu(data: &mut [f64], scratch: &mut [u8]) {
     if neon_adaptive_runs_f(data, scratch) {
         return;
     }
+    if data.len() >= 1 << 16 && seg_sort_f(data, scratch) {
+        return;
+    }
     sort_float_10m_1m_fbody(data, scratch);
 }
 
@@ -2004,3 +2007,82 @@ fn neon_quicksort_f(v: &mut [f64]) {
     nqs_recurse(v, None, limit);
 }
 
+
+/// Inputs built from long sorted or reversed stretches with disordered gaps
+/// between them: probe every `minrun / 2` elements for a monotone run, extend
+/// the long ones both ways, sort only the gaps, then merge the pieces.
+#[inline(never)]
+fn seg_sort_f(data: &mut [f64], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    let minrun = if n / 256 > 4096 { n / 256 } else { 4096 };
+    let half = minrun / 2;
+    let mut runs = [(0usize, 0usize); 31];
+    let mut nr = 0usize;
+    let mut covered = 0usize;
+    let mut floor = 0usize;
+    let mut i = 0usize;
+    while i + 1 < n {
+        let mut j = i + 1;
+        let desc = nf_key(data[j]) < nf_key(data[i]);
+        if desc {
+            while j < n && nf_key(data[j]) <= nf_key(data[j - 1]) {
+                j += 1;
+            }
+        } else {
+            while j < n && nf_key(data[j]) >= nf_key(data[j - 1]) {
+                j += 1;
+            }
+        }
+        if j - i >= half {
+            let mut k = i;
+            if desc {
+                while k > floor && nf_key(data[k - 1]) >= nf_key(data[k]) {
+                    k -= 1;
+                }
+            } else {
+                while k > floor && nf_key(data[k - 1]) <= nf_key(data[k]) {
+                    k -= 1;
+                }
+            }
+            if j - k >= minrun {
+                if nr == runs.len() {
+                    return false;
+                }
+                runs[nr] = (k, j);
+                nr += 1;
+                covered += j - k;
+                floor = j;
+            }
+            i = j;
+        } else {
+            i += half;
+        }
+    }
+    if nr == 0 || covered < n / 4 {
+        return false;
+    }
+    let mut ends = [0usize; 65];
+    let mut pieces = 0usize;
+    let mut prev = 0usize;
+    for r in 0..nr {
+        let (k, j) = runs[r];
+        if nf_key(data[j - 1]) < nf_key(data[k]) {
+            data[k..j].reverse();
+        }
+        if k > prev {
+            sort_float_10m_1m_fbody(&mut data[prev..k], scratch);
+            pieces += 1;
+            ends[pieces] = k;
+        }
+        pieces += 1;
+        ends[pieces] = j;
+        prev = j;
+    }
+    if prev < n {
+        sort_float_10m_1m_fbody(&mut data[prev..], scratch);
+        pieces += 1;
+        ends[pieces] = n;
+    }
+    neon_merge_runs_f(data, &mut ends, pieces);
+    true
+}
