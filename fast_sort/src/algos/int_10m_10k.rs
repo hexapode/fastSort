@@ -74,6 +74,9 @@ fn sort_int_10m_10k_hbody(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
 
+    if n >= 1 << 16 && seg_sort(data, scratch) {
+        return;
+    }
     sort_general(data, scratch);
 }
 
@@ -759,11 +762,7 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
 
 #[inline(never)]
 fn sort_int_10m_10k_rbody(data: &mut [i64], scratch: &mut [u8]) {
-    if let Some(mid) = neon_few_unique_hash_i(data) {
-        if mid < data.len() {
-            sort_int_10m_10k_hbody(&mut data[mid..], scratch);
-            merge_two(data, mid);
-        }
+    if nfu_count_s(data) {
         return;
     }
     sort_int_10m_10k_hbody(data, scratch);
@@ -1214,6 +1213,223 @@ fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])
         ne -= 1;
         w -= 1;
         data[w] = ex[ne];
+    }
+    true
+}
+
+/// Inputs built from long sorted or reversed stretches with disordered gaps
+/// between them: probe every `minrun / 2` elements for a monotone run, extend
+/// the long ones both ways, sort only the gaps, then merge the pieces.
+#[inline(never)]
+fn seg_sort(data: &mut [i64], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    let minrun = if n / 256 > 4096 { n / 256 } else { 4096 };
+    let half = minrun / 2;
+    let mut runs = [(0usize, 0usize); 63];
+    let mut nr = 0usize;
+    let mut covered = 0usize;
+    let mut floor = 0usize;
+    let mut i = 0usize;
+    while i + 1 < n {
+        let mut j = i + 1;
+        let desc = data[j] < data[i];
+        if desc {
+            while j < n && data[j] <= data[j - 1] {
+                j += 1;
+            }
+        } else {
+            while j < n && data[j] >= data[j - 1] {
+                j += 1;
+            }
+        }
+        if j - i >= half {
+            let mut k = i;
+            if desc {
+                while k > floor && data[k - 1] >= data[k] {
+                    k -= 1;
+                }
+            } else {
+                while k > floor && data[k - 1] <= data[k] {
+                    k -= 1;
+                }
+            }
+            if j - k >= minrun {
+                if nr == runs.len() {
+                    return false;
+                }
+                runs[nr] = (k, j);
+                nr += 1;
+                covered += j - k;
+                floor = j;
+            }
+            i = j;
+        } else {
+            i += half;
+        }
+    }
+    if nr == 0 || covered < n / 4 {
+        return false;
+    }
+    let mut ends = [0usize; 129];
+    let mut pieces = 0usize;
+    let mut prev = 0usize;
+    for r in 0..nr {
+        let (k, j) = runs[r];
+        if data[j - 1] < data[k] {
+            data[k..j].reverse();
+        }
+        if k > prev {
+            sort_general(&mut data[prev..k], scratch);
+            pieces += 1;
+            ends[pieces] = k;
+        }
+        pieces += 1;
+        ends[pieces] = j;
+        prev = j;
+    }
+    if prev < n {
+        sort_general(&mut data[prev..], scratch);
+        pieces += 1;
+        ends[pieces] = n;
+    }
+    merge_all_runs(data, &mut ends, pieces);
+    true
+}
+
+/// Scan for nfu_count_s: counts keys in a stack table and compacts exceptions
+/// into front slots already consumed; on success leaves (key, count) pairs in
+/// table order in `pairs`. On failure the input is restored to a permutation.
+#[inline(never)]
+fn nfu_scan_s(data: &mut [i64], pairs: &mut [i64; 8192]) -> Option<(usize, usize)> {
+    let n = data.len();
+    if n < 2048 || n > u32::MAX as usize {
+        return None;
+    }
+    {
+        let mut pkeys = [0i64; 512];
+        let mut pused = [0u8; 512];
+        let mut pdist = 0usize;
+        let step = (n / 256).max(1);
+        let mut idx = 0usize;
+        for _ in 0..256 {
+            let k = data[idx];
+            let mut s = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 55) as usize;
+            loop {
+                if pused[s] == 0 {
+                    pused[s] = 1;
+                    pkeys[s] = k;
+                    pdist += 1;
+                    break;
+                }
+                if pkeys[s] == k {
+                    break;
+                }
+                s = (s + 1) & 511;
+            }
+            idx += step;
+            if idx >= n {
+                break;
+            }
+        }
+        if pdist >= 254 {
+            return None;
+        }
+    }
+    let mut keys = [0i64; 8192];
+    let mut counts = [0u32; 8192];
+    let mut distinct = 0usize;
+    let mut exc = 0usize;
+    let max_exc = n / 4;
+    for i in 0..n {
+        let k = data[i];
+        let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+        let mut probes = 0usize;
+        let mut found = false;
+        while counts[slot] != 0 {
+            if keys[slot] == k {
+                counts[slot] += 1;
+                found = true;
+                break;
+            }
+            probes += 1;
+            if probes > 48 {
+                break;
+            }
+            slot = (slot + 1) & 8191;
+        }
+        if !found {
+            if counts[slot] == 0 && distinct < 4096 {
+                keys[slot] = k;
+                distinct += 1;
+                counts[slot] = 1;
+            } else {
+                data[exc] = k;
+                exc += 1;
+                if exc > max_exc {
+                    let mut w = exc;
+                    for s in 0..8192 {
+                        let c = counts[s] as usize;
+                        if c != 0 {
+                            data[w..w + c].fill(keys[s]);
+                            w += c;
+                        }
+                    }
+                    return None;
+                }
+            }
+        }
+    }
+    let mut j = 0usize;
+    for s in 0..8192 {
+        if counts[s] != 0 {
+            pairs[2 * j] = keys[s];
+            pairs[2 * j + 1] = counts[s] as i64;
+            j += 1;
+        }
+    }
+    Some((exc, distinct))
+}
+
+/// Few distinct keys plus fresh exceptions (near_few_unique) without scratch:
+/// one counting pass compacts the exceptions to the front, they are sorted
+/// there, and one backward pass merges them with the sorted (key, count) pairs.
+#[inline(never)]
+fn nfu_count_s(data: &mut [i64]) -> bool {
+    let mut pairs = [0i64; 8192];
+    let (exc, d) = match nfu_scan_s(data, &mut pairs) {
+        Some(v) => v,
+        None => return false,
+    };
+    for &gap in &[1750usize, 701, 301, 132, 57, 23, 10, 4, 1] {
+        if gap >= d {
+            continue;
+        }
+        for i in gap..d {
+            let (k, c) = (pairs[2 * i], pairs[2 * i + 1]);
+            let mut j = i;
+            while j >= gap && k < pairs[2 * (j - gap)] {
+                pairs[2 * j] = pairs[2 * (j - gap)];
+                pairs[2 * j + 1] = pairs[2 * (j - gap) + 1];
+                j -= gap;
+            }
+            pairs[2 * j] = k;
+            pairs[2 * j + 1] = c;
+        }
+    }
+    quicksort(&mut data[..exc]);
+    let n = data.len();
+    let mut w = n;
+    let mut t = exc;
+    for j in (0..d).rev() {
+        let k = pairs[2 * j];
+        let c = pairs[2 * j + 1] as usize;
+        while t > 0 && data[t - 1] > k {
+            t -= 1;
+            w -= 1;
+            data[w] = data[t];
+        }
+        data[w - c..w].fill(k);
+        w -= c;
     }
     true
 }
