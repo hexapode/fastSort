@@ -122,7 +122,7 @@ fn radix(data: &mut [f64], different: u64) {
             continue;
         }
         let bits = (usize::BITS - data.len().leading_zeros())
-            .saturating_sub(3)
+            .saturating_sub(2)
             .clamp(2, 11);
         let bins = 1usize << bits;
         let mask = bins as u64 - 1;
