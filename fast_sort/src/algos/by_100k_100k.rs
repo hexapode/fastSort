@@ -32,13 +32,9 @@ where
             let down = compare(&data[hi], &data[hi - 1]) == Ordering::Less;
             hi += 1;
             if down {
-                while hi < n && compare(&data[hi], &data[hi - 1]) == Ordering::Less {
-                    hi += 1;
-                }
+                hi += data[hi - 1..].windows(2).position(|w| !(compare(&w[1], &w[0]) == Ordering::Less)).unwrap_or(n - hi);
             } else {
-                while hi < n && compare(&data[hi], &data[hi - 1]) != Ordering::Less {
-                    hi += 1;
-                }
+                hi += data[hi - 1..].windows(2).position(|w| !(compare(&w[1], &w[0]) != Ordering::Less)).unwrap_or(n - hi);
             }
             if down {
                 descending |= 1 << runs;
