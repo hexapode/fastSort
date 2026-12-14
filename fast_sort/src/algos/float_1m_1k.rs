@@ -1197,15 +1197,11 @@ fn neon_adaptive_runs_f(data: &mut [f64], scratch: &mut [u8]) -> bool {
         if hi < n {
             if nf_key(data[hi]) < nf_key(data[hi - 1]) {
                 hi += 1;
-                while hi < n && nf_key(data[hi]) <= nf_key(data[hi - 1]) {
-                    hi += 1;
-                }
+                hi += data[hi - 1..].windows(2).position(|w| !(nf_key(w[1]) <= nf_key(w[0]))).unwrap_or(n - hi);
                 data[lo..hi].reverse();
             } else {
                 hi += 1;
-                while hi < n && nf_key(data[hi]) >= nf_key(data[hi - 1]) {
-                    hi += 1;
-                }
+                hi += data[hi - 1..].windows(2).position(|w| !(nf_key(w[1]) >= nf_key(w[0]))).unwrap_or(n - hi);
                 if runs == 0 {
                     first_asc_end = hi;
                 }
