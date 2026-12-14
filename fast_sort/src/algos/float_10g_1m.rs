@@ -1637,6 +1637,12 @@ fn sort_float_10g_1m_nfu(data: &mut [f64], scratch: &mut [u8]) {
         return;
     }
     if data.len() >= 65536 && neon_sample_has_dups_f(data) {
+        if few_unique_fs(data, scratch) {
+            return;
+        }
+        if data.len() <= u32::MAX as usize && count_small_alphabet(data) {
+            return;
+        }
         neon_quicksort_f(data);
         return;
     }
