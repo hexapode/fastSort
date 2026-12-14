@@ -404,9 +404,7 @@ fn append_tail<const CAP: usize>(data: &mut [i64]) -> bool {
         }
         i0 += 16;
     }
-    while i0 < n && data[i0 - 1] <= data[i0] {
-        i0 += 1;
-    }
+    i0 += data[i0 - 1..].windows(2).position(|w| !(w[0] <= w[1])).unwrap_or(n - i0);
     let t = n - i0;
     if t > CAP || t * 4 > n || t < 2 {
         return false;
@@ -706,15 +704,11 @@ fn neon_runs_10k(data: &mut [i64]) -> bool {
         let start = i;
         if i + 1 < n && data[i] > data[i + 1] {
             i += 2;
-            while i < n && data[i - 1] >= data[i] {
-                i += 1;
-            }
+            i += data[i - 1..].windows(2).position(|w| !(w[0] >= w[1])).unwrap_or(n - i);
             data[start..i].reverse();
         } else {
             i += 1;
-            while i < n && data[i - 1] <= data[i] {
-                i += 1;
-            }
+            i += data[i - 1..].windows(2).position(|w| !(w[0] <= w[1])).unwrap_or(n - i);
         }
         runs += 1;
         ends[runs] = i;
