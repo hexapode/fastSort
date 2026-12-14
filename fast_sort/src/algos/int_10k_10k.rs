@@ -1092,8 +1092,8 @@ fn natural_runs_i10k_cold(data: &mut [i64], first_e: usize, mut desc: u64) -> bo
 #[inline(never)]
 fn nfu_try_i10k(data: &mut [i64]) -> bool {
     let n = data.len();
-    let mut keys = [0i64; 128];
-    let mut cnt = [0u16; 128];
+    let mut keys = [0i64; 256];
+    let mut cnt = [0u16; 256];
     let mut used = 0usize;
     let mut p = n;
     let mut last_k = data[0];
@@ -1105,12 +1105,12 @@ fn nfu_try_i10k(data: &mut [i64]) -> bool {
             cnt[last_s] += 1;
             continue;
         }
-        let mut s = ((k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 57) as usize;
+        let mut s = ((k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as usize;
         while cnt[s] != 0 && keys[s] != k {
-            s = (s + 1) & 127;
+            s = (s + 1) & 255;
         }
         if cnt[s] == 0 {
-            if used == 64 {
+            if used == 128 {
                 return false;
             }
             keys[s] = k;
@@ -1126,10 +1126,10 @@ fn nfu_try_i10k(data: &mut [i64]) -> bool {
             cnt[last_s] += 1;
             continue;
         }
-        let mut s = ((k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 57) as usize;
+        let mut s = ((k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as usize;
         loop {
             if cnt[s] == 0 {
-                if used == 64 {
+                if used == 128 {
                     p = i;
                     break 'scan;
                 }
@@ -1146,15 +1146,15 @@ fn nfu_try_i10k(data: &mut [i64]) -> bool {
                 last_s = s;
                 break;
             }
-            s = (s + 1) & 127;
+            s = (s + 1) & 255;
         }
     }
     if p < n - (n >> 2) {
         return false;
     }
-    let mut pairs = [(0i64, 0u16); 64];
+    let mut pairs = [(0i64, 0u16); 128];
     let mut m = 0usize;
-    for s in 0..128 {
+    for s in 0..256 {
         if cnt[s] != 0 {
             pairs[m] = (keys[s], cnt[s]);
             m += 1;
