@@ -325,15 +325,11 @@ fn adaptive_runs_small<'a>(data: &mut [&'a str]) -> bool {
         let start = i;
         if i + 1 < n && data[i] > data[i + 1] {
             i += 2;
-            while i < n && data[i - 1] >= data[i] {
-                i += 1;
-            }
+            i += data[i - 1..].windows(2).position(|w| !(w[0] >= w[1])).unwrap_or(n - i);
             data[start..i].reverse();
         } else {
             i += 1;
-            while i < n && data[i - 1] <= data[i] {
-                i += 1;
-            }
+            i += data[i - 1..].windows(2).position(|w| !(w[0] <= w[1])).unwrap_or(n - i);
         }
         runs += 1;
         ends[runs] = i;
