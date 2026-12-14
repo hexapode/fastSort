@@ -117,7 +117,7 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
         msd_stack_buffered(data, diff, &mut buf);
         return;
     }
-    msd_radix(data, diff);
+    radix_i(data, diff);
 }
 
 #[inline(never)]
@@ -755,11 +755,7 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
 
 #[inline(never)]
 fn sort_int_1g_1m_rbody(data: &mut [i64], scratch: &mut [u8]) {
-    if let Some(mid) = neon_few_unique_hash_i(data) {
-        if mid < data.len() {
-            sort_int_1g_1m_hbody(&mut data[mid..], scratch);
-            merge_two(data, mid);
-        }
+    if nfu_count_i(data, scratch, sort_int_1g_1m_hbody) {
         return;
     }
     sort_int_1g_1m_hbody(data, scratch);
@@ -1212,4 +1208,326 @@ fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])
         data[w] = ex[ne];
     }
     true
+}
+
+#[inline(never)]
+fn nfu_count_i_scan(data: &mut [i64], pairs: &mut [u8]) -> Option<(usize, usize)> {
+    let n = data.len();
+    if n < 2048 || n > u32::MAX as usize {
+        return None;
+    }
+    // O(1) 256-sample strided probe: catches up to 4096 distinct keys (few_unique_pow) while exiting in <1us on uniform_random!
+    {
+        let mut pkeys = [0i64; 512];
+        let mut pused = [0u8; 512];
+        let mut pdist = 0usize;
+        let step = (n / 256).max(1);
+        let mut idx = 0usize;
+        for _ in 0..256 {
+            let k = data[idx];
+            let mut s = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 55) as usize;
+            loop {
+                if pused[s] == 0 {
+                    pused[s] = 1;
+                    pkeys[s] = k;
+                    pdist += 1;
+                    break;
+                }
+                if pkeys[s] == k {
+                    break;
+                }
+                s = (s + 1) & 511;
+            }
+            idx += step;
+            if idx >= n { break; }
+        }
+        if pdist >= 254 {
+            return None;
+        }
+    }
+
+    let mut keys = [0i64; 8192];
+    let mut counts = [0u32; 8192];
+    let mut ordered = [0i64; 4096];
+    let mut distinct = 0usize;
+    let mut exc_cnt = 0usize;
+    let max_exc = n / 4;
+
+    // Exceptions are compacted into slots already consumed at the front.
+    for i in 0..n {
+        let k = data[i];
+        let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+        let mut probes = 0usize;
+        let mut found = false;
+        while counts[slot] != 0 {
+            if keys[slot] == k {
+                counts[slot] += 1;
+                found = true;
+                break;
+            }
+            probes += 1;
+            if probes > 48 {
+                break;
+            }
+            slot = (slot + 1) & 8191;
+        }
+        if !found {
+            if counts[slot] == 0 && distinct < 4096 {
+                keys[slot] = k;
+                ordered[distinct] = k;
+                distinct += 1;
+                counts[slot] = 1;
+            } else {
+                data[exc_cnt] = k;
+                exc_cnt += 1;
+                if exc_cnt > max_exc {
+                    // Give back a permutation: counted keys refill the consumed slots.
+                    let mut w = exc_cnt;
+                    for s in 0..8192 {
+                        let c = counts[s] as usize;
+                        if c != 0 {
+                            data[w..w + c].fill(keys[s]);
+                            w += c;
+                        }
+                    }
+                    return None;
+                }
+            }
+        }
+    }
+
+    for &gap in &[1750usize, 701, 301, 132, 57, 23, 10, 4, 1] {
+        if gap >= distinct { continue; }
+        for i in gap..distinct {
+            let key = ordered[i];
+            let mut j = i;
+            while j >= gap && key < ordered[j - gap] {
+                ordered[j] = ordered[j - gap];
+                j -= gap;
+            }
+            ordered[j] = key;
+        }
+    }
+
+    for (j, &k) in ordered[..distinct].iter().enumerate() {
+        let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+        while keys[slot] != k {
+            slot = (slot + 1) & 8191;
+        }
+        sc_put(pairs, 2 * j, k as u64);
+        sc_put(pairs, 2 * j + 1, counts[slot] as u64);
+    }
+    Some((exc_cnt, distinct))
+}
+
+#[inline(always)]
+fn sc_take(s: &[u8], i: usize) -> u64 {
+    u64::from_ne_bytes(s[i * 8..i * 8 + 8].try_into().unwrap())
+}
+
+#[inline(always)]
+fn sc_put(s: &mut [u8], i: usize, v: u64) {
+    s[i * 8..i * 8 + 8].copy_from_slice(&v.to_ne_bytes());
+}
+
+/// Few distinct keys plus fresh exceptions (near_few_unique): one hashing pass
+/// counts the keys and compacts the exceptions to the front, the exceptions are
+/// sorted there, and one backward pass merges them with the counted keys. The
+/// counting tables live in their own frame; only the sorted (key, count) pairs
+/// stay, at the front of scratch.
+#[inline(never)]
+fn nfu_count_i(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])) -> bool {
+    const PAIRS: usize = 4096 * 16;
+    if scratch.len() < 2 * PAIRS {
+        return false;
+    }
+    let (pairs, rest) = scratch.split_at_mut(PAIRS);
+    let (exc, distinct) = match nfu_count_i_scan(data, pairs) {
+        Some(v) => v,
+        None => return false,
+    };
+    let n = data.len();
+    body(&mut data[..exc], rest);
+    let mut w = n;
+    let mut t = exc;
+    for j in (0..distinct).rev() {
+        let k = sc_take(pairs, 2 * j) as i64;
+        let c = sc_take(pairs, 2 * j + 1) as usize;
+        while t > 0 && data[t - 1] > k {
+            t -= 1;
+            w -= 1;
+            data[w] = data[t];
+        }
+        data[w - c..w].fill(k);
+        w -= c;
+    }
+    true
+}
+
+/// In-place MSD radix on the sign-flipped key: up to 10-bit digits, with 16
+/// interleaved swap cycles per bucket so the cache misses of independent
+/// cycles overlap. Buckets of at most 24576 elements are finished at once by
+/// the stack-buffered radix; only larger buckets wait on the explicit stack.
+#[inline(never)]
+fn radix_i(data: &mut [i64], root_diff: u64) {
+    if data.len() > u32::MAX as usize {
+        rxi_heap(data);
+        return;
+    }
+    let mut pending = [(0u32, 0u32); 2048];
+    pending[0] = (0, data.len() as u32);
+    let mut used = 1usize;
+    let mut first = true;
+    let mut counts = [0usize; 1024];
+    let mut next = [0usize; 1024];
+    let mut pp_buf = [0i64; 24576];
+    while used > 0 {
+        used -= 1;
+        let (base, limit) = (pending[used].0 as usize, pending[used].1 as usize);
+        let data = &mut data[base..limit];
+        let different = if first {
+            first = false;
+            root_diff
+        } else {
+            let f = (data[0] as u64) ^ (1u64 << 63);
+            let mut d = 0u64;
+            for &x in data.iter() {
+                d |= ((x as u64) ^ (1u64 << 63)) ^ f;
+            }
+            d
+        };
+        if different == 0 {
+            continue;
+        }
+        if data.len() <= 24576 {
+            msd_stack_buffered(data, different, &mut pp_buf);
+            continue;
+        }
+        let bits = (usize::BITS - data.len().leading_zeros()).saturating_sub(3).clamp(2, 10);
+        let bins = 1usize << bits;
+        let mask = bins as u64 - 1;
+        let shift = (63 - different.leading_zeros()).saturating_sub(bits - 1);
+        let digit = |value: i64| ((((value as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
+        counts[..bins].fill(0);
+        for &value in data.iter() {
+            counts[digit(value)] += 1;
+        }
+        let mut sum = 0;
+        for b in 0..bins {
+            next[b] = sum;
+            sum += counts[b];
+        }
+        let mut start = 0;
+        for b in 0..bins {
+            let end = start + counts[b];
+            while next[b] < end && digit(data[next[b]]) == b {
+                next[b] += 1;
+            }
+            if end - next[b] >= 16 {
+                let first_hole = next[b];
+                let mut values = [0i64; 16];
+                values.copy_from_slice(&data[first_hole..first_hole + 16]);
+                let mut holes: [usize; 16] = core::array::from_fn(|lane| first_hole + lane);
+                let mut destinations = values.map(digit);
+                next[b] += 16;
+                let mut active = 16;
+                while active != 0 {
+                    for lane in 0..16 {
+                        if holes[lane] == usize::MAX {
+                            continue;
+                        }
+                        let dest = destinations[lane];
+                        if dest == b {
+                            data[holes[lane]] = values[lane];
+                            while next[b] < end && digit(data[next[b]]) == b {
+                                next[b] += 1;
+                            }
+                            if next[b] < end {
+                                holes[lane] = next[b];
+                                values[lane] = data[next[b]];
+                                next[b] += 1;
+                                destinations[lane] = digit(values[lane]);
+                            } else {
+                                holes[lane] = usize::MAX;
+                                active -= 1;
+                            }
+                        } else {
+                            let slot = next[dest];
+                            values[lane] = core::mem::replace(&mut data[slot], values[lane]);
+                            destinations[lane] = digit(values[lane]);
+                            next[dest] += 1;
+                        }
+                    }
+                }
+            }
+            while next[b] < end {
+                let pos = next[b];
+                let mut value = data[pos];
+                loop {
+                    let dest = digit(value);
+                    let index = next[dest];
+                    next[dest] += 1;
+                    let displaced = data[index];
+                    data[index] = value;
+                    value = displaced;
+                    if dest == b {
+                        break;
+                    }
+                }
+            }
+            start = end;
+        }
+        if shift == 0 {
+            continue;
+        }
+        let mut start = 0;
+        for b in 0..bins {
+            let end = start + counts[b];
+            if end - start > 1 {
+                if end - start <= 24576 {
+                    let bucket = &mut data[start..end];
+                    let f = (bucket[0] as u64) ^ (1u64 << 63);
+                    let mut d = 0u64;
+                    for &x in bucket.iter() {
+                        d |= ((x as u64) ^ (1u64 << 63)) ^ f;
+                    }
+                    if d != 0 {
+                        msd_stack_buffered(bucket, d, &mut pp_buf);
+                    }
+                } else if used < pending.len() {
+                    pending[used] = ((base + start) as u32, (base + end) as u32);
+                    used += 1;
+                } else {
+                    rxi_heap(&mut data[start..end]);
+                }
+            }
+            start = end;
+        }
+    }
+}
+
+#[inline(never)]
+fn rxi_heap(v: &mut [i64]) {
+    let n = v.len();
+    let sift = |v: &mut [i64], mut root: usize, end: usize| loop {
+        let mut child = 2 * root + 1;
+        if child >= end {
+            break;
+        }
+        if child + 1 < end && v[child] < v[child + 1] {
+            child += 1;
+        }
+        if v[root] >= v[child] {
+            break;
+        }
+        v.swap(root, child);
+        root = child;
+    };
+    for i in (0..n / 2).rev() {
+        sift(v, i, n);
+    }
+    for end in (1..n).rev() {
+        v.swap(0, end);
+        sift(v, 0, end);
+    }
 }
