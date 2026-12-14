@@ -19,13 +19,6 @@ fn sort_int_10g_1k_hbody(data: &mut [i64], scratch: &mut [u8]) {
         insertion(data);
         return;
     }
-    if n >= 4096 && nw4_sampled_nearly_sorted_i(data) && nw4_partial_insertion_i(data, n * 8) {
-        return;
-    }
-    if n >= 65536 && nw4_sample_has_dups_i(data) {
-        quicksort(data);
-        return;
-    }
     // Fast vectorized sorted / reversed check (exits at i=1 on random data in ~2ns)
     if data[0] <= data[1] && is_ordered_blk::<false>(data) {
         return;
@@ -760,12 +753,18 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
 }
 
 #[inline(never)]
-fn sort_int_10g_1k_brp(data: &mut [i64], scratch: &mut [u8]) {
+pub fn sort_int_10g_1k(data: &mut [i64], scratch: &mut [u8]) {
+    if brp_try(data, scratch, sort_int_10g_1k) {
+        return;
+    }
     if let Some(mid) = neon_few_unique_hash_i(data) {
         if mid < data.len() {
             sort_int_10g_1k_hbody(&mut data[mid..], scratch);
             merge_two(data, mid);
         }
+        return;
+    }
+    if scr_count(data, scratch, sort_int_10g_1k_hbody) {
         return;
     }
     sort_int_10g_1k_hbody(data, scratch);
@@ -814,9 +813,9 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
     let mut ordered = [0i64; 4096];
     let mut distinct = 0usize;
     let mut exc_cnt = 0usize;
-    let max_exc = n / 4;
+    let max_exc = n / 16;
 
-    for &k in data.iter() {
+    for (fux_pos, &k) in data.iter().enumerate() {
         let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
         let mut probes = 0usize;
         let mut found = false;
@@ -840,7 +839,7 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
                 counts[slot] = 1;
             } else {
                 exc_cnt += 1;
-                if exc_cnt > max_exc {
+                if exc_cnt > max_exc || (fux_pos >= 65536 && exc_cnt * 16 > fux_pos) {
                     return None;
                 }
             }
@@ -897,13 +896,6 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
     }
 
     Some(n - exc_cnt)
-}
-
-pub fn sort_int_10g_1k(data: &mut [i64], scratch: &mut [u8]) {
-    if brp_try(data, scratch, sort_int_10g_1k_brp) {
-        return;
-    }
-    sort_int_10g_1k_brp(data, scratch);
 }
 
 #[inline(always)]
@@ -1040,220 +1032,111 @@ fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])
     true
 }
 
-#[cold]
+#[inline(always)]
+fn sc_hash(k: i64) -> u64 {
+    (k as u64 ^ 0x5bd1_e995_7f4a_7c15).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
+#[inline(always)]
+fn sc_get(s: &[u8], i: usize) -> u64 {
+    u64::from_ne_bytes(s[i * 8..i * 8 + 8].try_into().unwrap())
+}
+
+#[inline(always)]
+fn sc_set(s: &mut [u8], i: usize, v: u64) {
+    s[i * 8..i * 8 + 8].copy_from_slice(&v.to_ne_bytes());
+}
+
+/// Moderately few distinct keys (up to a few hundred thousand, too many for a
+/// stack table): a 65536-sample probe in scratch must show repeats, then every
+/// key is counted in a scratch hash table (read-only, so a full table just
+/// bails), the distinct keys are sorted, and the counts are expanded backward.
 #[inline(never)]
-fn nw4_sampled_nearly_sorted_i(data: &[i64]) -> bool {
+fn scr_count(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])) -> bool {
     let n = data.len();
-    let step = (n / 128).max(1);
-    let mut c_inv = 0usize;
-    let mut prev = data[0];
-    let mut k = step;
-    while k < n {
-        let cur = data[k];
-        if prev > cur {
-            c_inv += 1;
-            if c_inv > 16 {
-                return false;
+    if n < (1 << 22) || scratch.len() < (8 << 20) {
+        return false;
+    }
+    // Probe: 65536 strided samples into a 131072-slot key table (count via key+1 tag).
+    const PS: usize = 1 << 17;
+    {
+        let tab = &mut scratch[..PS * 8];
+        tab.fill(0);
+        let step = n / 65536;
+        let mut distinct = 0usize;
+        for j in 0..65536 {
+            let k = data[j * step + (j & 7)];
+            let tag = (k as u64).wrapping_add(1) | 1;
+            let mut h = (sc_hash(k) >> 47) as usize;
+            loop {
+                let t = sc_get(tab, h);
+                if t == 0 {
+                    sc_set(tab, h, tag);
+                    distinct += 1;
+                    break;
+                }
+                if t == tag {
+                    break;
+                }
+                h = (h + 1) & (PS - 1);
             }
         }
-        prev = cur;
-        k += step;
+        // Uniform 64-bit keys repeat almost never in 65536 samples.
+        if distinct > 62000 {
+            return false;
+        }
+    }
+    // Slots: key (8 bytes) | count (8 bytes); count 0 marks an empty slot.
+    let mut slots = 1usize << 16;
+    while slots * 16 * 2 <= scratch.len() && slots < (1 << 23) {
+        slots *= 2;
+    }
+    let limit = slots / 2;
+    let tab = &mut scratch[..slots * 16];
+    tab.fill(0);
+    let bits = slots.trailing_zeros();
+    let mut d = 0usize;
+    for i in 0..n {
+        let k = data[i];
+        let mut h = (sc_hash(k) >> (64 - bits)) as usize;
+        loop {
+            let c = sc_get(tab, 2 * h + 1);
+            if c == 0 {
+                if d == limit {
+                    return false;
+                }
+                sc_set(tab, 2 * h, k as u64);
+                sc_set(tab, 2 * h + 1, 1);
+                d += 1;
+                break;
+            }
+            if sc_get(tab, 2 * h) == k as u64 {
+                sc_set(tab, 2 * h + 1, c + 1);
+                break;
+            }
+            h = (h + 1) & (slots - 1);
+        }
+    }
+    // Every key is now in the table: overwrite the front with the distinct keys.
+    let mut w = 0usize;
+    for h in 0..slots {
+        if sc_get(tab, 2 * h + 1) != 0 {
+            data[w] = sc_get(tab, 2 * h) as i64;
+            w += 1;
+        }
+    }
+    let (tab, rest) = scratch.split_at_mut(slots * 16);
+    body(&mut data[..d], rest);
+    let mut end = n;
+    for i in (0..d).rev() {
+        let k = data[i];
+        let mut h = (sc_hash(k) >> (64 - bits)) as usize;
+        while sc_get(tab, 2 * h) != k as u64 || sc_get(tab, 2 * h + 1) == 0 {
+            h = (h + 1) & (slots - 1);
+        }
+        let c = sc_get(tab, 2 * h + 1) as usize;
+        data[end - c..end].fill(k);
+        end -= c;
     }
     true
 }
-
-#[cold]
-#[inline(never)]
-fn nw4_partial_insertion_i(data: &mut [i64], budget: usize) -> bool {
-    let n = data.len();
-    let mut shifts = 0usize;
-    let early_n = n.min(8192);
-    let early_budget = early_n * 8;
-    for i in 1..early_n {
-        let x = data[i];
-        if x < data[i - 1] {
-            let mut j = i;
-            while j > 0 && x < data[j - 1] {
-                data[j] = data[j - 1];
-                j -= 1;
-            }
-            data[j] = x;
-            shifts += i - j;
-            if shifts > early_budget {
-                return false;
-            }
-        }
-    }
-    for i in early_n..n {
-        let x = data[i];
-        if x < data[i - 1] {
-            let mut j = i;
-            while j > 0 && x < data[j - 1] {
-                data[j] = data[j - 1];
-                j -= 1;
-            }
-            data[j] = x;
-            shifts += i - j;
-            if shifts > budget {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-#[cold]
-#[inline(never)]
-fn nw4_sample_has_dups_i(data: &[i64]) -> bool {
-    let n = data.len();
-    let mut s = [0i64; 64];
-    let step = n / 64;
-    for i in 0..64 {
-        s[i] = data[i * step];
-    }
-    for i in 1..64 {
-        let x = s[i];
-        let mut j = i;
-        while j > 0 && x < s[j - 1] {
-            s[j] = s[j - 1];
-            j -= 1;
-        }
-        s[j] = x;
-    }
-    let mut dups = 0usize;
-    for i in 1..64 {
-        if s[i] == s[i - 1] {
-            dups += 1;
-        }
-    }
-    dups >= 2
-}
-
-
-#[inline(always)]
-fn qs_median3(v: &[i64], a: usize, b: usize, c: usize) -> usize {
-    let x = v[a] < v[b];
-    let y = v[a] < v[c];
-    if x == y {
-        let z = v[b] < v[c];
-        if z ^ x { c } else { b }
-    } else {
-        a
-    }
-}
-
-fn qs_median3_rec(v: &[i64], mut a: usize, mut b: usize, mut c: usize, n: usize) -> usize {
-    if n * 8 >= 64 {
-        let n8 = n / 8;
-        a = qs_median3_rec(v, a, a + n8 * 4, a + n8 * 7, n8);
-        b = qs_median3_rec(v, b, b + n8 * 4, b + n8 * 7, n8);
-        c = qs_median3_rec(v, c, c + n8 * 4, c + n8 * 7, n8);
-    }
-    qs_median3(v, a, b, c)
-}
-
-#[inline(always)]
-fn choose_pivot(v: &[i64]) -> usize {
-    let len = v.len();
-    let l8 = len / 8;
-    if len < 64 {
-        qs_median3(v, 0, l8 * 4, l8 * 7)
-    } else {
-        qs_median3_rec(v, 0, l8 * 4, l8 * 7, l8)
-    }
-}
-
-/// Branchless Lomuto: moves elements with `pred` to the front, returns their count.
-#[inline(always)]
-fn partition_lt(v: &mut [i64], pivot: i64) -> usize {
-    let mut lt = 0usize;
-    for i in 0..v.len() {
-        let x = v[i];
-        let less = x < pivot;
-        v[i] = v[lt];
-        v[lt] = x;
-        lt += less as usize;
-    }
-    lt
-}
-
-#[inline(always)]
-fn partition_le(v: &mut [i64], pivot: i64) -> usize {
-    let mut lt = 0usize;
-    for i in 0..v.len() {
-        let x = v[i];
-        let le = x <= pivot;
-        v[i] = v[lt];
-        v[lt] = x;
-        lt += le as usize;
-    }
-    lt
-}
-
-#[inline(always)]
-fn qs_insertion(v: &mut [i64]) {
-    for i in 1..v.len() {
-        let x = v[i];
-        let mut j = i;
-        while j > 0 && x < v[j - 1] {
-            v[j] = v[j - 1];
-            j -= 1;
-        }
-        v[j] = x;
-    }
-}
-
-fn qs_heapsort(v: &mut [i64]) {
-    let n = v.len();
-    let sift = |v: &mut [i64], mut root: usize, end: usize| loop {
-        let mut child = 2 * root + 1;
-        if child >= end { break; }
-        if child + 1 < end && v[child] < v[child + 1] { child += 1; }
-        if v[root] >= v[child] { break; }
-        v.swap(root, child);
-        root = child;
-    };
-    for i in (0..n / 2).rev() { sift(v, i, n); }
-    for end in (1..n).rev() { v.swap(0, end); sift(v, 0, end); }
-}
-
-fn qs(mut v: &mut [i64], mut ancestor: Option<i64>, mut limit: u32) {
-    loop {
-        let n = v.len();
-        if n <= 20 {
-            qs_insertion(v);
-            return;
-        }
-        if limit == 0 {
-            qs_heapsort(v);
-            return;
-        }
-        limit -= 1;
-        let pidx = choose_pivot(v);
-        let pivot = v[pidx];
-        v.swap(0, pidx);
-        if let Some(a) = ancestor {
-            if !(a < pivot) {
-                let le = partition_le(&mut v[1..], pivot);
-                let rest = core::mem::take(&mut v);
-                v = &mut rest[le + 1..];
-                ancestor = None;
-                continue;
-            }
-        }
-        let mid = partition_lt(&mut v[1..], pivot);
-        v.swap(0, mid);
-        let rest = core::mem::take(&mut v);
-        let (left, right) = rest.split_at_mut(mid);
-        qs(left, ancestor, limit);
-        ancestor = Some(pivot);
-        v = &mut right[1..];
-    }
-}
-
-fn quicksort(v: &mut [i64]) {
-    let limit = 2 * (usize::BITS - v.len().leading_zeros());
-    qs(v, None, limit);
-}
-
-
