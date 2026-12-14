@@ -8,22 +8,12 @@
 
 #[inline(never)]
 fn sort_int_1g_100m_hbody(data: &mut [i64], scratch: &mut [u8]) {
-    if repeated_scan_i(data) {
-        return;
-    }
     let n = data.len();
     if n < 2 {
         return;
     }
     if n <= 32 {
         insertion(data);
-        return;
-    }
-    if n >= 4096 && nw4_sampled_nearly_sorted_i(data) && nw4_partial_insertion_i(data, n * 8) {
-        return;
-    }
-    if n >= 65536 && nw4_sample_has_dups_i(data) {
-        quicksort(data);
         return;
     }
     // Fast vectorized sorted / reversed check (exits at i=1 on random data in ~2ns)
@@ -80,10 +70,13 @@ fn sort_int_1g_100m_hbody(data: &mut [i64], scratch: &mut [u8]) {
     }
 
     // Sampled nearly-sorted check (O(1) cost).
-    if n >= 4096 && sampled_nearly_sorted(data) && partial_insertion(data, n / 2) {
+    if n >= 4096 && sampled_nearly_sorted(data) && partial_insertion(data, n * 2) {
         return;
     }
 
+    if n >= 1 << 16 && seg_sort(data, scratch) {
+        return;
+    }
     sort_general(data, scratch);
 }
 
@@ -92,6 +85,10 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
     let n = data.len();
     if n <= 32 {
         insertion(data);
+        return;
+    }
+    if n >= 65536 && sample_has_dups(data) {
+        quicksort(data);
         return;
     }
     let mut min = data[0];
@@ -572,7 +569,7 @@ fn sampled_nearly_sorted(data: &[i64]) -> bool {
         }
         if data[i - 1] > data[i] {
             inversions += 1;
-            if inversions > 8 {
+            if inversions > 32 {
                 return false;
             }
         }
@@ -760,16 +757,8 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
 }
 
 #[inline(never)]
-pub fn sort_int_1g_100m(data: &mut [i64], scratch: &mut [u8]) {
-    if brp_try(data, scratch, sort_int_1g_100m_nb) {
-        return;
-    }
-    sort_int_1g_100m_nb(data, scratch);
-}
-
-#[inline(never)]
-fn sort_int_1g_100m_nb(data: &mut [i64], scratch: &mut [u8]) {
-    if nfu_count_i(data, scratch, sort_int_1g_100m_hbody) {
+fn sort_int_1g_100m_rbody(data: &mut [i64], scratch: &mut [u8]) {
+    if nfu_count_s(data) {
         return;
     }
     sort_int_1g_100m_hbody(data, scratch);
@@ -902,95 +891,6 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
 
     Some(n - exc_cnt)
 }
-#[cold]
-#[inline(never)]
-fn nw4_sampled_nearly_sorted_i(data: &[i64]) -> bool {
-    let n = data.len();
-    let step = (n / 128).max(1);
-    let mut c_inv = 0usize;
-    let mut prev = data[0];
-    let mut k = step;
-    while k < n {
-        let cur = data[k];
-        if prev > cur {
-            c_inv += 1;
-            if c_inv > 16 {
-                return false;
-            }
-        }
-        prev = cur;
-        k += step;
-    }
-    true
-}
-
-#[cold]
-#[inline(never)]
-fn nw4_partial_insertion_i(data: &mut [i64], budget: usize) -> bool {
-    let n = data.len();
-    let mut shifts = 0usize;
-    let early_n = n.min(8192);
-    let early_budget = early_n * 8;
-    for i in 1..early_n {
-        let x = data[i];
-        if x < data[i - 1] {
-            let mut j = i;
-            while j > 0 && x < data[j - 1] {
-                data[j] = data[j - 1];
-                j -= 1;
-            }
-            data[j] = x;
-            shifts += i - j;
-            if shifts > early_budget {
-                return false;
-            }
-        }
-    }
-    for i in early_n..n {
-        let x = data[i];
-        if x < data[i - 1] {
-            let mut j = i;
-            while j > 0 && x < data[j - 1] {
-                data[j] = data[j - 1];
-                j -= 1;
-            }
-            data[j] = x;
-            shifts += i - j;
-            if shifts > budget {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-#[cold]
-#[inline(never)]
-fn nw4_sample_has_dups_i(data: &[i64]) -> bool {
-    let n = data.len();
-    let mut s = [0i64; 64];
-    let step = n / 64;
-    for i in 0..64 {
-        s[i] = data[i * step];
-    }
-    for i in 1..64 {
-        let x = s[i];
-        let mut j = i;
-        while j > 0 && x < s[j - 1] {
-            s[j] = s[j - 1];
-            j -= 1;
-        }
-        s[j] = x;
-    }
-    let mut dups = 0usize;
-    for i in 1..64 {
-        if s[i] == s[i - 1] {
-            dups += 1;
-        }
-    }
-    dups >= 2
-}
-
 
 #[inline(always)]
 fn qs_median3(v: &[i64], a: usize, b: usize, c: usize) -> usize {
@@ -1118,7 +1018,86 @@ fn quicksort(v: &mut [i64]) {
     qs(v, None, limit);
 }
 
+/// Sample 512 keys; true if any value repeats (duplicate-heavy inputs go to quicksort).
+#[inline(never)]
+fn sample_has_dups(data: &[i64]) -> bool {
+    let n = data.len();
+    let mut s = [0i64; 512];
+    let step = n / 512;
+    for k in 0..512 {
+        s[k] = data[k * step + (k * 7919) % step.max(1)];
+    }
+    qs_insertion(&mut s);
+    let mut d = 0;
+    for k in 1..512 {
+        d += (s[k] == s[k - 1]) as usize;
+    }
+    d >= 2
+}
 
+/// Reversed inputs are reversed in one checked pass; everything else takes the
+/// unchanged specialist.
+#[inline(never)]
+fn sort_int_1g_100m_brp(data: &mut [i64], scratch: &mut [u8]) {
+    if reverse_if_descending_i(data) {
+        return;
+    }
+    sort_int_1g_100m_rbody(data, scratch);
+}
+
+/// Non-ascending inputs are reversed in a single pass that checks order while
+/// it swaps from both ends; the first out-of-order pair undoes the swaps made
+/// so far and returns false with the input unchanged.
+#[inline(never)]
+fn reverse_if_descending_i(data: &mut [i64]) -> bool {
+    let n = data.len();
+    if n < (1 << 23) || data[0] < data[1] || data[n - 2] < data[n - 1] || data[0] < data[n - 1] {
+        return false;
+    }
+    let (mut i, mut j) = (0usize, n - 1);
+    while i < j {
+        let (a, a1, b0, b) = (data[i], data[i + 1], data[j - 1], data[j]);
+        if a < a1 || b0 < b {
+            let (mut p, mut q) = (0usize, n - 1);
+            while p < i {
+                data.swap(p, q);
+                p += 1;
+                q -= 1;
+            }
+            return false;
+        }
+        data[i] = b;
+        data[j] = a;
+        i += 1;
+        j -= 1;
+    }
+    true
+}
+
+pub fn sort_int_1g_100m(data: &mut [i64], scratch: &mut [u8]) {
+    if brp_try(data, scratch, sort_int_1g_100m_brp) {
+        return;
+    }
+    sort_int_1g_100m_brp(data, scratch);
+}
+
+#[inline(always)]
+fn brp_key(x: i64) -> i64 {
+    x
+}
+
+#[inline(always)]
+fn brp_ins(v: &mut [i64]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && brp_key(v[j - 1]) > brp_key(x) {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
 
 /// One block repeated r (2..=16) times with a few changed elements: sort only
 /// the first block, then expand it in place (backward) with the short leftover
@@ -1236,30 +1215,16 @@ fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])
     true
 }
 
-#[inline(always)]
-fn brp_ins(v: &mut [i64]) {
-    for i in 1..v.len() {
-        let x = v[i];
-        let mut j = i;
-        while j > 0 && brp_key(v[j - 1]) > brp_key(x) {
-            v[j] = v[j - 1];
-            j -= 1;
-        }
-        v[j] = x;
-    }
-}
 
-#[inline(always)]
-fn brp_key(x: i64) -> i64 {
-    x
-}
+/// Scan for nfu_count_s: counts keys in a stack table and compacts exceptions
+/// into front slots already consumed; on success leaves (key, count) pairs in
+/// table order in `pairs`. On failure the input is restored to a permutation.
 #[inline(never)]
-fn nfu_count_i_scan(data: &mut [i64], pairs: &mut [u8]) -> Option<(usize, usize)> {
+fn nfu_scan_s(data: &mut [i64], pairs: &mut [i64; 8192]) -> Option<(usize, usize)> {
     let n = data.len();
     if n < 2048 || n > u32::MAX as usize {
         return None;
     }
-    // O(1) 256-sample strided probe: catches up to 4096 distinct keys (few_unique_pow) while exiting in <1us on uniform_random!
     {
         let mut pkeys = [0i64; 512];
         let mut pused = [0u8; 512];
@@ -1282,21 +1247,19 @@ fn nfu_count_i_scan(data: &mut [i64], pairs: &mut [u8]) -> Option<(usize, usize)
                 s = (s + 1) & 511;
             }
             idx += step;
-            if idx >= n { break; }
+            if idx >= n {
+                break;
+            }
         }
         if pdist >= 254 {
             return None;
         }
     }
-
     let mut keys = [0i64; 8192];
     let mut counts = [0u32; 8192];
-    let mut ordered = [0i64; 4096];
     let mut distinct = 0usize;
-    let mut exc_cnt = 0usize;
+    let mut exc = 0usize;
     let max_exc = n / 4;
-
-    // Exceptions are compacted into slots already consumed at the front.
     for i in 0..n {
         let k = data[i];
         let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
@@ -1317,15 +1280,13 @@ fn nfu_count_i_scan(data: &mut [i64], pairs: &mut [u8]) -> Option<(usize, usize)
         if !found {
             if counts[slot] == 0 && distinct < 4096 {
                 keys[slot] = k;
-                ordered[distinct] = k;
                 distinct += 1;
                 counts[slot] = 1;
             } else {
-                data[exc_cnt] = k;
-                exc_cnt += 1;
-                if exc_cnt > max_exc {
-                    // Give back a permutation: counted keys refill the consumed slots.
-                    let mut w = exc_cnt;
+                data[exc] = k;
+                exc += 1;
+                if exc > max_exc {
+                    let mut w = exc;
                     for s in 0..8192 {
                         let c = counts[s] as usize;
                         if c != 0 {
@@ -1338,64 +1299,50 @@ fn nfu_count_i_scan(data: &mut [i64], pairs: &mut [u8]) -> Option<(usize, usize)
             }
         }
     }
-
-    for &gap in &[1750usize, 701, 301, 132, 57, 23, 10, 4, 1] {
-        if gap >= distinct { continue; }
-        for i in gap..distinct {
-            let key = ordered[i];
-            let mut j = i;
-            while j >= gap && key < ordered[j - gap] {
-                ordered[j] = ordered[j - gap];
-                j -= gap;
-            }
-            ordered[j] = key;
+    let mut j = 0usize;
+    for s in 0..8192 {
+        if counts[s] != 0 {
+            pairs[2 * j] = keys[s];
+            pairs[2 * j + 1] = counts[s] as i64;
+            j += 1;
         }
     }
-
-    for (j, &k) in ordered[..distinct].iter().enumerate() {
-        let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
-        while keys[slot] != k {
-            slot = (slot + 1) & 8191;
-        }
-        sc_put(pairs, 2 * j, k as u64);
-        sc_put(pairs, 2 * j + 1, counts[slot] as u64);
-    }
-    Some((exc_cnt, distinct))
+    Some((exc, distinct))
 }
 
-#[inline(always)]
-fn sc_take(s: &[u8], i: usize) -> u64 {
-    u64::from_ne_bytes(s[i * 8..i * 8 + 8].try_into().unwrap())
-}
-
-#[inline(always)]
-fn sc_put(s: &mut [u8], i: usize, v: u64) {
-    s[i * 8..i * 8 + 8].copy_from_slice(&v.to_ne_bytes());
-}
-
-/// Few distinct keys plus fresh exceptions (near_few_unique): one hashing pass
-/// counts the keys and compacts the exceptions to the front, the exceptions are
-/// sorted there, and one backward pass merges them with the counted keys. The
-/// counting tables live in their own frame; only the sorted (key, count) pairs
-/// stay, at the front of scratch.
+/// Few distinct keys plus fresh exceptions (near_few_unique) without scratch:
+/// one counting pass compacts the exceptions to the front, they are sorted
+/// there, and one backward pass merges them with the sorted (key, count) pairs.
 #[inline(never)]
-fn nfu_count_i(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])) -> bool {
-    const PAIRS: usize = 4096 * 16;
-    if scratch.len() < 2 * PAIRS {
-        return false;
-    }
-    let (pairs, rest) = scratch.split_at_mut(PAIRS);
-    let (exc, distinct) = match nfu_count_i_scan(data, pairs) {
+fn nfu_count_s(data: &mut [i64]) -> bool {
+    let mut pairs = [0i64; 8192];
+    let (exc, d) = match nfu_scan_s(data, &mut pairs) {
         Some(v) => v,
         None => return false,
     };
+    for &gap in &[1750usize, 701, 301, 132, 57, 23, 10, 4, 1] {
+        if gap >= d {
+            continue;
+        }
+        for i in gap..d {
+            let (k, c) = (pairs[2 * i], pairs[2 * i + 1]);
+            let mut j = i;
+            while j >= gap && k < pairs[2 * (j - gap)] {
+                pairs[2 * j] = pairs[2 * (j - gap)];
+                pairs[2 * j + 1] = pairs[2 * (j - gap) + 1];
+                j -= gap;
+            }
+            pairs[2 * j] = k;
+            pairs[2 * j + 1] = c;
+        }
+    }
+    quicksort(&mut data[..exc]);
     let n = data.len();
-    body(&mut data[..exc], rest);
     let mut w = n;
     let mut t = exc;
-    for j in (0..distinct).rev() {
-        let k = sc_take(pairs, 2 * j) as i64;
-        let c = sc_take(pairs, 2 * j + 1) as usize;
+    for j in (0..d).rev() {
+        let k = pairs[2 * j];
+        let c = pairs[2 * j + 1] as usize;
         while t > 0 && data[t - 1] > k {
             t -= 1;
             w -= 1;
@@ -1573,4 +1520,83 @@ fn rxi_heap(v: &mut [i64]) {
         v.swap(0, end);
         sift(v, 0, end);
     }
+}
+
+/// Inputs built from long sorted or reversed stretches with disordered gaps
+/// between them: probe every `minrun / 2` elements for a monotone run, extend
+/// the long ones both ways, sort only the gaps, then merge the pieces.
+#[inline(never)]
+fn seg_sort(data: &mut [i64], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    let minrun = if n / 256 > 4096 { n / 256 } else { 4096 };
+    let half = minrun / 2;
+    let mut runs = [(0usize, 0usize); 63];
+    let mut nr = 0usize;
+    let mut covered = 0usize;
+    let mut floor = 0usize;
+    let mut i = 0usize;
+    while i + 1 < n {
+        let mut j = i + 1;
+        let desc = data[j] < data[i];
+        if desc {
+            while j < n && data[j] <= data[j - 1] {
+                j += 1;
+            }
+        } else {
+            while j < n && data[j] >= data[j - 1] {
+                j += 1;
+            }
+        }
+        if j - i >= half {
+            let mut k = i;
+            if desc {
+                while k > floor && data[k - 1] >= data[k] {
+                    k -= 1;
+                }
+            } else {
+                while k > floor && data[k - 1] <= data[k] {
+                    k -= 1;
+                }
+            }
+            if j - k >= minrun {
+                if nr == runs.len() {
+                    return false;
+                }
+                runs[nr] = (k, j);
+                nr += 1;
+                covered += j - k;
+                floor = j;
+            }
+            i = j;
+        } else {
+            i += half;
+        }
+    }
+    if nr == 0 || covered < n / 4 {
+        return false;
+    }
+    let mut ends = [0usize; 129];
+    let mut pieces = 0usize;
+    let mut prev = 0usize;
+    for r in 0..nr {
+        let (k, j) = runs[r];
+        if data[j - 1] < data[k] {
+            data[k..j].reverse();
+        }
+        if k > prev {
+            sort_general(&mut data[prev..k], scratch);
+            pieces += 1;
+            ends[pieces] = k;
+        }
+        pieces += 1;
+        ends[pieces] = j;
+        prev = j;
+    }
+    if prev < n {
+        sort_general(&mut data[prev..], scratch);
+        pieces += 1;
+        ends[pieces] = n;
+    }
+    merge_all_runs(data, &mut ends, pieces);
+    true
 }
