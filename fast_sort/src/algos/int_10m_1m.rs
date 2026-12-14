@@ -117,7 +117,27 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
         msd_stack_buffered(data, diff, &mut buf);
         return;
     }
+    if radix_skewed(data, diff) {
+        quicksort(data);
+        return;
+    }
     msd_radix(data, diff);
+}
+
+/// The top 6-bit digit of 1024 strided samples: one bucket holding over a
+/// quarter of them means the radix would re-scan that bucket level after level,
+/// and partitioning is cheaper.
+#[inline(never)]
+fn radix_skewed(data: &[i64], diff: u64) -> bool {
+    let n = data.len();
+    let shift = (63 - diff.leading_zeros()).saturating_sub(5);
+    let mut h = [0u16; 64];
+    let step = n / 1024;
+    for i in 0..1024 {
+        let k = ((data[i * step] as u64) ^ (1u64 << 63)) >> shift;
+        h[(k & 63) as usize] += 1;
+    }
+    h.iter().any(|&c| c > 256)
 }
 
 #[inline(never)]
