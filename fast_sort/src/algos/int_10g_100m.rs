@@ -1249,7 +1249,7 @@ fn radix_i(data: &mut [i64], root_diff: u64) {
             msd_stack_buffered(data, different, &mut pp_buf);
             continue;
         }
-        let bits = (usize::BITS - data.len().leading_zeros()).saturating_sub(3).clamp(2, 10);
+        let bits = (usize::BITS - data.len().leading_zeros()).saturating_sub(2).clamp(2, 10);
         let bins = 1usize << bits;
         let mask = bins as u64 - 1;
         let shift = (63 - different.leading_zeros()).saturating_sub(bits - 1);
