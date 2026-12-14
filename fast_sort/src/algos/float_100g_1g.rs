@@ -6,6 +6,9 @@ use core::cmp::Ordering;
 #[inline(never)]
 pub fn sort_float_100g_1g(data: &mut [f64], _scratch: &mut [u8])
 {
+    if arith_place_scale(data) {
+        return;
+    }
     introsort(data);
 }
 
@@ -139,4 +142,112 @@ fn partition_3way(slice: &mut [f64]) -> (usize, usize)
         }
     }
     (lt, gt)
+}
+
+/// Keys forming a permutation of evenly spaced values map to distinct integer slots.
+/// Gate: the smallest gap among the first 64 keys (all distinct) as the step, sampled
+/// keys at integer multiples of it spanning most of the slots. One pass then takes the
+/// exact min/max and notes strict order (already sorted: done; strictly descending:
+/// reverse); the span must be n - 1 steps. Finally cycle each key into its slot,
+/// stopping on a duplicate (data stays a permutation of the input for the fallback).
+/// Every position ends holding the key of its own slot and the slot map is monotone,
+/// so a completed placement is sorted.
+#[inline(never)]
+fn arith_place_scale(data: &mut [f64]) -> bool {
+    const M: f64 = 4503599627370496.0;
+    const M15: f64 = 6755399441055744.0;
+    let n = data.len();
+    if n < 4096 || n > u32::MAX as usize {
+        return false;
+    }
+    let mut c = f64::INFINITY;
+    for w in data[..64].windows(2) {
+        let d = w[1] - w[0];
+        if !(d != 0.0) {
+            return false;
+        }
+        if d > 0.0 && d < c {
+            c = d;
+        }
+        if d < 0.0 && -d < c {
+            c = -d;
+        }
+    }
+    if !(c < f64::INFINITY) {
+        return false;
+    }
+    let inv = 1.0 / c;
+    let b0 = data[0];
+    let step = n / 16;
+    let mut lo = 0.0f64;
+    let mut hi = 0.0f64;
+    let mut i = 1;
+    while i < 16 {
+        let t = (data[i * step] - b0) * inv;
+        let d = t - ((t + M) - M);
+        if !(d < 1e-3 && d > -1e-3) {
+            return false;
+        }
+        if t < lo { lo = t; }
+        if t > hi { hi = t; }
+        i += 1;
+    }
+    if !(hi - lo > (n - n / 4) as f64) {
+        return false;
+    }
+    if data.windows(2).all(|p| p[0] < p[1]) {
+        return true;
+    }
+    if data.windows(2).all(|p| p[0] > p[1]) {
+        data.reverse();
+        return true;
+    }
+    let mut mn0 = data[0];
+    let mut mx0 = mn0;
+    let mut mn1 = mn0;
+    let mut mx1 = mn0;
+    let mut it = data.chunks_exact(2);
+    for p in &mut it {
+        let a = p[0];
+        let b = p[1];
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+        if b < mn1 { mn1 = b; }
+        if b > mx1 { mx1 = b; }
+    }
+    for &a in it.remainder() {
+        if a < mn0 { mn0 = a; }
+        if a > mx0 { mx0 = a; }
+    }
+    let mn = if mn1 < mn0 { mn1 } else { mn0 };
+    let mx = if mx1 > mx0 { mx1 } else { mx0 };
+    if !(mx > mn) {
+        return false;
+    }
+    let r = (mx - mn) * inv;
+    if !(r > (n - 1) as f64 - 0.5 && r < (n - 1) as f64 + 0.5) {
+        return false;
+    }
+    let off = M15 - mn * inv;
+    let base = M15.to_bits();
+    let lim = n as u64;
+    for i in 0..n {
+        loop {
+            let x = data[i];
+            let k = (x * inv + off).to_bits().wrapping_sub(base);
+            if k as usize == i {
+                break;
+            }
+            if k >= lim {
+                return false;
+            }
+            let y = data[k as usize];
+            if (y * inv + off).to_bits().wrapping_sub(base) == k {
+                return false;
+            }
+            data[i] = y;
+            data[k as usize] = x;
+        }
+    }
+    true
 }
