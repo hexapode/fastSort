@@ -198,9 +198,9 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
     // the probe limit aborts before any input is changed.
     let mut keys = [0u64; 256];
     let mut counts = [0u32; 256];
-    let mut ordered = [0u64; 64];
+    let mut ordered = [0u64; 128];
     let mut distinct = 0;
-    for value in data.iter() {
+    for (idx, value) in data.iter().enumerate() {
         let key = sortable(value.to_bits());
         let mut slot = hash(key);
         let mut probes = 0;
@@ -212,7 +212,7 @@ fn count_small_alphabet(data: &mut [f64]) -> bool {
             slot = (slot + 1) & 255;
         }
         if counts[slot] == 0 {
-            if distinct == ordered.len() {
+            if distinct == ordered.len() || (distinct >= 64 && distinct * 2 > idx + 64) {
                 return false;
             }
             keys[slot] = key;
