@@ -757,11 +757,7 @@ pub fn sort_int_10g_1g(data: &mut [i64], scratch: &mut [u8]) {
     if brp_try(data, scratch, sort_int_10g_1g) {
         return;
     }
-    if let Some(mid) = neon_few_unique_hash_i(data) {
-        if mid < data.len() {
-            sort_int_10g_1g_hbody(&mut data[mid..], scratch);
-            merge_two(data, mid);
-        }
+    if nfu_count_i(data, scratch, sort_int_10g_1g_hbody) {
         return;
     }
     if scr_count(data, scratch, sort_int_10g_1g_hbody) {
@@ -1307,4 +1303,158 @@ fn rxi_heap(v: &mut [i64]) {
         v.swap(0, end);
         sift(v, 0, end);
     }
+}
+
+#[inline(never)]
+fn nfu_count_i_scan(data: &mut [i64], pairs: &mut [u8]) -> Option<(usize, usize)> {
+    let n = data.len();
+    if n < 2048 || n > u32::MAX as usize {
+        return None;
+    }
+    // O(1) 256-sample strided probe: catches up to 4096 distinct keys (few_unique_pow) while exiting in <1us on uniform_random!
+    {
+        let mut pkeys = [0i64; 512];
+        let mut pused = [0u8; 512];
+        let mut pdist = 0usize;
+        let step = (n / 256).max(1);
+        let mut idx = 0usize;
+        for _ in 0..256 {
+            let k = data[idx];
+            let mut s = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 55) as usize;
+            loop {
+                if pused[s] == 0 {
+                    pused[s] = 1;
+                    pkeys[s] = k;
+                    pdist += 1;
+                    break;
+                }
+                if pkeys[s] == k {
+                    break;
+                }
+                s = (s + 1) & 511;
+            }
+            idx += step;
+            if idx >= n { break; }
+        }
+        if pdist >= 254 {
+            return None;
+        }
+    }
+
+    let mut keys = [0i64; 8192];
+    let mut counts = [0u32; 8192];
+    let mut ordered = [0i64; 4096];
+    let mut distinct = 0usize;
+    let mut exc_cnt = 0usize;
+    let max_exc = n / 4;
+
+    // Exceptions are compacted into slots already consumed at the front.
+    for i in 0..n {
+        let k = data[i];
+        let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+        let mut probes = 0usize;
+        let mut found = false;
+        while counts[slot] != 0 {
+            if keys[slot] == k {
+                counts[slot] += 1;
+                found = true;
+                break;
+            }
+            probes += 1;
+            if probes > 48 {
+                break;
+            }
+            slot = (slot + 1) & 8191;
+        }
+        if !found {
+            if counts[slot] == 0 && distinct < 4096 {
+                keys[slot] = k;
+                ordered[distinct] = k;
+                distinct += 1;
+                counts[slot] = 1;
+            } else {
+                data[exc_cnt] = k;
+                exc_cnt += 1;
+                if exc_cnt > max_exc {
+                    // Give back a permutation: counted keys refill the consumed slots.
+                    let mut w = exc_cnt;
+                    for s in 0..8192 {
+                        let c = counts[s] as usize;
+                        if c != 0 {
+                            data[w..w + c].fill(keys[s]);
+                            w += c;
+                        }
+                    }
+                    return None;
+                }
+            }
+        }
+    }
+
+    for &gap in &[1750usize, 701, 301, 132, 57, 23, 10, 4, 1] {
+        if gap >= distinct { continue; }
+        for i in gap..distinct {
+            let key = ordered[i];
+            let mut j = i;
+            while j >= gap && key < ordered[j - gap] {
+                ordered[j] = ordered[j - gap];
+                j -= gap;
+            }
+            ordered[j] = key;
+        }
+    }
+
+    for (j, &k) in ordered[..distinct].iter().enumerate() {
+        let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+        while keys[slot] != k {
+            slot = (slot + 1) & 8191;
+        }
+        sc_put(pairs, 2 * j, k as u64);
+        sc_put(pairs, 2 * j + 1, counts[slot] as u64);
+    }
+    Some((exc_cnt, distinct))
+}
+
+#[inline(always)]
+fn sc_take(s: &[u8], i: usize) -> u64 {
+    u64::from_ne_bytes(s[i * 8..i * 8 + 8].try_into().unwrap())
+}
+
+#[inline(always)]
+fn sc_put(s: &mut [u8], i: usize, v: u64) {
+    s[i * 8..i * 8 + 8].copy_from_slice(&v.to_ne_bytes());
+}
+
+/// Few distinct keys plus fresh exceptions (near_few_unique): one hashing pass
+/// counts the keys and compacts the exceptions to the front, the exceptions are
+/// sorted there, and one backward pass merges them with the counted keys. The
+/// counting tables live in their own frame; only the sorted (key, count) pairs
+/// stay, at the front of scratch.
+#[inline(never)]
+fn nfu_count_i(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])) -> bool {
+    const PAIRS: usize = 4096 * 16;
+    if scratch.len() < 2 * PAIRS {
+        return false;
+    }
+    let (pairs, rest) = scratch.split_at_mut(PAIRS);
+    let (exc, distinct) = match nfu_count_i_scan(data, pairs) {
+        Some(v) => v,
+        None => return false,
+    };
+    let n = data.len();
+    body(&mut data[..exc], rest);
+    let mut w = n;
+    let mut t = exc;
+    for j in (0..distinct).rev() {
+        let k = sc_take(pairs, 2 * j) as i64;
+        let c = sc_take(pairs, 2 * j + 1) as usize;
+        while t > 0 && data[t - 1] > k {
+            t -= 1;
+            w -= 1;
+            data[w] = data[t];
+        }
+        data[w - c..w].fill(k);
+        w -= c;
+    }
+    true
 }
