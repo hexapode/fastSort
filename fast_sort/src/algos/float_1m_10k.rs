@@ -50,17 +50,6 @@ fn sort_body(data: &mut [f64], scratch: &mut [u8]) {
     if !rough_tail && !descending_tail && prefix_sorted && partial_insertion(data, data.len() / 2) {
         return;
     }
-    if data.len() >= 1024 {
-        let dir = nw4_sampled_nearly_sorted_dir_f(data);
-        if dir != 0 {
-            if dir < 0 {
-                data.reverse();
-            }
-            if partial_insertion(data, data.len() * 4) {
-                return;
-            }
-        }
-    }
     let mut different = 0u64;
     let first = encode(data[0].to_bits());
     for value in data.iter_mut() {
@@ -1290,6 +1279,37 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
         let mut l = 0usize;
         let mut r = m;
         let mut dst = 0usize;
+        while l + 8 <= m && r + 8 <= slen {
+            let bv = buf[l];
+            let sv = slice[r];
+            let bk = nf_key(bv);
+            let sk = nf_key(sv);
+            if nf_key(buf[l + 7]) <= sk {
+                slice[dst..dst + 8].copy_from_slice(&buf[l..l + 8]);
+                l += 8;
+                dst += 8;
+            } else if nf_key(slice[r + 7]) < bk {
+                slice.copy_within(r..r + 8, dst);
+                r += 8;
+                dst += 8;
+            } else if nf_key(buf[l + 3]) <= sk {
+                slice[dst..dst + 4].copy_from_slice(&buf[l..l + 4]);
+                l += 4;
+                dst += 4;
+            } else if nf_key(slice[r + 3]) < bk {
+                slice.copy_within(r..r + 4, dst);
+                r += 4;
+                dst += 4;
+            } else if bk <= sk {
+                slice[dst] = bv;
+                l += 1;
+                dst += 1;
+            } else {
+                slice[dst] = sv;
+                r += 1;
+                dst += 1;
+            }
+        }
         while l < m && r < slen {
             if nf_key(buf[l]) <= nf_key(slice[r]) {
                 slice[dst] = buf[l];
@@ -1311,6 +1331,37 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
         let mut l = m;
         let mut r = rlen;
         let mut dst = slen;
+        while l >= 8 && r >= 8 {
+            let sv = slice[l - 1];
+            let bv = buf[r - 1];
+            let sk = nf_key(sv);
+            let bk = nf_key(bv);
+            if nf_key(slice[l - 8]) > bk {
+                slice.copy_within(l - 8..l, dst - 8);
+                l -= 8;
+                dst -= 8;
+            } else if nf_key(buf[r - 8]) >= sk {
+                slice[dst - 8..dst].copy_from_slice(&buf[r - 8..r]);
+                r -= 8;
+                dst -= 8;
+            } else if nf_key(slice[l - 4]) > bk {
+                slice.copy_within(l - 4..l, dst - 4);
+                l -= 4;
+                dst -= 4;
+            } else if nf_key(buf[r - 4]) >= sk {
+                slice[dst - 4..dst].copy_from_slice(&buf[r - 4..r]);
+                r -= 4;
+                dst -= 4;
+            } else if sk > bk {
+                l -= 1;
+                dst -= 1;
+                slice[dst] = sv;
+            } else {
+                r -= 1;
+                dst -= 1;
+                slice[dst] = bv;
+            }
+        }
         while l > 0 && r > 0 {
             dst -= 1;
             if nf_key(slice[l - 1]) > nf_key(buf[r - 1]) {
@@ -1648,28 +1699,4 @@ fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
         data[w] = ex[ne];
     }
     true
-}
-
-
-#[cold]
-#[inline(never)]
-fn nw4_sampled_nearly_sorted_dir_f(data: &[f64]) -> i8 {
-    let n = data.len();
-    let stride = (n - 1) / 64;
-    if stride == 0 {
-        return 0;
-    }
-    let mut asc_bad = 0usize;
-    let mut desc_bad = 0usize;
-    let mut prev = encode(data[0].to_bits());
-    for k in 1..=64 {
-        let cur = encode(data[k * stride].to_bits());
-        if prev > cur { asc_bad += 1; }
-        if prev < cur { desc_bad += 1; }
-        if asc_bad > 0 && desc_bad > 0 {
-            return 0;
-        }
-        prev = cur;
-    }
-    if asc_bad == 0 { 1 } else if desc_bad == 0 { -1 } else { 0 }
 }
