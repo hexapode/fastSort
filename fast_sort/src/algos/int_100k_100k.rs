@@ -1,8 +1,8 @@
 //! Isolated specialist sort for `(int, input=100k, mem_budget=100k)`.
 //! Adaptive 2 KiB dense-permutation bitmap, 4-lane stack/scratch counting,
 //! and L1-friendly out-of-place 8-bit MSD radix ping-pong (`data -> scratch -> data`).
-//! Wide ranges (>= 32768) with n <= 12800: 16384-bucket counting scatter on top bits of (x - min)
-//! into a splat-initialised stack buffer, offset insertion pass, vectorized add-back.
+//! Wide ranges (>= 32768) with n <= 12800: 8192-bucket counting scatter on top bits of (x - min)
+//! into a splat-initialised stack buffer, adaptive bucket refinement.
 
 #[inline(never)]
 pub fn sort_int_100k_100k(data: &mut [i64], scratch: &mut [u8]) {
@@ -525,14 +525,20 @@ fn radix_inplace(data: &mut [i64], different: u64, scratch: &mut [u8]) {
     }
 }
 
-/// Range-relative bucket scatter (top 10 bits of x - min) into a stack buffer of offsets,
-/// SWAR u16 prefix sum, insertion pass over offsets (skipped when buckets are exact), and
-/// a vectorizable add-back of min.
+/// Scatter by the high bits of the distance from the minimum.
+/// Repair short inversions directly and subdivide crowded buckets.
 #[inline(never)]
 fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
+    let mut buf = [min; 12800];
+    refine(data, &mut buf[..data.len()], min, range);
+}
+
+// Alternate input and workspace so nested calls only need histograms.
+// At most five 16 KiB histograms coexist with the single 100 KiB buffer.
+#[inline(never)]
+fn refine(data: &mut [i64], buf: &mut [i64], min: i64, range: u64) {
     const BITS: u32 = 13;
     const B: usize = 1 << BITS;
-    const CAP: usize = 12800;
     let n = data.len();
     let bits = 64 - range.leading_zeros();
     let shift = bits.saturating_sub(BITS);
@@ -551,17 +557,15 @@ fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
         *c = sum;
         sum = sum.wrapping_add(cnt);
     }
-    let mut buf = [range; CAP];
     for &x in data.iter() {
         let v = (x as u64).wrapping_sub(mn);
         let k = (v >> shift) as usize & (B - 1);
         let d = counts[k];
         counts[k] = d.wrapping_add(1);
-        buf[d as usize] = v;
+        buf[d as usize] = x;
     }
-    let buf = &mut buf[..n];
     if shift != 0 {
-        let mut last = 0u64;
+        let mut last = i64::MIN;
         for i in 0..n {
             let x = buf[i];
             if x >= last {
@@ -573,12 +577,31 @@ fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
                     j -= 1;
                 }
                 buf[j] = x;
+                if i - j > 24 {
+                    // Use exclusive ends to refine this and subsequent
+                    // crowded buckets independently. Each level
+                    // removes at least BITS high bits (at most five frames).
+                    let k = ((x as u64).wrapping_sub(mn) >> shift) as usize & (B - 1);
+                    let mut lo = if k == 0 { 0 } else { counts[k - 1] as usize };
+                    for &end in &counts[k..=top] {
+                        let hi = end as usize;
+                        if hi - lo > 32 {
+                            let bucket = &mut buf[lo..hi];
+                            let (low, high) = min_max_2(bucket);
+                            if low != high {
+                                refine(bucket, &mut data[lo..hi], low, (high as u64).wrapping_sub(low as u64));
+                            }
+                        } else if hi - lo > 1 {
+                            insertion(&mut buf[lo..hi]);
+                        }
+                        lo = hi;
+                    }
+                    break;
+                }
             }
         }
     }
-    for (d, &v) in data.iter_mut().zip(buf.iter()) {
-        *d = v.wrapping_add(mn) as i64;
-    }
+    data.copy_from_slice(buf);
 }
 
 #[inline(always)]
@@ -664,6 +687,12 @@ fn append_tail<const CAP: usize>(data: &mut [i64]) -> bool {
     let mut in_buf = false;
     for p in 0..passes {
         let shift = p * w;
+        // A full-width span needs eight byte passes. The extra odd
+        // pass has no bits left, so just transfer the sorted tail.
+        if shift >= 64 {
+            buf[..t].copy_from_slice(&data[i0..]);
+            break;
+        }
         let mut cnt = [0usize; 256];
         {
             let src: &[i64] = if in_buf { &buf[..t] } else { &data[i0..] };
