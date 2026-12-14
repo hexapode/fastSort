@@ -700,7 +700,7 @@ fn neon_runs_10k(data: &mut [i64]) -> bool {
     let mut runs = 0usize;
     let mut i = 0usize;
     while i < n {
-        if runs == 64 {
+        if runs == 48 {
             return false;
         }
         let start = i;
@@ -955,7 +955,7 @@ fn natural_runs_i10k_cold(data: &mut [i64], first_e: usize, mut desc: u64) -> bo
     let mut runs = 1usize;
     let mut s = first_e;
     while s < n {
-        if runs == 48 {
+        if runs == 64 {
             if desc & 1 == 0 && first_e * 4 >= n * 3 {
                 let tail = &mut data[first_e..];
                 if tail.len() <= 32 {
@@ -1037,16 +1037,26 @@ fn natural_runs_i10k_cold(data: &mut [i64], first_e: usize, mut desc: u64) -> bo
             while i + 8 <= mid && j + 8 <= hi {
                 if src[i + 7] <= src[j] {
                     if i + 16 <= mid && src[i + 15] <= src[j] {
-                        dst[k..k + 16].copy_from_slice(&src[i..i + 16]);
-                        i += 16; k += 16;
+                        if i + 32 <= mid && src[i + 31] <= src[j] {
+                            dst[k..k + 32].copy_from_slice(&src[i..i + 32]);
+                            i += 32; k += 32;
+                        } else {
+                            dst[k..k + 16].copy_from_slice(&src[i..i + 16]);
+                            i += 16; k += 16;
+                        }
                     } else {
                         dst[k..k + 8].copy_from_slice(&src[i..i + 8]);
                         i += 8; k += 8;
                     }
                 } else if src[j + 7] < src[i] {
                     if j + 16 <= hi && src[j + 15] < src[i] {
-                        dst[k..k + 16].copy_from_slice(&src[j..j + 16]);
-                        j += 16; k += 16;
+                        if j + 32 <= hi && src[j + 31] < src[i] {
+                            dst[k..k + 32].copy_from_slice(&src[j..j + 32]);
+                            j += 32; k += 32;
+                        } else {
+                            dst[k..k + 16].copy_from_slice(&src[j..j + 16]);
+                            j += 16; k += 16;
+                        }
                     } else {
                         dst[k..k + 8].copy_from_slice(&src[j..j + 8]);
                         j += 8; k += 8;
