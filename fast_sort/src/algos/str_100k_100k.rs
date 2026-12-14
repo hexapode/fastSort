@@ -820,7 +820,7 @@ fn nfu_str_hash(s: &str) -> usize {
         }
         h ^= v;
     }
-    (h.wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 57) as usize
+    (h.wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 56) as usize
 }
 
 #[cold]
@@ -834,8 +834,8 @@ fn nfu_try_str<'a>(
     if n < 256 {
         return false;
     }
-    let mut keys: [&'a str; 128] = [""; 128];
-    let mut cnt = [0usize; 128];
+    let mut keys: [&'a str; 256] = [""; 256];
+    let mut cnt = [0usize; 256];
     let mut used = 0usize;
     let mut p = n;
     let mut last_k: &'a str = data[0];
@@ -849,10 +849,10 @@ fn nfu_try_str<'a>(
         }
         let mut s = nfu_str_hash(k);
         while cnt[s] != 0 && keys[s] != k {
-            s = (s + 1) & 127;
+            s = (s + 1) & 255;
         }
         if cnt[s] == 0 {
-            if used == 64 {
+            if used == 128 {
                 return false;
             }
             keys[s] = k;
@@ -871,7 +871,7 @@ fn nfu_try_str<'a>(
         let mut s = nfu_str_hash(k);
         loop {
             if cnt[s] == 0 {
-                if used == 64 {
+                if used == 128 {
                     p = i;
                     break 'scan;
                 }
@@ -888,7 +888,7 @@ fn nfu_try_str<'a>(
                 last_s = s;
                 break;
             }
-            s = (s + 1) & 127;
+            s = (s + 1) & 255;
         }
     }
     // Reject if too much unsorted tail (would not save work).
@@ -896,9 +896,9 @@ fn nfu_try_str<'a>(
         return false;
     }
     // Compact and insertion-sort the <= 64 unique (key, count) pairs.
-    let mut pairs: [(&'a str, usize); 64] = [("", 0); 64];
+    let mut pairs: [(&'a str, usize); 128] = [("", 0); 128];
     let mut m = 0usize;
-    for s in 0..128 {
+    for s in 0..256 {
         if cnt[s] != 0 {
             pairs[m] = (keys[s], cnt[s]);
             m += 1;
