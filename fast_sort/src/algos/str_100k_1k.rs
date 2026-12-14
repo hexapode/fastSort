@@ -1146,9 +1146,13 @@ fn local_ins_str_cold<'a>(data: &mut [&'a str], is_asc: bool) -> bool {
         }
         data.reverse();
     }
+    let start = match data.windows(2).position(|w| w[1] < w[0]) {
+        Some(p) => p + 1,
+        None => return true,
+    };
     let budget = n * 4;
     let mut shifts = 0usize;
-    for i in 1..n {
+    for i in start..n {
         let v = data[i];
         if v < data[i - 1] {
             let mut j = i;
