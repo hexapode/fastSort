@@ -1515,6 +1515,14 @@ fn nsl_insert(data: &mut [&str]) -> bool {
 
 #[inline(never)]
 pub fn sort_str_1g_1k(data: &mut [&str], scratch: &mut [u8]) {
+    if nw4_run0_gate(data) && nw4_adaptive_str(data, scratch) {
+        return;
+    }
+    sort_str_1g_1k_main(data, scratch);
+}
+
+#[inline(never)]
+fn sort_str_1g_1k_main(data: &mut [&str], scratch: &mut [u8]) {
     let w = hot_part(data);
     if w == data.len() {
         sort_str_1g_1k_hot_inner(data, scratch);
@@ -1674,5 +1682,254 @@ fn hot_merge(data: &mut [&str], w: usize) {
             data[out] = k;
         }
         j -= 1;
+    }
+}
+
+fn nw4_run0_gate(data: &[&str]) -> bool {
+    let n = data.len();
+    if n < 256 { return false; }
+    let mut i = 1usize;
+    if data[1] < data[0] {
+        while i < n && i < 16 && data[i] <= data[i - 1] { i += 1; }
+    } else {
+        while i < n && i < 16 && data[i] >= data[i - 1] { i += 1; }
+    }
+    i >= 16
+}
+
+fn nw4_adaptive_str<'a>(data: &mut [&'a str], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    if n < 64 {
+        return false;
+    }
+    let mut ends = [0usize; 65];
+    let mut runs = 0usize;
+    let mut lo = 0usize;
+    let mut first_asc_end = 0usize;
+    let mut probe_runs = 0usize;
+
+    while lo < n && runs < 64 {
+        let mut hi = lo + 1;
+        if hi < n {
+            if data[hi] < data[hi - 1] {
+                hi += 1;
+                while hi < n && data[hi] <= data[hi - 1] {
+                    hi += 1;
+                }
+                data[lo..hi].reverse();
+            } else {
+                hi += 1;
+                while hi < n && data[hi] >= data[hi - 1] {
+                    hi += 1;
+                }
+                if runs == 0 {
+                    first_asc_end = hi;
+                }
+            }
+        }
+        runs += 1;
+        ends[runs] = hi;
+        lo = hi;
+        if runs == 16 && lo < 256 {
+            probe_runs = 16;
+            break;
+        }
+    }
+
+    if lo == n {
+        if runs <= 1 {
+            return true;
+        }
+        nw4_merge_runs_str(data, &mut ends, runs);
+        return true;
+    }
+
+    if first_asc_end >= (n * 3) / 5 && first_asc_end < n {
+        sort_str_1g_1k_main(&mut data[first_asc_end..], scratch);
+        nw4_merge_two_str(data, first_asc_end);
+        return true;
+    }
+
+    if probe_runs == 0 && n >= 256 && nw4_sampled_ns_str(data) {
+        if nw4_partial_ins_str(data, n / 2) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn nw4_partial_ins_str<'a>(data: &mut [&'a str], limit: usize) -> bool {
+    let mut moves = 0usize;
+    for i in 1..data.len() {
+        let v = data[i];
+        if v < data[i - 1] {
+            let mut j = i;
+            while j > 0 && v < data[j - 1] {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = v;
+            moves += i - j;
+            if moves > limit {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn nw4_sampled_ns_str(data: &[&str]) -> bool {
+    let n = data.len();
+    let stride = (n - 1) / 128;
+    if stride == 0 {
+        return false;
+    }
+    let mut inv = 0usize;
+    for s in 0..128 {
+        let i = 1 + s * stride;
+        if s != 0 && data[i - stride] > data[i] {
+            return false;
+        }
+        if data[i - 1] > data[i] {
+            inv += 1;
+            if inv > 8 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn nw4_merge_two_str<'a>(data: &mut [&'a str], mid: usize) {
+    const BUF_CAP: usize = 4096;
+    let n = data.len();
+    if mid == 0 || mid == n || data[mid - 1] <= data[mid] {
+        return;
+    }
+    let first_r = data[mid];
+    let lo = data[..mid].partition_point(|&x| x <= first_r);
+    let last_l = data[mid - 1];
+    let hi = mid + data[mid..].partition_point(|&x| x < last_l);
+    let slice = &mut data[lo..hi];
+    let m = mid - lo;
+    let slen = slice.len();
+    let rlen = slen - m;
+    if m == 0 || rlen == 0 {
+        return;
+    }
+    if m <= BUF_CAP {
+        let mut buf = [""; BUF_CAP];
+        buf[..m].copy_from_slice(&slice[..m]);
+        let mut l = 0usize;
+        let mut r = m;
+        let mut dst = 0usize;
+        while l < m && r < slen {
+            if buf[l] <= slice[r] {
+                slice[dst] = buf[l];
+                l += 1;
+            } else {
+                slice[dst] = slice[r];
+                r += 1;
+            }
+            dst += 1;
+        }
+        if l < m {
+            slice[dst..dst + (m - l)].copy_from_slice(&buf[l..m]);
+        }
+        return;
+    }
+    if rlen <= BUF_CAP {
+        let mut buf = [""; BUF_CAP];
+        buf[..rlen].copy_from_slice(&slice[m..slen]);
+        let mut l = m;
+        let mut r = rlen;
+        let mut dst = slen;
+        while l > 0 && r > 0 {
+            dst -= 1;
+            if slice[l - 1] > buf[r - 1] {
+                l -= 1;
+                slice[dst] = slice[l];
+            } else {
+                r -= 1;
+                slice[dst] = buf[r];
+            }
+        }
+        if r > 0 {
+            slice[..r].copy_from_slice(&buf[..r]);
+        }
+        return;
+    }
+    let mut stack = [(0usize, 0usize, 0usize); 64];
+    let mut sp = 1usize;
+    stack[0] = (0, m, slen);
+    while sp > 0 {
+        sp -= 1;
+        let (a, b, c) = stack[sp];
+        let l_len = b - a;
+        let r_len = c - b;
+        if l_len == 0 || r_len == 0 || slice[b - 1] <= slice[b] {
+            continue;
+        }
+        if l_len <= BUF_CAP || r_len <= BUF_CAP {
+            nw4_merge_two_str(&mut slice[a..c], l_len);
+            continue;
+        }
+        if l_len >= r_len {
+            let lm = a + l_len / 2;
+            let pivot = slice[lm];
+            let rm = b + slice[b..c].partition_point(|&x| x < pivot);
+            slice[lm..rm].rotate_left(b - lm);
+            let new_mid = lm + (rm - b);
+            if (new_mid - a) >= (c - new_mid) {
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+            } else {
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+            }
+        } else {
+            let rm = b + r_len / 2;
+            let pivot = slice[rm];
+            let lm = a + slice[a..b].partition_point(|&x| x <= pivot);
+            slice[lm..rm].rotate_left(b - lm);
+            let new_mid = lm + (rm - b);
+            if (new_mid - a) >= (c - new_mid) {
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+            } else {
+                stack[sp] = (new_mid, rm, c);
+                sp += 1;
+                stack[sp] = (a, lm, new_mid);
+                sp += 1;
+            }
+        }
+    }
+}
+
+fn nw4_merge_runs_str<'a>(data: &mut [&'a str], ends: &mut [usize; 65], mut runs: usize) {
+    while runs > 1 {
+        let mut out = 0usize;
+        let mut i = 0usize;
+        while i + 1 < runs {
+            let lo = ends[i];
+            let mid = ends[i + 1];
+            let hi = ends[i + 2];
+            nw4_merge_two_str(&mut data[lo..hi], mid - lo);
+            out += 1;
+            ends[out] = hi;
+            i += 2;
+        }
+        if i < runs {
+            out += 1;
+            ends[out] = ends[runs];
+        }
+        runs = out;
     }
 }
