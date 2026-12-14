@@ -124,6 +124,7 @@ fn prefix_insertion(data: &mut [&str; 16]) {
     for i in 1..15 {
         k[i] = load_prefix7(data[i]) | (i as u64);
     }
+    if k.windows(2).any(|w| w[1] < w[0]) {
 
     cswap_u64(&mut k, 0, 1);   cswap_u64(&mut k, 2, 3);   cswap_u64(&mut k, 4, 5);   cswap_u64(&mut k, 6, 7);
     cswap_u64(&mut k, 8, 9);   cswap_u64(&mut k, 10, 11); cswap_u64(&mut k, 12, 13); cswap_u64(&mut k, 14, 15);
@@ -145,6 +146,7 @@ fn prefix_insertion(data: &mut [&str; 16]) {
     let orig = *data;
     for i in 0..16 {
         data[i] = orig[(k[i] & 15) as usize];
+    }
     }
 
     let mut i = 1usize;
