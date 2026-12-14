@@ -126,15 +126,11 @@ fn adaptive_runs_f(data: &mut [f64]) -> bool {
         if hi < n {
             if enc(data[hi]) < enc(data[hi - 1]) {
                 hi += 1;
-                while hi < n && enc(data[hi]) <= enc(data[hi - 1]) {
-                    hi += 1;
-                }
+                hi += data[hi - 1..].windows(2).position(|w| !(enc(w[1]) <= enc(w[0]))).unwrap_or(n - hi);
                 data[lo..hi].reverse();
             } else {
                 hi += 1;
-                while hi < n && enc(data[hi]) >= enc(data[hi - 1]) {
-                    hi += 1;
-                }
+                hi += data[hi - 1..].windows(2).position(|w| !(enc(w[1]) >= enc(w[0]))).unwrap_or(n - hi);
                 if runs == 0 {
                     first_asc_end = hi;
                 }
