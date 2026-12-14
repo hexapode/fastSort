@@ -1206,15 +1206,11 @@ fn buf_runs_str_cold<'a>(data: &mut [&'a str], scratch: &mut [u8]) -> bool {
         if hi < n {
             if data[hi] < data[hi - 1] {
                 hi += 1;
-                while hi < n && data[hi] <= data[hi - 1] {
-                    hi += 1;
-                }
+                hi += data[hi - 1..].windows(2).position(|w| !(w[1] <= w[0])).unwrap_or(n - hi);
                 data[lo..hi].reverse();
             } else {
                 hi += 1;
-                while hi < n && data[hi] >= data[hi - 1] {
-                    hi += 1;
-                }
+                hi += data[hi - 1..].windows(2).position(|w| !(w[1] >= w[0])).unwrap_or(n - hi);
                 if runs == 0 {
                     first_asc_end = hi;
                 }
