@@ -1,23 +1,8 @@
 //! MSD string radix sort with carried references and scratch-backed bucket indices.
 //! Fixed control stacks and caller scratch keep heap allocation at zero.
 
-pub fn sort_str_10g_10g<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
-    if brp_try(data, scratch, sort_str_10g_10g_runs) {
-        return;
-    }
-    sort_str_10g_10g_runs(data, scratch);
-}
-
 #[inline(never)]
-fn sort_str_10g_10g_runs<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
-    if neon_adaptive_str(data, scratch) {
-        return;
-    }
-    sort_str_10g_10g_nbody(data, scratch);
-}
-
-#[inline(never)]
-fn sort_str_10g_10g_nbody(data: &mut [&str], scratch: &mut [u8]) {
+fn sort_str_10g_10g_body(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() >= 4 * FEW_CAP {
         if data.windows(2).all(|p| p[0] <= p[1]) {
             return;
@@ -50,7 +35,7 @@ fn sort_rest(data: &mut [&str], scratch: &mut [u8]) {
     // than dropping work or recursing with data-dependent stack consumption.
     // Fixed workspace independent of input length, within the 256 KiB stack cap.
     let mut local_scratch = [0u8; 192 * 1024];
-    let mut stack = [(0usize, 0usize, 0usize); 64];
+    let mut stack = [(0usize, 0usize, 0usize); 512];
     let mut used = 1;
     stack[0] = (0, data.len(), 0);
     while used != 0 {
@@ -259,13 +244,10 @@ pub fn buffered_sort_str_10g_10g(data: &mut [&str], scratch: &mut [u8], initial_
             let mut keys = [0u64; 24];
             for i in lo..hi {
                 let bytes = &data[buffered_get_index(indices, i)].as_bytes()[depth..];
-                keys[i - lo] = if bytes.len() >= 8 {
-                    u64::from_be_bytes(bytes[..8].try_into().unwrap())
-                } else {
-                    let mut prefix = [0u8; 8];
-                    prefix[..bytes.len()].copy_from_slice(bytes);
-                    u64::from_be_bytes(prefix)
-                };
+                let mut prefix = [0u8; 8];
+                let len = bytes.len().min(8);
+                prefix[..len].copy_from_slice(&bytes[..len]);
+                keys[i - lo] = u64::from_be_bytes(prefix);
             }
             for i in lo + 1..hi {
                 let value = buffered_get_index(indices, i);
@@ -950,6 +932,208 @@ fn few_distinct_mid(data: &mut [&str], scratch: &mut [u8]) -> bool {
     end == 0
 }
 
+/// Inputs that are several copies of one block sort only the first block, then
+/// expand it; everything else takes the unchanged specialist body.
+#[inline(never)]
+fn sort_str_10g_10g_brp<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+    let len = repeated_period_s(data);
+    if len != 0 {
+        sort_str_10g_10g_body(&mut data[..len], scratch);
+        expand_repeated_s(data, len);
+        return;
+    }
+    sort_str_10g_10g_body(data, scratch);
+}
+
+/// Inputs made of r <= 16 equal blocks: probe the exact periods n / r, r = 16..2,
+/// for a copy of the first string, then verify every later string equals its
+/// counterpart in the first block. Returns the period, or 0.
+#[inline(never)]
+fn repeated_period_s(data: &[&str]) -> usize {
+    let n = data.len();
+    if n < 64 {
+        return 0;
+    }
+    for r in (2..=16).rev() {
+        if n % r != 0 {
+            continue;
+        }
+        let l = n / r;
+        if data[l] != data[0] {
+            continue;
+        }
+        let (head, rest) = data.split_at(l);
+        if rest.chunks(l).all(|c| c.iter().zip(head.iter()).all(|(a, b)| a == b)) {
+            return l;
+        }
+    }
+    0
+}
+
+/// data[..len] is sorted and the input was n / len copies of one block: the sorted
+/// whole is each first-block string repeated n / len times. Expanded in place from
+/// the back (output start p * r is never below p, so unread strings survive).
+#[inline(never)]
+fn expand_repeated_s(data: &mut [&str], len: usize) {
+    let r = data.len() / len;
+    let mut p = len;
+    while p > 0 {
+        p -= 1;
+        let v = data[p];
+        for o in data[p * r..p * r + r].iter_mut() {
+            *o = v;
+        }
+    }
+}
+
+pub fn sort_str_10g_10g<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+    if brp_try(data, scratch, sort_str_10g_10g_runs) {
+        return;
+    }
+    sort_str_10g_10g_runs(data, scratch);
+}
+
+#[inline(never)]
+fn sort_str_10g_10g_runs<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+    if neon_adaptive_str(data, scratch) {
+        return;
+    }
+    sort_str_10g_10g_brp(data, scratch);
+}
+
+#[inline(always)]
+fn brp_key<'a>(x: &'a str) -> &'a str {
+    x
+}
+
+#[inline(always)]
+fn brp_ins<'a>(v: &mut [&'a str]) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let mut j = i;
+        while j > 0 && brp_key(v[j - 1]) > brp_key(x) {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
+/// One block repeated r (2..=16) times with a few changed elements: sort only
+/// the first block, then expand it in place (backward) with the short leftover
+/// tail and the exceptions. Anything else bails after a few sampled compares.
+fn brp_try<'a>(data: &mut [&'a str], scratch: &mut [u8], body: fn(&mut [&'a str], &mut [u8])) -> bool {
+    let n = data.len();
+    if n < 65536 {
+        return false;
+    }
+    let mut b = 0usize;
+    let mut r = 16usize;
+    while r >= 2 {
+        let bb = n / r;
+        let step = bb / 8;
+        let mut ok = true;
+        for k in 0..8 {
+            let i = k * step + 3;
+            let x = data[i];
+            if x != data[i + bb] || x != data[i + (r - 1) * bb] {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            b = bb;
+            break;
+        }
+        r -= 1;
+    }
+    if b == 0 {
+        return false;
+    }
+    let q = n / b;
+    let rem = n - q * b;
+    if rem > 16 {
+        return false;
+    }
+    let mut xp = [""; 8];
+    let mut ex = [""; 24];
+    let mut m = 0usize;
+    for c in 1..=q {
+        let lo = c * b;
+        let hi = (lo + b).min(n);
+        let len = hi - lo;
+        let (a, rest) = data.split_at(lo);
+        let mut off = 0usize;
+        while off < len {
+            let e = (off + 4096).min(len);
+            let src = &a[off..e];
+            let dst = &rest[off..e];
+            if src != dst {
+                for (k, (&x, &y)) in dst.iter().zip(src.iter()).enumerate() {
+                    if x != y {
+                        if m == 8 {
+                            return false;
+                        }
+                        let _ = k;
+                        xp[m] = y;
+                        ex[m] = x;
+                        m += 1;
+                    }
+                }
+            }
+            off = e;
+        }
+    }
+    // One removal per distinct value keeps every expanded count >= 1.
+    for i in 0..m {
+        for j in 0..i {
+            if xp[i] == xp[j] {
+                return false;
+            }
+        }
+    }
+    ex[m..m + rem].copy_from_slice(&data[..rem]);
+    let ne0 = m + rem;
+    body(&mut data[..b], scratch);
+    brp_ins(&mut xp[..m]);
+    brp_ins(&mut ex[..ne0]);
+    let hn = b.min(16);
+    let mut head = [""; 16];
+    head[..hn].copy_from_slice(&data[..hn]);
+    let mut w = n;
+    let mut ne = ne0;
+    let mut np = m;
+    let mut i = b;
+    while i > 0 {
+        i -= 1;
+        let s = if i < 16 { head[i] } else { data[i] };
+        let ks = brp_key(s);
+        while ne > 0 && brp_key(ex[ne - 1]) > ks {
+            ne -= 1;
+            w -= 1;
+            data[w] = ex[ne];
+        }
+        let mut c = q;
+        if ne > 0 && brp_key(ex[ne - 1]) == ks {
+            ne -= 1;
+            c += 1;
+        }
+        if np > 0 && brp_key(xp[np - 1]) == ks {
+            np -= 1;
+            c -= 1;
+        }
+        w -= c;
+        data[w..w + c].fill(s);
+    }
+    while ne > 0 {
+        ne -= 1;
+        w -= 1;
+        data[w] = ex[ne];
+    }
+    true
+}
+
+
 #[inline(never)]
 fn neon_adaptive_str<'a>(data: &mut [&'a str], scratch: &mut [u8]) -> bool {
     let n = data.len();
@@ -999,7 +1183,7 @@ fn neon_adaptive_str<'a>(data: &mut [&'a str], scratch: &mut [u8]) -> bool {
     }
 
     if first_asc_end >= (n * 3) / 5 && first_asc_end < n {
-        sort_str_10g_10g_nbody(&mut data[first_asc_end..], scratch);
+        sort_str_10g_10g_body(&mut data[first_asc_end..], scratch);
         neon_merge_two_str(data, first_asc_end);
         return true;
     }
@@ -1190,136 +1374,4 @@ fn neon_merge_two_str<'a>(data: &mut [&'a str], mid: usize) {
             }
         }
     }
-}
-
-#[inline(always)]
-fn brp_key<'a>(x: &'a str) -> &'a str {
-    x
-}
-
-#[inline(always)]
-fn brp_ins<'a>(v: &mut [&'a str]) {
-    for i in 1..v.len() {
-        let x = v[i];
-        let mut j = i;
-        while j > 0 && brp_key(v[j - 1]) > brp_key(x) {
-            v[j] = v[j - 1];
-            j -= 1;
-        }
-        v[j] = x;
-    }
-}
-
-/// One block repeated r (2..=16) times with a few changed elements: sort only
-/// the first block, then expand it in place (backward) with the short leftover
-/// tail and the exceptions. Anything else bails after a few sampled compares.
-fn brp_try<'a>(data: &mut [&'a str], scratch: &mut [u8], body: fn(&mut [&'a str], &mut [u8])) -> bool {
-    let n = data.len();
-    if n < 65536 {
-        return false;
-    }
-    let mut b = 0usize;
-    let mut r = 16usize;
-    while r >= 2 {
-        let bb = n / r;
-        let step = bb / 8;
-        let mut ok = true;
-        for k in 0..8 {
-            let i = k * step + 3;
-            let x = data[i];
-            if x != data[i + bb] || x != data[i + (r - 1) * bb] {
-                ok = false;
-                break;
-            }
-        }
-        if ok {
-            b = bb;
-            break;
-        }
-        r -= 1;
-    }
-    if b == 0 {
-        return false;
-    }
-    let q = n / b;
-    let rem = n - q * b;
-    if rem > 16 {
-        return false;
-    }
-    let mut xp = [""; 8];
-    let mut ex = [""; 24];
-    let mut m = 0usize;
-    for c in 1..=q {
-        let lo = c * b;
-        let hi = (lo + b).min(n);
-        let len = hi - lo;
-        let (a, rest) = data.split_at(lo);
-        let mut off = 0usize;
-        while off < len {
-            let e = (off + 4096).min(len);
-            let src = &a[off..e];
-            let dst = &rest[off..e];
-            if src != dst {
-                for (k, (&x, &y)) in dst.iter().zip(src.iter()).enumerate() {
-                    if x != y {
-                        if m == 8 {
-                            return false;
-                        }
-                        let _ = k;
-                        xp[m] = y;
-                        ex[m] = x;
-                        m += 1;
-                    }
-                }
-            }
-            off = e;
-        }
-    }
-    // One removal per distinct value keeps every expanded count >= 1.
-    for i in 0..m {
-        for j in 0..i {
-            if xp[i] == xp[j] {
-                return false;
-            }
-        }
-    }
-    ex[m..m + rem].copy_from_slice(&data[..rem]);
-    let ne0 = m + rem;
-    body(&mut data[..b], scratch);
-    brp_ins(&mut xp[..m]);
-    brp_ins(&mut ex[..ne0]);
-    let hn = b.min(16);
-    let mut head = [""; 16];
-    head[..hn].copy_from_slice(&data[..hn]);
-    let mut w = n;
-    let mut ne = ne0;
-    let mut np = m;
-    let mut i = b;
-    while i > 0 {
-        i -= 1;
-        let s = if i < 16 { head[i] } else { data[i] };
-        let ks = brp_key(s);
-        while ne > 0 && brp_key(ex[ne - 1]) > ks {
-            ne -= 1;
-            w -= 1;
-            data[w] = ex[ne];
-        }
-        let mut c = q;
-        if ne > 0 && brp_key(ex[ne - 1]) == ks {
-            ne -= 1;
-            c += 1;
-        }
-        if np > 0 && brp_key(xp[np - 1]) == ks {
-            np -= 1;
-            c -= 1;
-        }
-        w -= c;
-        data[w..w + c].fill(s);
-    }
-    while ne > 0 {
-        ne -= 1;
-        w -= 1;
-        data[w] = ex[ne];
-    }
-    true
 }
