@@ -1088,8 +1088,59 @@ fn natural_runs_i10k_cold(data: &mut [i64], first_e: usize, mut desc: u64) -> bo
     true
 }
 
-#[cold]
+const BLOCK: usize = 16;
+
 #[inline(never)]
+fn sort_pairs(pairs: &mut [(i64, u16); 128], m: usize) {
+    const RUN: usize = BLOCK;
+    let mut lo = 0;
+    while lo < m {
+        let hi = (lo + RUN).min(m);
+        for i in lo + 1..hi {
+            let cur = pairs[i];
+            let mut j = i;
+            while j > lo && cur.0 < pairs[j - 1].0 {
+                pairs[j] = pairs[j - 1];
+                j -= 1;
+            }
+            pairs[j] = cur;
+        }
+        lo = hi;
+    }
+    if m <= RUN {
+        return;
+    }
+    let mut tmp = [(0i64, 0u16); 128];
+    let mut width = RUN;
+    let mut in_tmp = false;
+    while width < m {
+        let (src, dst) = if in_tmp { (&tmp, &mut *pairs) } else { (&*pairs, &mut tmp) };
+        let mut lo = 0;
+        while lo < m {
+            let mid = (lo + width).min(m);
+            let hi = (lo + 2 * width).min(m);
+            let (mut a, mut b, mut o) = (lo, mid, lo);
+            while a < mid && b < hi {
+                let take_b = src[b].0 < src[a].0;
+                dst[o] = if take_b { src[b] } else { src[a] };
+                b += take_b as usize;
+                a += (!take_b) as usize;
+                o += 1;
+            }
+            dst[o..o + mid - a].copy_from_slice(&src[a..mid]);
+            o += mid - a;
+            dst[o..hi].copy_from_slice(&src[b..hi]);
+            lo = hi;
+        }
+        in_tmp = !in_tmp;
+        width *= 2;
+    }
+    if in_tmp {
+        pairs[..m].copy_from_slice(&tmp[..m]);
+    }
+}
+
+#[cold]
 fn nfu_try_i10k(data: &mut [i64]) -> bool {
     let n = data.len();
     let mut keys = [0i64; 256];
@@ -1160,15 +1211,7 @@ fn nfu_try_i10k(data: &mut [i64]) -> bool {
             m += 1;
         }
     }
-    for i in 1..m {
-        let cur = pairs[i];
-        let mut j = i;
-        while j > 0 && cur.0 < pairs[j - 1].0 {
-            pairs[j] = pairs[j - 1];
-            j -= 1;
-        }
-        pairs[j] = cur;
-    }
+    sort_pairs(&mut pairs, m);
     if p == n {
         let mut w = 0usize;
         for &(k, c) in &pairs[..m] {
