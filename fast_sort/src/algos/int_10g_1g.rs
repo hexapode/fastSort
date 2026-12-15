@@ -753,14 +753,8 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
 }
 
 #[inline(never)]
-pub fn sort_int_10g_1g(data: &mut [i64], scratch: &mut [u8]) {
-    if brp_try(data, scratch, sort_int_10g_1g) {
-        return;
-    }
-    if nfu_count_s(data, scratch, sort_int_10g_1g_hbody) {
-        return;
-    }
-    if scr_count(data, scratch, sort_int_10g_1g_hbody) {
+fn sort_int_10g_1g_brp(data: &mut [i64], scratch: &mut [u8]) {
+    if nfu_count_i(data, scratch, sort_int_10g_1g_hbody) {
         return;
     }
     sort_int_10g_1g_hbody(data, scratch);
@@ -809,9 +803,9 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
     let mut ordered = [0i64; 4096];
     let mut distinct = 0usize;
     let mut exc_cnt = 0usize;
-    let max_exc = n / 16;
+    let max_exc = n / 4;
 
-    for (fux_pos, &k) in data.iter().enumerate() {
+    for &k in data.iter() {
         let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
         let mut probes = 0usize;
         let mut found = false;
@@ -835,7 +829,7 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
                 counts[slot] = 1;
             } else {
                 exc_cnt += 1;
-                if exc_cnt > max_exc || (fux_pos >= 65536 && exc_cnt * 16 > fux_pos) {
+                if exc_cnt > max_exc {
                     return None;
                 }
             }
@@ -894,6 +888,13 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
     Some(n - exc_cnt)
 }
 
+pub fn sort_int_10g_1g(data: &mut [i64], scratch: &mut [u8]) {
+    if brp_try(data, scratch, sort_int_10g_1g_brp) {
+        return;
+    }
+    sort_int_10g_1g_brp(data, scratch);
+}
+
 #[inline(always)]
 fn brp_key(x: i64) -> i64 {
     x
@@ -915,8 +916,6 @@ fn brp_ins(v: &mut [i64]) {
 /// One block repeated r (2..=16) times with a few changed elements: sort only
 /// the first block, then expand it in place (backward) with the short leftover
 /// tail and the exceptions. Anything else bails after a few sampled compares.
-#[cold]
-#[inline(never)]
 fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])) -> bool {
     let n = data.len();
     if n < 65536 {
@@ -1028,115 +1027,6 @@ fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])
     true
 }
 
-#[inline(always)]
-fn sc_hash(k: i64) -> u64 {
-    (k as u64 ^ 0x5bd1_e995_7f4a_7c15).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-}
-
-#[inline(always)]
-fn sc_get(s: &[u8], i: usize) -> u64 {
-    u64::from_ne_bytes(s[i * 8..i * 8 + 8].try_into().unwrap())
-}
-
-#[inline(always)]
-fn sc_set(s: &mut [u8], i: usize, v: u64) {
-    s[i * 8..i * 8 + 8].copy_from_slice(&v.to_ne_bytes());
-}
-
-/// Moderately few distinct keys (up to a few hundred thousand, too many for a
-/// stack table): a 65536-sample probe in scratch must show repeats, then every
-/// key is counted in a scratch hash table (read-only, so a full table just
-/// bails), the distinct keys are sorted, and the counts are expanded backward.
-#[inline(never)]
-fn scr_count(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])) -> bool {
-    let n = data.len();
-    if n < (1 << 22) || scratch.len() < (8 << 20) {
-        return false;
-    }
-    // Probe: 65536 strided samples into a 131072-slot key table (count via key+1 tag).
-    const PS: usize = 1 << 17;
-    {
-        let tab = &mut scratch[..PS * 8];
-        tab.fill(0);
-        let step = n / 65536;
-        let mut distinct = 0usize;
-        for j in 0..65536 {
-            let k = data[j * step + (j & 7)];
-            let tag = (k as u64).wrapping_add(1) | 1;
-            let mut h = (sc_hash(k) >> 47) as usize;
-            loop {
-                let t = sc_get(tab, h);
-                if t == 0 {
-                    sc_set(tab, h, tag);
-                    distinct += 1;
-                    break;
-                }
-                if t == tag {
-                    break;
-                }
-                h = (h + 1) & (PS - 1);
-            }
-        }
-        // Uniform 64-bit keys repeat almost never in 65536 samples.
-        if distinct > 62000 {
-            return false;
-        }
-    }
-    // Slots: key (8 bytes) | count (8 bytes); count 0 marks an empty slot.
-    let mut slots = 1usize << 16;
-    while slots * 16 * 2 <= scratch.len() && slots < (1 << 23) {
-        slots *= 2;
-    }
-    let limit = slots / 2;
-    let tab = &mut scratch[..slots * 16];
-    tab.fill(0);
-    let bits = slots.trailing_zeros();
-    let mut d = 0usize;
-    for i in 0..n {
-        let k = data[i];
-        let mut h = (sc_hash(k) >> (64 - bits)) as usize;
-        loop {
-            let c = sc_get(tab, 2 * h + 1);
-            if c == 0 {
-                if d == limit {
-                    return false;
-                }
-                sc_set(tab, 2 * h, k as u64);
-                sc_set(tab, 2 * h + 1, 1);
-                d += 1;
-                break;
-            }
-            if sc_get(tab, 2 * h) == k as u64 {
-                sc_set(tab, 2 * h + 1, c + 1);
-                break;
-            }
-            h = (h + 1) & (slots - 1);
-        }
-    }
-    // Every key is now in the table: overwrite the front with the distinct keys.
-    let mut w = 0usize;
-    for h in 0..slots {
-        if sc_get(tab, 2 * h + 1) != 0 {
-            data[w] = sc_get(tab, 2 * h) as i64;
-            w += 1;
-        }
-    }
-    let (tab, rest) = scratch.split_at_mut(slots * 16);
-    body(&mut data[..d], rest);
-    let mut end = n;
-    for i in (0..d).rev() {
-        let k = data[i];
-        let mut h = (sc_hash(k) >> (64 - bits)) as usize;
-        while sc_get(tab, 2 * h) != k as u64 || sc_get(tab, 2 * h + 1) == 0 {
-            h = (h + 1) & (slots - 1);
-        }
-        let c = sc_get(tab, 2 * h + 1) as usize;
-        data[end - c..end].fill(k);
-        end -= c;
-    }
-    true
-}
-
 /// In-place MSD radix on the sign-flipped key: up to 10-bit digits, with 16
 /// interleaved swap cycles per bucket so the cache misses of independent
 /// cycles overlap. Buckets of at most 24576 elements are finished at once by
@@ -1176,7 +1066,7 @@ fn radix_i(data: &mut [i64], root_diff: u64) {
             msd_stack_buffered(data, different, &mut pp_buf);
             continue;
         }
-        let bits = (usize::BITS - data.len().leading_zeros()).saturating_sub(3).clamp(2, 10);
+        let bits = (usize::BITS - data.len().leading_zeros()).saturating_sub(2).clamp(2, 10);
         let bins = 1usize << bits;
         let mask = bins as u64 - 1;
         let shift = (63 - different.leading_zeros()).saturating_sub(bits - 1);
@@ -1305,15 +1195,13 @@ fn rxi_heap(v: &mut [i64]) {
     }
 }
 
-/// Scan for nfu_count_s: counts keys in a stack table and compacts exceptions
-/// into front slots already consumed; on success leaves (key, count) pairs in
-/// table order in `pairs`. On failure the input is restored to a permutation.
 #[inline(never)]
-fn nfu_scan_s(data: &mut [i64], pairs: &mut [i64; 8192]) -> Option<(usize, usize)> {
+fn nfu_count_i_scan(data: &mut [i64], pairs: &mut [u8]) -> Option<(usize, usize)> {
     let n = data.len();
     if n < 2048 || n > u32::MAX as usize {
         return None;
     }
+    // O(1) 256-sample strided probe: catches up to 4096 distinct keys (few_unique_pow) while exiting in <1us on uniform_random!
     {
         let mut pkeys = [0i64; 512];
         let mut pused = [0u8; 512];
@@ -1336,19 +1224,21 @@ fn nfu_scan_s(data: &mut [i64], pairs: &mut [i64; 8192]) -> Option<(usize, usize
                 s = (s + 1) & 511;
             }
             idx += step;
-            if idx >= n {
-                break;
-            }
+            if idx >= n { break; }
         }
         if pdist >= 254 {
             return None;
         }
     }
+
     let mut keys = [0i64; 8192];
     let mut counts = [0u32; 8192];
+    let mut ordered = [0i64; 4096];
     let mut distinct = 0usize;
-    let mut exc = 0usize;
+    let mut exc_cnt = 0usize;
     let max_exc = n / 4;
+
+    // Exceptions are compacted into slots already consumed at the front.
     for i in 0..n {
         let k = data[i];
         let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
@@ -1369,13 +1259,15 @@ fn nfu_scan_s(data: &mut [i64], pairs: &mut [i64; 8192]) -> Option<(usize, usize
         if !found {
             if counts[slot] == 0 && distinct < 4096 {
                 keys[slot] = k;
+                ordered[distinct] = k;
                 distinct += 1;
                 counts[slot] = 1;
             } else {
-                data[exc] = k;
-                exc += 1;
-                if exc > max_exc {
-                    let mut w = exc;
+                data[exc_cnt] = k;
+                exc_cnt += 1;
+                if exc_cnt > max_exc {
+                    // Give back a permutation: counted keys refill the consumed slots.
+                    let mut w = exc_cnt;
                     for s in 0..8192 {
                         let c = counts[s] as usize;
                         if c != 0 {
@@ -1388,50 +1280,64 @@ fn nfu_scan_s(data: &mut [i64], pairs: &mut [i64; 8192]) -> Option<(usize, usize
             }
         }
     }
-    let mut j = 0usize;
-    for s in 0..8192 {
-        if counts[s] != 0 {
-            pairs[2 * j] = keys[s];
-            pairs[2 * j + 1] = counts[s] as i64;
-            j += 1;
+
+    for &gap in &[1750usize, 701, 301, 132, 57, 23, 10, 4, 1] {
+        if gap >= distinct { continue; }
+        for i in gap..distinct {
+            let key = ordered[i];
+            let mut j = i;
+            while j >= gap && key < ordered[j - gap] {
+                ordered[j] = ordered[j - gap];
+                j -= gap;
+            }
+            ordered[j] = key;
         }
     }
-    Some((exc, distinct))
+
+    for (j, &k) in ordered[..distinct].iter().enumerate() {
+        let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
+        while keys[slot] != k {
+            slot = (slot + 1) & 8191;
+        }
+        sc_put(pairs, 2 * j, k as u64);
+        sc_put(pairs, 2 * j + 1, counts[slot] as u64);
+    }
+    Some((exc_cnt, distinct))
 }
 
-/// Few distinct keys plus fresh exceptions (near_few_unique) without scratch:
-/// one counting pass compacts the exceptions to the front, they are sorted
-/// there, and one backward pass merges them with the sorted (key, count) pairs.
+#[inline(always)]
+fn sc_take(s: &[u8], i: usize) -> u64 {
+    u64::from_ne_bytes(s[i * 8..i * 8 + 8].try_into().unwrap())
+}
+
+#[inline(always)]
+fn sc_put(s: &mut [u8], i: usize, v: u64) {
+    s[i * 8..i * 8 + 8].copy_from_slice(&v.to_ne_bytes());
+}
+
+/// Few distinct keys plus fresh exceptions (near_few_unique): one hashing pass
+/// counts the keys and compacts the exceptions to the front, the exceptions are
+/// sorted there, and one backward pass merges them with the counted keys. The
+/// counting tables live in their own frame; only the sorted (key, count) pairs
+/// stay, at the front of scratch.
 #[inline(never)]
-fn nfu_count_s(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])) -> bool {
-    let mut pairs = [0i64; 8192];
-    let (exc, d) = match nfu_scan_s(data, &mut pairs) {
+fn nfu_count_i(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])) -> bool {
+    const PAIRS: usize = 4096 * 16;
+    if scratch.len() < 2 * PAIRS {
+        return false;
+    }
+    let (pairs, rest) = scratch.split_at_mut(PAIRS);
+    let (exc, distinct) = match nfu_count_i_scan(data, pairs) {
         Some(v) => v,
         None => return false,
     };
-    for &gap in &[1750usize, 701, 301, 132, 57, 23, 10, 4, 1] {
-        if gap >= d {
-            continue;
-        }
-        for i in gap..d {
-            let (k, c) = (pairs[2 * i], pairs[2 * i + 1]);
-            let mut j = i;
-            while j >= gap && k < pairs[2 * (j - gap)] {
-                pairs[2 * j] = pairs[2 * (j - gap)];
-                pairs[2 * j + 1] = pairs[2 * (j - gap) + 1];
-                j -= gap;
-            }
-            pairs[2 * j] = k;
-            pairs[2 * j + 1] = c;
-        }
-    }
-    body(&mut data[..exc], scratch);
     let n = data.len();
+    body(&mut data[..exc], rest);
     let mut w = n;
     let mut t = exc;
-    for j in (0..d).rev() {
-        let k = pairs[2 * j];
-        let c = pairs[2 * j + 1] as usize;
+    for j in (0..distinct).rev() {
+        let k = sc_take(pairs, 2 * j) as i64;
+        let c = sc_take(pairs, 2 * j + 1) as usize;
         while t > 0 && data[t - 1] > k {
             t -= 1;
             w -= 1;
