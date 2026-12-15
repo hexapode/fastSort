@@ -428,7 +428,7 @@ where
                 compare(&v[i], &v[i + 1]) == Ordering::Greater
             })
             .count()
-            >= 7;
+            >= 4;
     let mut stack = [(0usize, 0usize, 0usize, false); 128];
     let mut sp = 0usize;
     stack[sp] = (0, len, limit, false);
