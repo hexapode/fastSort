@@ -123,7 +123,7 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
         msd_stack_buffered(data, diff, &mut buf);
         return;
     }
-    radix_i(data, diff);
+    rx_pick(data, diff);
 }
 
 #[inline(never)]
@@ -814,9 +814,9 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
     let mut ordered = [0i64; 4096];
     let mut distinct = 0usize;
     let mut exc_cnt = 0usize;
-    let max_exc = n / 4;
+    let max_exc = n / 16;
 
-    for &k in data.iter() {
+    for (fux_pos, &k) in data.iter().enumerate() {
         let mut slot = ((k as u64).wrapping_mul(0x9e3779b97f4a7c15) >> 51) as usize;
         let mut probes = 0usize;
         let mut found = false;
@@ -840,7 +840,7 @@ fn neon_few_unique_hash_i(data: &mut [i64]) -> Option<usize> {
                 counts[slot] = 1;
             } else {
                 exc_cnt += 1;
-                if exc_cnt > max_exc {
+                if exc_cnt > max_exc || (fux_pos >= 65536 && exc_cnt * 16 > fux_pos) {
                     return None;
                 }
             }
@@ -1257,6 +1257,26 @@ fn quicksort(v: &mut [i64]) {
 }
 
 
+
+/// Large, random-looking inputs go to the interleaved 10-bit `radix_i`; partly
+/// ordered or smaller ones keep the 6-bit `msd_radix`, which is faster there.
+#[inline(never)]
+fn rx_pick(data: &mut [i64], diff: u64) {
+    let n = data.len();
+    if n >= 1 << 23 {
+        let step = n / 257;
+        let mut desc = 0usize;
+        for i in 0..256 {
+            let p = i * step + (i & 7);
+            desc += (data[p + 1] < data[p]) as usize;
+        }
+        if desc >= 80 {
+            radix_i(data, diff);
+            return;
+        }
+    }
+    msd_radix(data, diff);
+}
 
 /// In-place MSD radix on the sign-flipped key: up to 10-bit digits, with 16
 /// interleaved swap cycles per bucket so the cache misses of independent
