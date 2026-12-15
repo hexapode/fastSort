@@ -302,7 +302,7 @@ fn msd_stack_buffered(all: &mut [i64], root_diff: u64, buf: &mut [i64; 24576]) {
             }
             continue;
         }
-        if n <= 32 {
+        if n <= 24 {
             if !in_all {
                 all[lo..hi].copy_from_slice(&buf[lo..hi]);
             }
