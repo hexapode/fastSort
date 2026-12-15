@@ -7,7 +7,9 @@ fn sort_float_10g_1k_fbody(data: &mut [f64], scratch: &mut [u8]) {
     if repeated_scan_f(data) {
         return;
     }
-    if few_unique_f(data) {
+    let counted = few_unique_f(data);
+    if counted != 0 {
+        finish_counted_prefix(data, counted);
         return;
     }
     if arith_place_scale(data) {
@@ -25,34 +27,7 @@ fn sort_float_10g_1k_fbody(data: &mut [f64], scratch: &mut [u8]) {
     }
     if data.len() >= 4096 && data.len() <= u32::MAX as usize {
         if let Some(mid) = count_small_alphabet(data) {
-            if mid < data.len() {
-                let tail = &mut data[mid..];
-                if tail.len() <= 32 {
-                    for i in 1..tail.len() {
-                        let x = tail[i];
-                        let xk = nf_key(x);
-                        let mut j = i;
-                        while j > 0 && xk < nf_key(tail[j - 1]) {
-                            tail[j] = tail[j - 1];
-                            j -= 1;
-                        }
-                        tail[j] = x;
-                    }
-                } else {
-                    let first = encode(tail[0].to_bits());
-                    let mut diff = 0u64;
-                    for v in tail.iter_mut() {
-                        let k = encode(v.to_bits());
-                        diff |= k ^ first;
-                        *v = f64::from_bits(k);
-                    }
-                    radix(tail, diff);
-                    for v in tail.iter_mut() {
-                        *v = f64::from_bits(unsortable(v.to_bits()));
-                    }
-                }
-                neon_merge_two_f(data, mid);
-            }
+            finish_counted_prefix(data, mid);
             return;
         }
     }
@@ -428,9 +403,9 @@ fn count_small_alphabet(data: &mut [f64]) -> Option<usize> {
     let mut ordered = [0u64; 4096];
     let mut distinct = 0usize;
     let mut exc_cnt = 0usize;
-    let max_exc = n / 16;
+    let max_exc = n / 4;
 
-    for (fux_pos, &value) in data.iter().enumerate() {
+    for &value in data.iter() {
         let key = sortable(value.to_bits());
         let mut slot = hash(key);
         let mut probes = 0usize;
@@ -455,7 +430,7 @@ fn count_small_alphabet(data: &mut [f64]) -> Option<usize> {
                 counts[slot] = 1;
             } else {
                 exc_cnt += 1;
-                if exc_cnt > max_exc || (fux_pos >= 65536 && exc_cnt * 16 > fux_pos) {
+                if exc_cnt > max_exc {
                     return None;
                 }
             }
@@ -1121,81 +1096,52 @@ fn repeated_scan_f(data: &mut [f64]) -> bool {
     repeated_runs_f(data, &bounds[..runs + 1])
 }
 
-/// Inputs with at most FEW_MAX distinct bit patterns are counted in a stack
-/// hash table, the distinct keys are ordered by `total_cmp`, and the slice is
-/// rewritten from the counts. Equal keys are bitwise identical, so the result
-/// is exactly the sorted input. Returns false (input untouched) as soon as
-/// the table would exceed its load limit.
+/// Count a low-cardinality prefix. If fresh keys start arriving late,
+/// retain the work already done and leave the remaining suffix untouched.
+/// Zero means no progress and guarantees that the input is unchanged.
 #[inline(never)]
-fn few_unique_f(data: &mut [f64]) -> bool {
+fn few_unique_f(data: &mut [f64]) -> usize {
     const BITS: u32 = 14;
     const CAP: usize = 1 << BITS;
-    const FEW_MAX: usize = CAP * 3 / 4;
-    const FEW_DEFER: usize = 0;
     let n = data.len();
-    if n < (1 << 20) {
-        return false;
-    }
-    if !few_prefix_f(&data[..2048]) {
-        return false;
+    if n < (1 << 20) || !few_prefix_f(&data[..2048]) {
+        return 0;
     }
     let mut keys = [0u64; CAP];
     let mut counts = [0u32; CAP];
     let mut distinct = 0usize;
-    let warm = 1 << 16;
-    for &x in data[..warm].iter() {
+    let mut limit = CAP * 3 / 4;
+    let mut late = false;
+    let mut mid = n;
+    for (i, &x) in data.iter().enumerate() {
         let b = x.to_bits();
         let mut h = (b.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - BITS)) as usize;
-        loop {
-            let c = counts[h];
-            if c == 0 {
-                if distinct == FEW_MAX {
-                    return false;
-                }
-                distinct += 1;
-                keys[h] = b;
-                counts[h] = 1;
-                break;
-            }
-            if keys[h] == b {
-                if c == u32::MAX {
-                    return false;
-                }
-                counts[h] = c + 1;
-                break;
-            }
+        while counts[h] != 0 && keys[h] != b {
             h = (h + 1) & (CAP - 1);
         }
-    }
-    if distinct <= FEW_DEFER {
-        return false;
-    }
-    for &x in data[warm..].iter() {
-        let b = x.to_bits();
-        let mut h = (b.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - BITS)) as usize;
-        loop {
-            let c = counts[h];
-            if c == 0 {
-                if distinct == FEW_MAX {
-                    return false;
+        if counts[h] == 0 {
+            // Bound the cost of sorting new keys after a long counted prefix.
+            if !late && i >= n - n / 4 {
+                late = true;
+                limit = limit.min(distinct + 64);
+            }
+            if distinct == limit {
+                if i < n - n / 4 {
+                    return 0;
                 }
-                distinct += 1;
-                keys[h] = b;
-                counts[h] = 1;
+                mid = i;
                 break;
             }
-            if keys[h] == b {
-                if c == u32::MAX {
-                    return false;
-                }
-                counts[h] = c + 1;
-                break;
-            }
-            h = (h + 1) & (CAP - 1);
+            distinct += 1;
+            keys[h] = b;
         }
+        if counts[h] == u32::MAX {
+            return 0;
+        }
+        counts[h] += 1;
     }
-    finish_few_f(data, &mut keys, &mut counts);
-    true
+    finish_few_f(&mut data[..mid], &mut keys, &mut counts);
+    mid
 }
 
 /// Orders the distinct keys (unused slots have count 0 and are dropped) and
@@ -1290,6 +1236,19 @@ fn sort_float_10g_1k_nfu(data: &mut [f64], scratch: &mut [u8]) {
     if neon_adaptive_runs_f(data, scratch) {
         return;
     }
+    if data.len() >= 4096 && neon_sampled_nearly_sorted_f(data) && neon_partial_insertion_f(data, data.len() * 8) {
+        return;
+    }
+    if data.len() >= 65536 && neon_sample_has_dups_f(data) {
+        // Count small alphabets before the duplicate-aware quicksort takes them.
+        let counted = few_unique_f(data);
+        if counted != 0 {
+            finish_counted_prefix(data, counted);
+            return;
+        }
+        neon_quicksort_f(data);
+        return;
+    }
     sort_float_10g_1k_fbody(data, scratch);
 }
 
@@ -1297,6 +1256,27 @@ fn sort_float_10g_1k_nfu(data: &mut [f64], scratch: &mut [u8]) {
 fn nf_key(x: f64) -> u64 {
     let b = x.to_bits();
     b ^ ((((b as i64) >> 63) as u64) | (1u64 << 63))
+}
+
+// Test adjacent pairs in independent groups on long ascending runs.
+// Leave a failed group for the scalar loop to find the exact boundary.
+#[inline(always)]
+fn extend_ascending(data: &[f64], mut hi: usize) -> usize {
+    while data.len() - hi >= 16 {
+        let block = &data[hi - 1..hi + 16];
+        let mut ordered = true;
+        for i in 0..16 {
+            ordered &= nf_key(block[i]) <= nf_key(block[i + 1]);
+        }
+        if !ordered {
+            break;
+        }
+        hi += 16;
+    }
+    while hi < data.len() && nf_key(data[hi]) >= nf_key(data[hi - 1]) {
+        hi += 1;
+    }
+    hi
 }
 
 #[inline(never)]
@@ -1320,9 +1300,7 @@ fn neon_adaptive_runs_f(data: &mut [f64], scratch: &mut [u8]) -> bool {
                 data[lo..hi].reverse();
             } else {
                 hi += 1;
-                while hi < n && nf_key(data[hi]) >= nf_key(data[hi - 1]) {
-                    hi += 1;
-                }
+                hi = extend_ascending(data, hi);
                 if runs == 0 {
                     first_asc_end = hi;
                 }
@@ -1485,7 +1463,41 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
     }
 }
 
-fn sort_float_10g_1k_brp(data: &mut [f64], scratch: &mut [u8]) {
+// The counting table has already left the stack, so the tail can use
+// the full radix workspace even if the prefix used a large histogram.
+#[inline(never)]
+fn finish_counted_prefix(data: &mut [f64], mid: usize) {
+    if mid < data.len() {
+        let tail = &mut data[mid..];
+        if tail.len() <= 32 {
+            for i in 1..tail.len() {
+                let x = tail[i];
+                let xk = nf_key(x);
+                let mut j = i;
+                while j > 0 && xk < nf_key(tail[j - 1]) {
+                    tail[j] = tail[j - 1];
+                    j -= 1;
+                }
+                tail[j] = x;
+            }
+        } else {
+            let first = encode(tail[0].to_bits());
+            let mut diff = 0u64;
+            for v in tail.iter_mut() {
+                let k = encode(v.to_bits());
+                diff |= k ^ first;
+                *v = f64::from_bits(k);
+            }
+            radix(tail, diff);
+            for v in tail.iter_mut() {
+                *v = f64::from_bits(unsortable(v.to_bits()));
+            }
+        }
+        neon_merge_two_f(data, mid);
+    }
+}
+
+pub fn sort_float_10g_1k(data: &mut [f64], scratch: &mut [u8]) {
     if nfu_try(data, scratch, sort_float_10g_1k_nfu) {
         return;
     }
@@ -1615,25 +1627,164 @@ fn nfu_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
     true
 }
 
-pub fn sort_float_10g_1k(data: &mut [f64], scratch: &mut [u8]) {
-    if brp_try(data, scratch, sort_float_10g_1k_brp) {
-        return;
+#[inline(never)]
+fn neon_sampled_nearly_sorted_f(data: &[f64]) -> bool {
+    let n = data.len();
+    let step = (n / 128).max(1);
+    let mut c_inv = 0usize;
+    let mut prev = nf_key(data[0]);
+    let mut k = step;
+    while k < n {
+        let cur = nf_key(data[k]);
+        if prev > cur {
+            c_inv += 1;
+            if c_inv > 16 {
+                return false;
+            }
+        }
+        prev = cur;
+        k += step;
     }
-    sort_float_10g_1k_brp(data, scratch);
+    true
+}
+
+#[inline(never)]
+fn neon_partial_insertion_f(data: &mut [f64], budget: usize) -> bool {
+    let n = data.len();
+    let mut shifts = 0usize;
+    // Fast-abort if early local disorder is too high (e.g., global swaps or long-range noise)
+    let early_n = n.min(8192);
+    let early_budget = early_n * 8;
+    for i in 1..early_n {
+        let x = data[i];
+        let xk = nf_key(x);
+        if xk < nf_key(data[i - 1]) {
+            let mut j = i;
+            while j > 0 && xk < nf_key(data[j - 1]) {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            shifts += i - j;
+            if shifts > early_budget {
+                return false;
+            }
+        }
+    }
+    for i in early_n..n {
+        let x = data[i];
+        let xk = nf_key(x);
+        if xk < nf_key(data[i - 1]) {
+            let mut j = i;
+            while j > 0 && xk < nf_key(data[j - 1]) {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            shifts += i - j;
+            if shifts > budget {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[inline(never)]
+fn neon_sample_has_dups_f(data: &[f64]) -> bool {
+    let n = data.len();
+    let mut s = [0u64; 64];
+    let step = n / 64;
+    for i in 0..64 {
+        s[i] = nf_key(data[i * step]);
+    }
+    for i in 1..64 {
+        let x = s[i];
+        let mut j = i;
+        while j > 0 && x < s[j - 1] {
+            s[j] = s[j - 1];
+            j -= 1;
+        }
+        s[j] = x;
+    }
+    let mut dups = 0usize;
+    for i in 1..64 {
+        if s[i] == s[i - 1] {
+            dups += 1;
+        }
+    }
+    dups >= 2
 }
 
 #[inline(always)]
-fn brp_key(x: f64) -> u64 {
-    let b = x.to_bits();
-    b ^ (((b as i64 >> 63) as u64) | (1u64 << 63))
+fn nqs_median3(v: &[f64], a: usize, b: usize, c: usize) -> usize {
+    let ka = nf_key(v[a]);
+    let kb = nf_key(v[b]);
+    let kc = nf_key(v[c]);
+    let x = ka < kb;
+    let y = ka < kc;
+    if x == y {
+        let z = kb < kc;
+        if z ^ x { c } else { b }
+    } else {
+        a
+    }
+}
+
+fn nqs_median3_rec(v: &[f64], mut a: usize, mut b: usize, mut c: usize, n: usize) -> usize {
+    if n * 8 >= 64 {
+        let n8 = n / 8;
+        a = nqs_median3_rec(v, a, a + n8 * 4, a + n8 * 7, n8);
+        b = nqs_median3_rec(v, b, b + n8 * 4, b + n8 * 7, n8);
+        c = nqs_median3_rec(v, c, c + n8 * 4, c + n8 * 7, n8);
+    }
+    nqs_median3(v, a, b, c)
 }
 
 #[inline(always)]
-fn brp_ins(v: &mut [f64]) {
+fn nqs_choose_pivot(v: &[f64]) -> usize {
+    let len = v.len();
+    let l8 = len / 8;
+    if len < 64 {
+        nqs_median3(v, 0, l8 * 4, l8 * 7)
+    } else {
+        nqs_median3_rec(v, 0, l8 * 4, l8 * 7, l8)
+    }
+}
+
+#[inline(always)]
+fn nqs_partition_lt(v: &mut [f64], pivot: u64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let less = nf_key(x) < pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += less as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn nqs_partition_le(v: &mut [f64], pivot: u64) -> usize {
+    let mut lt = 0usize;
+    for i in 0..v.len() {
+        let x = v[i];
+        let le = nf_key(x) <= pivot;
+        v[i] = v[lt];
+        v[lt] = x;
+        lt += le as usize;
+    }
+    lt
+}
+
+#[inline(always)]
+fn nqs_insertion(v: &mut [f64]) {
     for i in 1..v.len() {
         let x = v[i];
+        let xk = nf_key(x);
         let mut j = i;
-        while j > 0 && brp_key(v[j - 1]) > brp_key(x) {
+        while j > 0 && xk < nf_key(v[j - 1]) {
             v[j] = v[j - 1];
             j -= 1;
         }
@@ -1641,116 +1792,71 @@ fn brp_ins(v: &mut [f64]) {
     }
 }
 
-/// One block repeated r (2..=16) times with a few changed elements: sort only
-/// the first block, then expand it in place (backward) with the short leftover
-/// tail and the exceptions. Anything else bails after a few sampled compares.
-fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])) -> bool {
-    let n = data.len();
-    if n < 65536 {
-        return false;
-    }
-    let mut b = 0usize;
-    let mut r = 16usize;
-    while r >= 2 {
-        let bb = n / r;
-        let step = bb / 8;
-        let mut ok = true;
-        for k in 0..8 {
-            let i = k * step + 3;
-            let x = data[i];
-            if x.to_bits() != data[i + bb].to_bits() || x.to_bits() != data[i + (r - 1) * bb].to_bits() {
-                ok = false;
-                break;
-            }
-        }
-        if ok {
-            b = bb;
-            break;
-        }
-        r -= 1;
-    }
-    if b == 0 {
-        return false;
-    }
-    let q = n / b;
-    let rem = n - q * b;
-    if rem > 16 {
-        return false;
-    }
-    let mut xp = [0f64; 8];
-    let mut ex = [0f64; 24];
-    let mut m = 0usize;
-    for c in 1..=q {
-        let lo = c * b;
-        let hi = (lo + b).min(n);
-        let len = hi - lo;
-        let (a, rest) = data.split_at(lo);
-        let mut off = 0usize;
-        while off < len {
-            let e = (off + 4096).min(len);
-            let src = &a[off..e];
-            let dst = &rest[off..e];
-            if !src.iter().zip(dst.iter()).all(|(x, y)| x.to_bits() == y.to_bits()) {
-                for (k, (&x, &y)) in dst.iter().zip(src.iter()).enumerate() {
-                    if x.to_bits() != y.to_bits() {
-                        if m == 8 {
-                            return false;
-                        }
-                        let _ = k;
-                        xp[m] = y;
-                        ex[m] = x;
-                        m += 1;
-                    }
-                }
-            }
-            off = e;
-        }
-    }
-    // One removal per distinct value keeps every expanded count >= 1.
-    for i in 0..m {
-        for j in 0..i {
-            if xp[i].to_bits() == xp[j].to_bits() {
-                return false;
-            }
-        }
-    }
-    ex[m..m + rem].copy_from_slice(&data[..rem]);
-    let ne0 = m + rem;
-    body(&mut data[..b], scratch);
-    brp_ins(&mut xp[..m]);
-    brp_ins(&mut ex[..ne0]);
-    let hn = b.min(16);
-    let mut head = [0f64; 16];
-    head[..hn].copy_from_slice(&data[..hn]);
-    let mut w = n;
-    let mut ne = ne0;
-    let mut np = m;
-    let mut i = b;
-    while i > 0 {
-        i -= 1;
-        let s = if i < 16 { head[i] } else { data[i] };
-        let ks = brp_key(s);
-        while ne > 0 && brp_key(ex[ne - 1]) > ks {
-            ne -= 1;
-            w -= 1;
-            data[w] = ex[ne];
-        }
-        let mut c = q;
-        if ne > 0 && brp_key(ex[ne - 1]) == ks {
-            ne -= 1;
-            c += 1;
-        }
-        if np > 0 && brp_key(xp[np - 1]) == ks {
-            np -= 1;
-            c -= 1;
-        }
-        w -= c;
-        data[w..w + c].fill(s);
-    }
-    while ne > 0 {
-        ne -= 1;
-        w -= 1;
-        data[w] = ex[ne];
-    }
-    true
+fn nqs_heapsort(v: &mut [f64]) {
+    let n = v.len();
+    let sift = |v: &mut [f64], mut root: usize, end: usize| loop {
+        let mut child = 2 * root + 1;
+        if child >= end { break; }
+        if child + 1 < end && nf_key(v[child]) < nf_key(v[child + 1]) { child += 1; }
+        if nf_key(v[root]) >= nf_key(v[child]) { break; }
+        v.swap(root, child);
+        root = child;
+    };
+    for i in (0..n / 2).rev() { sift(v, i, n); }
+    for end in (1..n).rev() { v.swap(0, end); sift(v, 0, end); }
 }
+
+fn nqs_recurse(mut v: &mut [f64], mut pred: Option<u64>, mut limit: u32) {
+    loop {
+        let n = v.len();
+        if n <= 24 {
+            nqs_insertion(v);
+            return;
+        }
+        if limit == 0 {
+            nqs_heapsort(v);
+            return;
+        }
+        let pi = nqs_choose_pivot(v);
+        let pivot = nf_key(v[pi]);
+        if let Some(p) = pred {
+            if p == pivot {
+                let le = nqs_partition_le(v, pivot);
+                v = &mut v[le..];
+                continue;
+            }
+        }
+        v.swap(0, pi);
+        let lt = nqs_partition_lt(&mut v[1..], pivot);
+        v.swap(0, lt);
+        let (left, right_with_piv) = v.split_at_mut(lt);
+        let right = &mut right_with_piv[1..];
+        let bad = left.len() < n / 8 || right.len() < n / 8;
+        if bad {
+            limit -= 1;
+            if left.len() > 24 {
+                left.swap(0, left.len() / 4);
+                left.swap(left.len() - 1, left.len() - left.len() / 4);
+            }
+            if right.len() > 24 {
+                right.swap(0, right.len() / 4);
+                right.swap(right.len() - 1, right.len() - right.len() / 4);
+            }
+        }
+        if left.len() < right.len() {
+            nqs_recurse(left, pred, limit);
+            pred = Some(pivot);
+            v = right;
+        } else {
+            nqs_recurse(right, Some(pivot), limit);
+            v = left;
+        }
+    }
+}
+
+#[inline(never)]
+fn neon_quicksort_f(v: &mut [f64]) {
+    let limit = (usize::BITS - v.len().leading_zeros()) * 2;
+    nqs_recurse(v, None, limit);
+}
+
