@@ -264,7 +264,7 @@ fn reference_sort<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut
         refs[o..o + prefix - a].copy_from_slice(&temp[a..prefix]);
         o += prefix - a;
         refs[o..].copy_from_slice(&temp[b..]);
-    } else if prefix >= 4 {
+    } else if prefix >= 8 {
         if prefix <= 4 {
             insert_ref::<T, F, 4>(&mut refs, compare);
         }
