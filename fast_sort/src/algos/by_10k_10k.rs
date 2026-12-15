@@ -61,7 +61,7 @@ where
     }
     if (128..=512).contains(&n) && !down && end >= 3 * n / 4 {
         pdqsort_by(&mut data[end..], compare);
-        let mut ends = [0usize; 17];
+        let mut ends = [0usize; 33];
         ends[1] = end;
         ends[2] = n;
         merge_reference_runs(data, &mut ends, 2, 0, compare);
@@ -111,11 +111,11 @@ where
     // to the prefix. Sort and merge that prefix only after the remaining runs.
     if n > 1024 {
         let buffer_len = 512;
-        let mut ends = [buffer_len; 17];
-        let mut descending = 0u16;
+        let mut ends = [buffer_len; 33];
+        let mut descending = 0u32;
         let mut runs = 0;
         let mut lo = buffer_len;
-        while lo < n && runs < 16 {
+        while lo < n && runs < 32 {
             let mut hi = lo + 1;
             if hi < n {
                 let down = compare(&data[hi - 1], &data[hi]) == Ordering::Greater;
@@ -1192,12 +1192,12 @@ fn natural_compact<T, F: FnMut(&T, &T) -> Ordering>(
     first_down: bool,
 ) -> bool {
     let n = data.len();
-    let mut ends = [0usize; 17];
+    let mut ends = [0usize; 33];
     ends[1] = first_end;
-    let mut descending = first_down as u16;
+    let mut descending = first_down as u32;
     let mut runs = 1;
     let mut lo = first_end;
-    while lo < n && runs < 16 {
+    while lo < n && runs < 32 {
         let mut hi = lo + 1;
         if hi < n {
             let down = compare(&data[hi], &data[hi - 1]) == Ordering::Less;
@@ -1237,7 +1237,7 @@ fn natural_compact<T, F: FnMut(&T, &T) -> Ordering>(
 fn merge_compact_pairs<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
-    ends: &mut [usize; 17],
+    ends: &mut [usize; 33],
     mut runs: usize,
     compare: &mut F,
 ) {
@@ -1310,7 +1310,7 @@ fn write16(bytes: &mut [u8], index: usize, value: usize) {
 fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
     data: &mut [T],
     scratch: &mut [u8],
-    ends: &mut [usize; 17],
+    ends: &mut [usize; 33],
     mut runs: usize,
     compare: &mut F,
 ) {
@@ -1404,7 +1404,7 @@ fn merge_compact<T, F: FnMut(&T, &T) -> Ordering>(
 
 // Merge references before moving records; bounded independently of input size.
 #[inline(never)]
-fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &mut [usize; 17], runs: usize, descending: u16, compare: &mut F) {
+fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &mut [usize; 33], runs: usize, descending: u32, compare: &mut F) {
     if data.len() <= 320 {
         merge_reference_bounded::<T, F, 320, 160>(data, ends, runs, descending, compare);
     } else {
@@ -1412,7 +1412,7 @@ fn merge_reference_runs<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], ends: &
     }
 }
 #[inline(never)]
-fn merge_reference_bounded<T, F: FnMut(&T, &T) -> Ordering, const N: usize, const M: usize>(data: &mut [T], ends: &mut [usize; 17], mut runs: usize, descending: u16, compare: &mut F) {
+fn merge_reference_bounded<T, F: FnMut(&T, &T) -> Ordering, const N: usize, const M: usize>(data: &mut [T], ends: &mut [usize; 33], mut runs: usize, descending: u32, compare: &mut F) {
     let n = data.len();
     let base = data.as_ptr() as usize;
     let mut refs = [&data[0]; N];
