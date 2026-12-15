@@ -2780,36 +2780,51 @@ where
     if n < 256 || core::mem::size_of::<T>() == 0 {
         return false;
     }
-    // Fast single-pass checked reverse for non-ascending inputs.
-    if compare(&data[0], &data[1]) != Ordering::Less
-        && compare(&data[n - 2], &data[n - 1]) != Ordering::Less
-        && compare(&data[0], &data[n - 1]) != Ordering::Less
-    {
-        let (mut i, mut j) = (0usize, n - 1);
-        let mut ok = true;
-        while i < j {
-            if compare(&data[i], &data[i + 1]) == Ordering::Less
-                || compare(&data[j - 1], &data[j]) == Ordering::Less
-            {
-                let (mut p, mut q) = (0usize, n - 1);
-                while p < i {
-                    data.swap(p, q);
-                    p += 1;
-                    q -= 1;
+    // Helper: repair short strictly-descending equal-key plateaus after reversing a descending run.
+    #[inline(always)]
+    fn repair_plateaus<T, F: FnMut(&T, &T) -> Ordering>(s: &mut [T], compare: &mut F) -> bool {
+        let len = s.len();
+        let mut i = 1usize;
+        while i < len {
+            if compare(&s[i], &s[i - 1]) == Ordering::Less {
+                let lo = i - 1;
+                i += 1;
+                while i < len && compare(&s[i], &s[i - 1]) == Ordering::Less {
+                    i += 1;
                 }
-                ok = false;
-                break;
+                s[lo..i].reverse();
+                if lo > 0 && compare(&s[lo], &s[lo - 1]) == Ordering::Less {
+                    return false;
+                }
+            } else {
+                i += 1;
             }
-            data.swap(i, j);
-            i += 1;
-            j -= 1;
         }
-        if ok {
-            return true;
+        true
+    }
+
+    // 1. O(1)-exit sampled reverse + equal-key plateau repair (crushes reversed Record sequences).
+    if compare(&data[0], &data[n - 1]) == Ordering::Greater
+        && compare(&data[0], &data[n >> 1]) == Ordering::Greater
+        && compare(&data[n >> 1], &data[n - 1]) == Ordering::Greater
+    {
+        let step = (n - 1) / 32;
+        let mut desc = 0usize;
+        for k in 0..32 {
+            let p = k * step;
+            desc += (compare(&data[p], &data[p + step]) == Ordering::Greater) as usize;
+        }
+        if desc >= 28 {
+            data.reverse();
+            if repair_plateaus(data, compare) {
+                return true;
+            }
+            return false;
         }
     }
 
-    // O(1)-exit natural run scan (up to 64 runs; aborts at 16 runs if < 256 elems covered).
+    // 2. O(1)-exit natural run scan with plateau-tolerant descending runs (crushes organ_pipe,
+    //    sawtooth, sorted_runs even when equal-key tie-breaking creates short ascending glitches).
     let mut ends = [0usize; 65];
     let mut runs = 0usize;
     let mut lo = 0usize;
@@ -2817,11 +2832,33 @@ where
         let mut hi = lo + 1;
         if hi < n {
             if compare(&data[hi], &data[hi - 1]) == Ordering::Less {
+                // Descending run: allow short ascending equal-key plateaus of length <= 8
+                // as long as the element after the plateau drops below the plateau start.
                 hi += 1;
-                while hi < n && compare(&data[hi], &data[hi - 1]) != Ordering::Greater {
-                    hi += 1;
+                let mut had_glitch = false;
+                while hi < n {
+                    if compare(&data[hi], &data[hi - 1]) != Ordering::Greater {
+                        hi += 1;
+                    } else {
+                        // Look ahead up to 8 elements for a drop below data[hi - 1].
+                        let peak = hi - 1;
+                        let mut k = hi + 1;
+                        let lim = (hi + 8).min(n);
+                        while k < lim && compare(&data[k], &data[peak]) == Ordering::Greater {
+                            k += 1;
+                        }
+                        if k < lim {
+                            had_glitch = true;
+                            hi = k + 1;
+                        } else {
+                            break;
+                        }
+                    }
                 }
                 data[lo..hi].reverse();
+                if had_glitch && !repair_plateaus(&mut data[lo..hi], compare) {
+                    return false;
+                }
             } else {
                 hi += 1;
                 while hi < n && compare(&data[hi], &data[hi - 1]) != Ordering::Less {
@@ -2845,7 +2882,6 @@ where
     neon_merge_runs_by(data, &mut ends, runs, compare);
     true
 }
-
 #[inline(never)]
 fn neon_merge_runs_by<T, F>(data: &mut [T], ends: &mut [usize; 65], mut runs: usize, compare: &mut F)
 where
