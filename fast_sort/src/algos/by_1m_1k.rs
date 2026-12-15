@@ -2388,11 +2388,21 @@ where
                 let (mut i, mut j, mut k) = (lo, mid, lo);
                 while i + 8 <= mid && j + 8 <= hi {
                     if compare(&data[src[i + 7] as usize], &data[src[j] as usize]) != Ordering::Greater {
-                        dst[k..k + 8].copy_from_slice(&src[i..i + 8]);
-                        i += 8; k += 8;
+                        if i + 16 <= mid && compare(&data[src[i + 15] as usize], &data[src[j] as usize]) != Ordering::Greater {
+                            dst[k..k + 16].copy_from_slice(&src[i..i + 16]);
+                            i += 16; k += 16;
+                        } else {
+                            dst[k..k + 8].copy_from_slice(&src[i..i + 8]);
+                            i += 8; k += 8;
+                        }
                     } else if compare(&data[src[j + 7] as usize], &data[src[i] as usize]) == Ordering::Less {
-                        dst[k..k + 8].copy_from_slice(&src[j..j + 8]);
-                        j += 8; k += 8;
+                        if j + 16 <= hi && compare(&data[src[j + 15] as usize], &data[src[i] as usize]) == Ordering::Less {
+                            dst[k..k + 16].copy_from_slice(&src[j..j + 16]);
+                            j += 16; k += 16;
+                        } else {
+                            dst[k..k + 8].copy_from_slice(&src[j..j + 8]);
+                            j += 8; k += 8;
+                        }
                     } else if compare(&data[src[i + 3] as usize], &data[src[j] as usize]) != Ordering::Greater {
                         dst[k..k + 4].copy_from_slice(&src[i..i + 4]);
                         i += 4; k += 4;
