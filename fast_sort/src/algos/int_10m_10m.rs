@@ -7,7 +7,7 @@
 //! - 4-lane overlapped MSD radix + L1/L2 buffered MSD for sub-buckets <= 16384 (2 passes total!)
 
 #[inline(never)]
-fn sort_int_10m_10m_hbody(data: &mut [i64], scratch: &mut [u8]) {
+fn sort_int_10m_10k_hbody(data: &mut [i64], scratch: &mut [u8]) {
     let n = data.len();
     if n < 2 {
         return;
@@ -74,9 +74,6 @@ fn sort_int_10m_10m_hbody(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
 
-    if n >= 1 << 16 && seg_sort(data, scratch) {
-        return;
-    }
     sort_general(data, scratch);
 }
 
@@ -761,11 +758,11 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
 }
 
 #[inline(never)]
-fn sort_int_10m_10m_rbody(data: &mut [i64], scratch: &mut [u8]) {
+fn sort_int_10m_10k_rbody(data: &mut [i64], scratch: &mut [u8]) {
     if nfu_count_s(data) {
         return;
     }
-    sort_int_10m_10m_hbody(data, scratch);
+    sort_int_10m_10k_hbody(data, scratch);
 }
 
 /// O(1)-exit open-addressed stack hash counting for arbitrary 64-bit i64 inputs
@@ -1046,7 +1043,7 @@ fn sort_int_10m_10m_brp(data: &mut [i64], scratch: &mut [u8]) {
     if reverse_if_descending_i(data) {
         return;
     }
-    sort_int_10m_10m_rbody(data, scratch);
+    sort_int_10m_10k_rbody(data, scratch);
 }
 
 /// Non-ascending inputs are reversed in a single pass that checks order while
@@ -1106,6 +1103,8 @@ fn brp_ins(v: &mut [i64]) {
 /// One block repeated r (2..=16) times with a few changed elements: sort only
 /// the first block, then expand it in place (backward) with the short leftover
 /// tail and the exceptions. Anything else bails after a few sampled compares.
+#[cold]
+#[inline(never)]
 fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])) -> bool {
     let n = data.len();
     if n < 65536 {
@@ -1217,84 +1216,6 @@ fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])
     true
 }
 
-/// Inputs built from long sorted or reversed stretches with disordered gaps
-/// between them: probe every `minrun / 2` elements for a monotone run, extend
-/// the long ones both ways, sort only the gaps, then merge the pieces.
-#[inline(never)]
-fn seg_sort(data: &mut [i64], scratch: &mut [u8]) -> bool {
-    let n = data.len();
-    let minrun = if n / 256 > 4096 { n / 256 } else { 4096 };
-    let half = minrun / 2;
-    let mut runs = [(0usize, 0usize); 63];
-    let mut nr = 0usize;
-    let mut covered = 0usize;
-    let mut floor = 0usize;
-    let mut i = 0usize;
-    while i + 1 < n {
-        let mut j = i + 1;
-        let desc = data[j] < data[i];
-        if desc {
-            while j < n && data[j] <= data[j - 1] {
-                j += 1;
-            }
-        } else {
-            while j < n && data[j] >= data[j - 1] {
-                j += 1;
-            }
-        }
-        if j - i >= half {
-            let mut k = i;
-            if desc {
-                while k > floor && data[k - 1] >= data[k] {
-                    k -= 1;
-                }
-            } else {
-                while k > floor && data[k - 1] <= data[k] {
-                    k -= 1;
-                }
-            }
-            if j - k >= minrun {
-                if nr == runs.len() {
-                    return false;
-                }
-                runs[nr] = (k, j);
-                nr += 1;
-                covered += j - k;
-                floor = j;
-            }
-            i = j;
-        } else {
-            i += half;
-        }
-    }
-    if nr == 0 || covered < n / 4 {
-        return false;
-    }
-    let mut ends = [0usize; 129];
-    let mut pieces = 0usize;
-    let mut prev = 0usize;
-    for r in 0..nr {
-        let (k, j) = runs[r];
-        if data[j - 1] < data[k] {
-            data[k..j].reverse();
-        }
-        if k > prev {
-            sort_general(&mut data[prev..k], scratch);
-            pieces += 1;
-            ends[pieces] = k;
-        }
-        pieces += 1;
-        ends[pieces] = j;
-        prev = j;
-    }
-    if prev < n {
-        sort_general(&mut data[prev..], scratch);
-        pieces += 1;
-        ends[pieces] = n;
-    }
-    merge_all_runs(data, &mut ends, pieces);
-    true
-}
 
 /// Scan for nfu_count_s: counts keys in a stack table and compacts exceptions
 /// into front slots already consumed; on success leaves (key, count) pairs in
