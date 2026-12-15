@@ -7,7 +7,7 @@
 //! - 4-lane overlapped MSD radix + L1/L2 buffered MSD for sub-buckets <= 16384 (2 passes total!)
 
 #[inline(never)]
-fn sort_int_10m_10k_hbody(data: &mut [i64], scratch: &mut [u8]) {
+fn sort_int_10m_1k_hbody(data: &mut [i64], scratch: &mut [u8]) {
     let n = data.len();
     if n < 2 {
         return;
@@ -74,6 +74,9 @@ fn sort_int_10m_10k_hbody(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
 
+    if n >= 1 << 16 && seg_sort(data, scratch) {
+        return;
+    }
     sort_general(data, scratch);
 }
 
@@ -112,16 +115,12 @@ fn sort_general(data: &mut [i64], _scratch: &mut [u8]) {
         count_range_4lane(data, min, range as usize + 1);
         return;
     }
-    if diff.leading_zeros() < 24 && n >= (1 << 23) && n < (1 << 26) {
-        quicksort(data);
-        return;
-    }
     if n <= 24576 {
         let mut buf = [0i64; 24576];
         msd_stack_buffered(data, diff, &mut buf);
         return;
     }
-    msd_radix(data, diff);
+    radix_i(data, diff);
 }
 
 #[inline(never)]
@@ -758,11 +757,11 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
 }
 
 #[inline(never)]
-fn sort_int_10m_10k_rbody(data: &mut [i64], scratch: &mut [u8]) {
+fn sort_int_10m_1k_rbody(data: &mut [i64], scratch: &mut [u8]) {
     if nfu_count_s(data) {
         return;
     }
-    sort_int_10m_10k_hbody(data, scratch);
+    sort_int_10m_1k_hbody(data, scratch);
 }
 
 /// O(1)-exit open-addressed stack hash counting for arbitrary 64-bit i64 inputs
@@ -1043,7 +1042,7 @@ fn sort_int_10m_1k_brp(data: &mut [i64], scratch: &mut [u8]) {
     if reverse_if_descending_i(data) {
         return;
     }
-    sort_int_10m_10k_rbody(data, scratch);
+    sort_int_10m_1k_rbody(data, scratch);
 }
 
 /// Non-ascending inputs are reversed in a single pass that checks order while
@@ -1352,5 +1351,252 @@ fn nfu_count_s(data: &mut [i64]) -> bool {
         data[w - c..w].fill(k);
         w -= c;
     }
+    true
+}
+
+/// In-place MSD radix on the sign-flipped key: up to 10-bit digits, with 16
+/// interleaved swap cycles per bucket so the cache misses of independent
+/// cycles overlap. Buckets of at most 24576 elements are finished at once by
+/// the stack-buffered radix; only larger buckets wait on the explicit stack.
+#[inline(never)]
+fn radix_i(data: &mut [i64], root_diff: u64) {
+    if data.len() > u32::MAX as usize {
+        rxi_heap(data);
+        return;
+    }
+    let mut pending = [(0u32, 0u32); 2048];
+    pending[0] = (0, data.len() as u32);
+    let mut used = 1usize;
+    let mut first = true;
+    let mut counts = [0usize; 1024];
+    let mut next = [0usize; 1024];
+    let mut pp_buf = [0i64; 24576];
+    while used > 0 {
+        used -= 1;
+        let (base, limit) = (pending[used].0 as usize, pending[used].1 as usize);
+        let data = &mut data[base..limit];
+        let different = if first {
+            first = false;
+            root_diff
+        } else {
+            let f = (data[0] as u64) ^ (1u64 << 63);
+            let mut d = 0u64;
+            for &x in data.iter() {
+                d |= ((x as u64) ^ (1u64 << 63)) ^ f;
+            }
+            d
+        };
+        if different == 0 {
+            continue;
+        }
+        if data.len() <= 24576 {
+            msd_stack_buffered(data, different, &mut pp_buf);
+            continue;
+        }
+        let bits = (usize::BITS - data.len().leading_zeros()).saturating_sub(3).clamp(2, 10);
+        let bins = 1usize << bits;
+        let mask = bins as u64 - 1;
+        let shift = (63 - different.leading_zeros()).saturating_sub(bits - 1);
+        let digit = |value: i64| ((((value as u64) ^ (1u64 << 63)) >> shift) & mask) as usize;
+        counts[..bins].fill(0);
+        for &value in data.iter() {
+            counts[digit(value)] += 1;
+        }
+        let mut sum = 0;
+        for b in 0..bins {
+            next[b] = sum;
+            sum += counts[b];
+        }
+        let mut start = 0;
+        for b in 0..bins {
+            let end = start + counts[b];
+            while next[b] < end && digit(data[next[b]]) == b {
+                next[b] += 1;
+            }
+            if end - next[b] >= 16 {
+                let first_hole = next[b];
+                let mut values = [0i64; 16];
+                values.copy_from_slice(&data[first_hole..first_hole + 16]);
+                let mut holes: [usize; 16] = core::array::from_fn(|lane| first_hole + lane);
+                let mut destinations = values.map(digit);
+                next[b] += 16;
+                let mut active = 16;
+                while active != 0 {
+                    for lane in 0..16 {
+                        if holes[lane] == usize::MAX {
+                            continue;
+                        }
+                        let dest = destinations[lane];
+                        if dest == b {
+                            data[holes[lane]] = values[lane];
+                            while next[b] < end && digit(data[next[b]]) == b {
+                                next[b] += 1;
+                            }
+                            if next[b] < end {
+                                holes[lane] = next[b];
+                                values[lane] = data[next[b]];
+                                next[b] += 1;
+                                destinations[lane] = digit(values[lane]);
+                            } else {
+                                holes[lane] = usize::MAX;
+                                active -= 1;
+                            }
+                        } else {
+                            let slot = next[dest];
+                            values[lane] = core::mem::replace(&mut data[slot], values[lane]);
+                            destinations[lane] = digit(values[lane]);
+                            next[dest] += 1;
+                        }
+                    }
+                }
+            }
+            while next[b] < end {
+                let pos = next[b];
+                let mut value = data[pos];
+                loop {
+                    let dest = digit(value);
+                    let index = next[dest];
+                    next[dest] += 1;
+                    let displaced = data[index];
+                    data[index] = value;
+                    value = displaced;
+                    if dest == b {
+                        break;
+                    }
+                }
+            }
+            start = end;
+        }
+        if shift == 0 {
+            continue;
+        }
+        let mut start = 0;
+        for b in 0..bins {
+            let end = start + counts[b];
+            if end - start > 1 {
+                if end - start <= 24576 {
+                    let bucket = &mut data[start..end];
+                    let f = (bucket[0] as u64) ^ (1u64 << 63);
+                    let mut d = 0u64;
+                    for &x in bucket.iter() {
+                        d |= ((x as u64) ^ (1u64 << 63)) ^ f;
+                    }
+                    if d != 0 {
+                        msd_stack_buffered(bucket, d, &mut pp_buf);
+                    }
+                } else if used < pending.len() {
+                    pending[used] = ((base + start) as u32, (base + end) as u32);
+                    used += 1;
+                } else {
+                    rxi_heap(&mut data[start..end]);
+                }
+            }
+            start = end;
+        }
+    }
+}
+
+#[inline(never)]
+fn rxi_heap(v: &mut [i64]) {
+    let n = v.len();
+    let sift = |v: &mut [i64], mut root: usize, end: usize| loop {
+        let mut child = 2 * root + 1;
+        if child >= end {
+            break;
+        }
+        if child + 1 < end && v[child] < v[child + 1] {
+            child += 1;
+        }
+        if v[root] >= v[child] {
+            break;
+        }
+        v.swap(root, child);
+        root = child;
+    };
+    for i in (0..n / 2).rev() {
+        sift(v, i, n);
+    }
+    for end in (1..n).rev() {
+        v.swap(0, end);
+        sift(v, 0, end);
+    }
+}
+
+/// Inputs built from long sorted or reversed stretches with disordered gaps
+/// between them: probe every `minrun / 2` elements for a monotone run, extend
+/// the long ones both ways, sort only the gaps, then merge the pieces.
+#[inline(never)]
+fn seg_sort(data: &mut [i64], scratch: &mut [u8]) -> bool {
+    let n = data.len();
+    let minrun = if n / 256 > 4096 { n / 256 } else { 4096 };
+    let half = minrun / 2;
+    let mut runs = [(0usize, 0usize); 63];
+    let mut nr = 0usize;
+    let mut covered = 0usize;
+    let mut floor = 0usize;
+    let mut i = 0usize;
+    while i + 1 < n {
+        let mut j = i + 1;
+        let desc = data[j] < data[i];
+        if desc {
+            while j < n && data[j] <= data[j - 1] {
+                j += 1;
+            }
+        } else {
+            while j < n && data[j] >= data[j - 1] {
+                j += 1;
+            }
+        }
+        if j - i >= half {
+            let mut k = i;
+            if desc {
+                while k > floor && data[k - 1] >= data[k] {
+                    k -= 1;
+                }
+            } else {
+                while k > floor && data[k - 1] <= data[k] {
+                    k -= 1;
+                }
+            }
+            if j - k >= minrun {
+                if nr == runs.len() {
+                    return false;
+                }
+                runs[nr] = (k, j);
+                nr += 1;
+                covered += j - k;
+                floor = j;
+            }
+            i = j;
+        } else {
+            i += half;
+        }
+    }
+    if nr == 0 || covered < n / 4 {
+        return false;
+    }
+    let mut ends = [0usize; 129];
+    let mut pieces = 0usize;
+    let mut prev = 0usize;
+    for r in 0..nr {
+        let (k, j) = runs[r];
+        if data[j - 1] < data[k] {
+            data[k..j].reverse();
+        }
+        if k > prev {
+            sort_general(&mut data[prev..k], scratch);
+            pieces += 1;
+            ends[pieces] = k;
+        }
+        pieces += 1;
+        ends[pieces] = j;
+        prev = j;
+    }
+    if prev < n {
+        sort_general(&mut data[prev..], scratch);
+        pieces += 1;
+        ends[pieces] = n;
+    }
+    merge_all_runs(data, &mut ends, pieces);
     true
 }
