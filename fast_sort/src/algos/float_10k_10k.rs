@@ -742,7 +742,7 @@ fn bucket_sort(data: &mut [f64]) {
                 hits += 1;
             }
         }
-        if hits >= 3 {
+        if hits >= 2 {
             msd_stack_f8(data);
             return;
         }
