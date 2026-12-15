@@ -1251,6 +1251,7 @@ fn neon_merge_runs_f(data: &mut [f64], ends: &mut [usize; 65], mut runs: usize) 
     }
 }
 
+#[cold]
 #[inline(never)]
 fn neon_merge_two_f(data: &mut [f64], mid: usize) {
     const BUF_CAP: usize = 8192;
@@ -1281,13 +1282,25 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
             let bk = nf_key(bv);
             let sk = nf_key(sv);
             if nf_key(buf[l + 7]) <= sk {
-                slice[dst..dst + 8].copy_from_slice(&buf[l..l + 8]);
-                l += 8;
-                dst += 8;
+                if l + 16 <= m && nf_key(buf[l + 15]) <= sk {
+                    slice[dst..dst + 16].copy_from_slice(&buf[l..l + 16]);
+                    l += 16;
+                    dst += 16;
+                } else {
+                    slice[dst..dst + 8].copy_from_slice(&buf[l..l + 8]);
+                    l += 8;
+                    dst += 8;
+                }
             } else if nf_key(slice[r + 7]) < bk {
-                slice.copy_within(r..r + 8, dst);
-                r += 8;
-                dst += 8;
+                if r + 16 <= slen && nf_key(slice[r + 15]) < bk {
+                    slice.copy_within(r..r + 16, dst);
+                    r += 16;
+                    dst += 16;
+                } else {
+                    slice.copy_within(r..r + 8, dst);
+                    r += 8;
+                    dst += 8;
+                }
             } else if nf_key(buf[l + 3]) <= sk {
                 slice[dst..dst + 4].copy_from_slice(&buf[l..l + 4]);
                 l += 4;
@@ -1333,13 +1346,25 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
             let sk = nf_key(sv);
             let bk = nf_key(bv);
             if nf_key(slice[l - 8]) > bk {
-                slice.copy_within(l - 8..l, dst - 8);
-                l -= 8;
-                dst -= 8;
+                if l >= 16 && nf_key(slice[l - 16]) > bk {
+                    slice.copy_within(l - 16..l, dst - 16);
+                    l -= 16;
+                    dst -= 16;
+                } else {
+                    slice.copy_within(l - 8..l, dst - 8);
+                    l -= 8;
+                    dst -= 8;
+                }
             } else if nf_key(buf[r - 8]) >= sk {
-                slice[dst - 8..dst].copy_from_slice(&buf[r - 8..r]);
-                r -= 8;
-                dst -= 8;
+                if r >= 16 && nf_key(buf[r - 16]) >= sk {
+                    slice[dst - 16..dst].copy_from_slice(&buf[r - 16..r]);
+                    r -= 16;
+                    dst -= 16;
+                } else {
+                    slice[dst - 8..dst].copy_from_slice(&buf[r - 8..r]);
+                    r -= 8;
+                    dst -= 8;
+                }
             } else if nf_key(slice[l - 4]) > bk {
                 slice.copy_within(l - 4..l, dst - 4);
                 l -= 4;
@@ -1427,10 +1452,7 @@ fn neon_merge_two_f(data: &mut [f64], mid: usize) {
 }
 
 #[inline(never)]
-pub fn sort_float_1m_1k(data: &mut [f64], scratch: &mut [u8]) {
-    if brp_try(data, scratch, sort_float_1m_1k) {
-        return;
-    }
+fn sort_float_1m_1k_brp(data: &mut [f64], scratch: &mut [u8]) {
     if nfu_try(data, scratch, sort_float_1m_1k_nfu) {
         return;
     }
@@ -1562,18 +1584,27 @@ fn nfu_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
     true
 }
 
-#[inline(always)]
-fn brp_key(x: f64) -> u64 {
-    let b = x.to_bits();
-    b ^ (((b as i64 >> 63) as u64) | (1u64 << 63))
+#[inline(never)]
+pub fn sort_float_1m_1k(data: &mut [f64], scratch: &mut [u8]) {
+    if brp_try_f(data, scratch, sort_float_1m_1k_brp) {
+        return;
+    }
+    sort_float_1m_1k_brp(data, scratch);
 }
 
 #[inline(always)]
-fn brp_ins(v: &mut [f64]) {
+fn brpf_key(x: f64) -> u64 {
+    let b = x.to_bits();
+    b ^ ((((b as i64) >> 63) as u64) | (1u64 << 63))
+}
+
+#[inline(always)]
+fn brpf_ins(v: &mut [f64]) {
     for i in 1..v.len() {
         let x = v[i];
+        let xk = brpf_key(x);
         let mut j = i;
-        while j > 0 && brp_key(v[j - 1]) > brp_key(x) {
+        while j > 0 && brpf_key(v[j - 1]) > xk {
             v[j] = v[j - 1];
             j -= 1;
         }
@@ -1581,14 +1612,11 @@ fn brp_ins(v: &mut [f64]) {
     }
 }
 
-/// One block repeated r (2..=16) times with a few changed elements: sort only
-/// the first block, then expand it in place (backward) with the short leftover
-/// tail and the exceptions. Anything else bails after a few sampled compares.
 #[cold]
 #[inline(never)]
-fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])) -> bool {
+fn brp_try_f(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])) -> bool {
     let n = data.len();
-    if n < 1024 {
+    if n < 65536 {
         return false;
     }
     let mut b = 0usize;
@@ -1599,8 +1627,8 @@ fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
         let mut ok = true;
         for k in 0..8 {
             let i = k * step + 3;
-            let x = data[i];
-            if x.to_bits() != data[i + bb].to_bits() || x.to_bits() != data[i + (r - 1) * bb].to_bits() {
+            let x = data[i].to_bits();
+            if x != data[i + bb].to_bits() || x != data[i + (r - 1) * bb].to_bits() {
                 ok = false;
                 break;
             }
@@ -1619,8 +1647,8 @@ fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
     if rem > 16 {
         return false;
     }
-    let mut xp = [0f64; 8];
-    let mut ex = [0f64; 24];
+    let mut xp = [0.0f64; 8];
+    let mut ex = [0.0f64; 24];
     let mut m = 0usize;
     for c in 1..=q {
         let lo = c * b;
@@ -1632,13 +1660,19 @@ fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
             let e = (off + 4096).min(len);
             let src = &a[off..e];
             let dst = &rest[off..e];
-            if !src.iter().zip(dst.iter()).all(|(x, y)| x.to_bits() == y.to_bits()) {
-                for (k, (&x, &y)) in dst.iter().zip(src.iter()).enumerate() {
+            let mut same = true;
+            for (&x, &y) in dst.iter().zip(src.iter()) {
+                if x.to_bits() != y.to_bits() {
+                    same = false;
+                    break;
+                }
+            }
+            if !same {
+                for (&x, &y) in dst.iter().zip(src.iter()) {
                     if x.to_bits() != y.to_bits() {
                         if m == 8 {
                             return false;
                         }
-                        let _ = k;
                         xp[m] = y;
                         ex[m] = x;
                         m += 1;
@@ -1648,7 +1682,6 @@ fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
             off = e;
         }
     }
-    // One removal per distinct value keeps every expanded count >= 1.
     for i in 0..m {
         for j in 0..i {
             if xp[i].to_bits() == xp[j].to_bits() {
@@ -1659,10 +1692,10 @@ fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
     ex[m..m + rem].copy_from_slice(&data[..rem]);
     let ne0 = m + rem;
     body(&mut data[..b], scratch);
-    brp_ins(&mut xp[..m]);
-    brp_ins(&mut ex[..ne0]);
+    brpf_ins(&mut xp[..m]);
+    brpf_ins(&mut ex[..ne0]);
     let hn = b.min(16);
-    let mut head = [0f64; 16];
+    let mut head = [0.0f64; 16];
     head[..hn].copy_from_slice(&data[..hn]);
     let mut w = n;
     let mut ne = ne0;
@@ -1671,23 +1704,25 @@ fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
     while i > 0 {
         i -= 1;
         let s = if i < 16 { head[i] } else { data[i] };
-        let ks = brp_key(s);
-        while ne > 0 && brp_key(ex[ne - 1]) > ks {
+        let ks = brpf_key(s);
+        while ne > 0 && brpf_key(ex[ne - 1]) > ks {
             ne -= 1;
             w -= 1;
             data[w] = ex[ne];
         }
         let mut c = q;
-        if ne > 0 && brp_key(ex[ne - 1]) == ks {
+        while ne > 0 && brpf_key(ex[ne - 1]) == ks {
             ne -= 1;
             c += 1;
         }
-        if np > 0 && brp_key(xp[np - 1]) == ks {
+        if np > 0 && brpf_key(xp[np - 1]) == ks {
             np -= 1;
             c -= 1;
         }
-        w -= c;
-        data[w..w + c].fill(s);
+        for _ in 0..c {
+            w -= 1;
+            data[w] = s;
+        }
     }
     while ne > 0 {
         ne -= 1;
@@ -1696,3 +1731,5 @@ fn brp_try(data: &mut [f64], scratch: &mut [u8], body: fn(&mut [f64], &mut [u8])
     }
     true
 }
+
+
