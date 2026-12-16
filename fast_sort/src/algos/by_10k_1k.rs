@@ -747,7 +747,7 @@ where
     let len = v.len();
     let mid = len / 2;
     let last = len - 1;
-    let pivot = if len > 128 {
+    let pivot = if len > 64 {
         let step = len / 8;
         let a = median_index(v, 0, step, step * 2, compare);
         let b = median_index(v, mid - step, mid, mid + step, compare);
