@@ -1,15 +1,15 @@
 //! Isolated specialist sort for `(int, input=1k, mem_budget=1k)`.
 //! Adaptive micro-sort: ordered fast paths, dense-permutation bitmap, tiny counting sort for
-//! ranges < 65, otherwise one 8-bit counting scatter on (x - min) top bits into caller scratch
-//! (SWAR byte prefix sum) fused with an insertion pass on copy-back.
+//! ranges < 65, otherwise one 8-bit counting scatter on (x - min) top bits into a typed stack buffer
+//! (SWAR byte prefix sum) followed by insertion within buckets.
 
 #[inline(never)]
-pub fn sort_int_1k_1k(data: &mut [i64], scratch: &mut [u8]) {
+pub fn sort_int_1k_1k(data: &mut [i64], _scratch: &mut [u8]) {
     let n = data.len();
-    if n < 2 || ordered::<false>(data) {
+    if n < 2 || (data[0] <= data[1] && ordered::<false>(data)) {
         return;
     }
-    if ordered::<true>(data) {
+    if data[0] >= data[1] && ordered::<true>(data) {
         data.reverse();
         return;
     }
@@ -28,8 +28,8 @@ pub fn sort_int_1k_1k(data: &mut [i64], scratch: &mut [u8]) {
         count_tiny::<128>(data, min, range as usize + 1);
         return;
     }
-    if n <= 128 && scratch.len() >= 1024 {
-        scatter_scratch(data, min, range, &mut scratch[..1024]);
+    if n <= 128 {
+        scatter_small(data, min, range);
         return;
     }
     if range < 512 && n <= u16::MAX as usize {
@@ -299,7 +299,7 @@ fn min_max(data: &[i64]) -> (i64, i64) {
 }
 
 #[inline(always)]
-fn scatter_scratch(data: &mut [i64], min: i64, range: u64, sb: &mut [u8]) {
+fn scatter_small(data: &mut [i64], min: i64, range: u64) {
     let bits = 64 - range.leading_zeros();
     let shift = bits.saturating_sub(8);
     let mut counts = [0u8; 256];
@@ -315,17 +315,14 @@ fn scatter_scratch(data: &mut [i64], min: i64, range: u64, sb: &mut [u8]) {
         base += p >> 56;
         c.copy_from_slice(&ex.to_le_bytes());
     }
-    let sb: &mut [u8; 1024] = sb.try_into().unwrap();
+    let mut scattered = [0i64; 128];
     for &x in data.iter() {
         let k = ((x as u64).wrapping_sub(min as u64) >> shift) as u8;
         let d = counts[k as usize];
         counts[k as usize] = d.wrapping_add(1);
-        let o = ((d & 127) as usize) * 8;
-        sb[o..o + 8].copy_from_slice(&x.to_le_bytes());
+        scattered[(d & 127) as usize] = x;
     }
-    for (x, c) in data.iter_mut().zip(sb.chunks_exact(8)) {
-        *x = i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
-    }
+    data.copy_from_slice(&scattered[..data.len()]);
     if shift > 0 {
         let mut last = i64::MIN;
         for i in 0..data.len() {
@@ -344,7 +341,7 @@ fn scatter_scratch(data: &mut [i64], min: i64, range: u64, sb: &mut [u8]) {
     }
 }
 
-/// Blocked order check: one branch per 8 adjacent pairs.
+/// Blocked order check: one branch per 16 adjacent pairs.
 #[inline(always)]
 fn ordered<const DESC: bool>(data: &[i64]) -> bool {
     let mut start = 0;
