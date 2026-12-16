@@ -241,7 +241,7 @@ fn reference_sort<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut
         &data[17], &data[18], &data[19], &data[20], &data[21], &data[22], &data[23], &data[24],
         &data[25], &data[26], &data[27], &data[28], &data[29], &data[30], &data[31],
     ];
-    if prefix >= 4
+    if prefix >= 8
         && refs[prefix..]
             .windows(2)
             .all(|p| compare(p[0], p[1]) == Ordering::Greater)
