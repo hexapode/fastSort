@@ -464,10 +464,16 @@ where
             }
             if random
                 && slen <= 1024
-                && (0..8).filter(|&k| {
-                    let i = lo + k * slen / 8;
-                    compare(&v[i], &v[i + 1]) == Ordering::Greater
-                }).count() >= 3
+                && {
+                    let mut inverted = 0;
+                    let mut k = 0;
+                    while k < 16 && inverted < 4 {
+                        let i = lo + k * slen / 16;
+                        inverted += (compare(&v[i], &v[i + 1]) == Ordering::Greater) as usize;
+                        k += 1;
+                    }
+                    inverted >= 4
+                }
                 && indirect(&mut v[lo..hi], compare)
             {
                 break;
