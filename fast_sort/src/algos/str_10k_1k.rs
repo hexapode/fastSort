@@ -85,7 +85,7 @@ fn sort_u64_fast(keys: &mut [u64]) {
         sp -= 1;
         let (lo, hi) = stack[sp];
         let len = hi - lo;
-        if len <= 20 {
+        if len <= 24 {
             sort_u64_ins(&mut keys[lo..hi]);
             continue;
         }
