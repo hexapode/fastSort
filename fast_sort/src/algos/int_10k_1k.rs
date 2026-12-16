@@ -282,7 +282,8 @@ fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
     const CAP: usize = 1280;
     let n = data.len();
     let bits = 64 - range.leading_zeros();
-    let shift = bits.saturating_sub(BITS);
+    let want = ((usize::BITS - n.leading_zeros()) + 0).clamp(6, BITS);
+    let shift = bits.saturating_sub(want);
     let mn = min as u64;
     // Opaque splat base avoids a rep-stosb memset; counts are stored offset by z.
     let z = data[0] as u16;
