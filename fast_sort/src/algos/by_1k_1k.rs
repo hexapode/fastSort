@@ -65,12 +65,12 @@ where
         if try_merge(data, compare, prefix) {
             return;
         }
-        if prefix < 24 && repair_pair(data, prefix, compare) {
+        if prefix < 28 && repair_pair(data, prefix, compare) {
             return;
         }
         // A short unsorted tail is cheaper to insert directly than to build
         // and apply a permutation for all 32 records.
-        if prefix >= 24 {
+        if prefix >= 28 {
             for i in prefix..32 {
                 let mut j = i;
                 while j > 0 && compare(&data[i], &data[j - 1]) == Ordering::Less {
