@@ -98,11 +98,16 @@ where
         return;
     }
     // Use indirect partitioning only when several sampled pairs are inverted.
-    if (64..=512).contains(&n)
-        && (0..12).filter(|&k| {
-            let i = k * n / 12;
-            compare(&data[i], &data[i + 1]) == Ordering::Greater
-        }).count() >= 2
+    if (64..=512).contains(&n) && {
+            let mut inverted = 0;
+            let mut k = 0;
+            while k < 24 && inverted < 3 {
+                let i = k * n / 24;
+                inverted += (compare(&data[i], &data[i + 1]) == Ordering::Greater) as usize;
+                k += 1;
+            }
+            inverted >= 3
+        }
         && indirect(data, compare) {
         return;
     }
