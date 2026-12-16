@@ -1556,7 +1556,7 @@ fn indirect<T, F: FnMut(&T, &T) -> Ordering>(data: &mut [T], compare: &mut F) ->
         }
         if depth >= 40 { return false; }
         let mid = len / 2;
-        if len >= 48 {
+        if len >= 44 {
             let st = len / 8;
             let a = med3r(part, 0, st, 2 * st, compare);
             let b = med3r(part, mid - st, mid, mid + st, compare);
