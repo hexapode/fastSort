@@ -221,7 +221,7 @@ fn sort_small_u16_copy(data: &[&str], src: &[u16], dst: &mut [u16], depth: usize
         }
         return;
     }
-    let mut packed = [0u64; 24];
+    let mut packed = [0u64; 32];
     for i in 0..m {
         let id = src[i];
         let bytes = &data[id as usize].as_bytes()[depth..];
@@ -260,7 +260,7 @@ fn sort_small_u16_inplace(data: &[&str], idx: &mut [u16], depth: usize) {
         }
         return;
     }
-    let mut packed = [0u64; 24];
+    let mut packed = [0u64; 32];
     for i in 0..m {
         let id = idx[i];
         let bytes = &data[id as usize].as_bytes()[depth..];
@@ -348,7 +348,7 @@ fn buffered_sort_u16(data: &mut [&str], indices: &mut [u16], temporary: &mut [u1
             let st = en - c;
             if bucket == 0 || c == 1 {
                 indices[st..en].copy_from_slice(&temporary[st..en]);
-            } else if c <= 24 {
+            } else if c <= 32 {
                 sort_small_u16_copy(data, &temporary[st..en], &mut indices[st..en], depth + 1);
             } else if sp < stack.len() && depth + 1 <= u16::MAX as usize {
                 stack[sp] = (st as u16, en as u16, (depth + 1) as u16, true);
@@ -365,7 +365,7 @@ fn buffered_sort_u16(data: &mut [&str], indices: &mut [u16], temporary: &mut [u1
         let lo = lo16 as usize;
         let hi = hi16 as usize;
         let mut depth = depth16 as usize;
-        if hi - lo <= 24 {
+        if hi - lo <= 32 {
             if in_temp {
                 sort_small_u16_copy(data, &temporary[lo..hi], &mut indices[lo..hi], depth);
             } else {
@@ -437,7 +437,7 @@ fn buffered_sort_u16(data: &mut [&str], indices: &mut [u16], temporary: &mut [u1
                 if next_in_temp {
                     indices[st..en].copy_from_slice(&temporary[st..en]);
                 }
-            } else if c <= 24 {
+            } else if c <= 32 {
                 if next_in_temp {
                     sort_small_u16_copy(data, &temporary[st..en], &mut indices[st..en], depth + 1);
                 } else {
@@ -497,8 +497,8 @@ pub fn buffered_sort_str_1m_100k(data: &mut [&str], scratch: &mut [u8], initial_
     while sp != 0 {
         sp -= 1;
         let (lo, hi, mut depth) = stack[sp];
-        if hi - lo <= 24 {
-            let mut keys = [0u64; 24];
+        if hi - lo <= 32 {
+            let mut keys = [0u64; 32];
             for i in lo..hi {
                 let bytes = &data[buffered_get_index(indices, i)].as_bytes()[depth..];
                 let mut prefix = [0u8; 8];
