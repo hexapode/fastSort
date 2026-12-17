@@ -311,12 +311,17 @@ fn merge_two_buf<'a>(data: &mut [&'a str], mid: usize, buf: &mut [&'a str]) {
 
 #[cold]
 #[inline(never)]
-fn adaptive_runs_small<'a>(data: &mut [&'a str]) -> bool {
+fn adaptive_runs_small<'a>(data: &mut [&'a str], first: usize) -> bool {
     let n = data.len();
     let mut ends = [0usize; 33];
     ends[0] = 0;
     let mut runs = 0usize;
     let mut i = 0usize;
+    if first != 0 {
+        runs = 1;
+        ends[1] = first;
+        i = first;
+    }
 
     while i < n {
         if runs == 16 {
@@ -602,7 +607,11 @@ pub fn sort_str_10k_1k(data: &mut [&str], _scratch: &mut [u8]) {
     // O(1) 4-element monotonicity gate for sorted / reversed / runs / organ_pipe / sawtooth / append_tail
     let asc = data[0] <= data[1] && data[1] <= data[2] && data[2] <= data[3];
     let desc = !asc && data[0] >= data[1] && data[1] >= data[2] && data[2] >= data[3];
-    if (asc || desc) && adaptive_runs_small(data) {
+    if asc {
+        if asc_runs(data) {
+            return;
+        }
+    } else if desc && adaptive_runs_small(data, 0) {
         return;
     }
 
@@ -752,4 +761,15 @@ fn nfu_try_str_small<'a>(data: &mut [&'a str]) -> bool {
         t += 1;
     }
     true
+}
+
+#[cold]
+#[inline(never)]
+fn asc_runs<'a>(data: &mut [&'a str]) -> bool {
+    let n = data.len();
+    let mut i = 4;
+    while i < n && !(data[i] < data[i - 1]) {
+        i += 1;
+    }
+    i == n || adaptive_runs_small(data, i)
 }
