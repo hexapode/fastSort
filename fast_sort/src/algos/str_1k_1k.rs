@@ -124,6 +124,15 @@ fn prefix_insertion(data: &mut [&str; 16]) {
     for i in 1..15 {
         k[i] = load_prefix7(data[i]) | (i as u64);
     }
+    let mut desc = 0u32;
+    for i in 1..16 {
+        desc += (k[i] < k[i - 1]) as u32;
+    }
+    if desc == 0 {
+        tie_fix(data, &k);
+        return;
+    }
+    {
 
     cswap_u64(&mut k, 0, 1);   cswap_u64(&mut k, 2, 3);   cswap_u64(&mut k, 4, 5);   cswap_u64(&mut k, 6, 7);
     cswap_u64(&mut k, 8, 9);   cswap_u64(&mut k, 10, 11); cswap_u64(&mut k, 12, 13); cswap_u64(&mut k, 14, 15);
@@ -142,11 +151,17 @@ fn prefix_insertion(data: &mut [&str; 16]) {
     cswap_u64(&mut k, 3, 4);   cswap_u64(&mut k, 5, 6);   cswap_u64(&mut k, 7, 8);   cswap_u64(&mut k, 9, 10);
     cswap_u64(&mut k, 11, 12); cswap_u64(&mut k, 6, 7);   cswap_u64(&mut k, 8, 9);
 
+    }
     let orig = *data;
     for i in 0..16 {
         data[i] = orig[(k[i] & 15) as usize];
     }
 
+    tie_fix(data, &k);
+}
+
+#[inline(always)]
+fn tie_fix(data: &mut [&str; 16], k: &[u64; 16]) {
     let mut i = 1usize;
     while i < 16 {
         if (k[i] >> 8) == (k[i - 1] >> 8) {
