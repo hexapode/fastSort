@@ -1637,7 +1637,7 @@ fn msd_stack_f8(data: &mut [f64]) {
             data[lo..hi].fill(v);
             continue;
         }
-        if len <= 32 {
+        if len <= 48 {
             if in_buf {
                 data[lo..hi].copy_from_slice(&buf[lo..hi]);
             }
