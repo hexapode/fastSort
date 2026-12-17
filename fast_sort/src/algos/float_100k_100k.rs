@@ -493,7 +493,7 @@ fn msd_stack_f(data: &mut [f64]) {
                 let en = st + c;
                 if c == 1 {
                     data[st] = dec(buf[st]);
-                } else if c <= 24 {
+                } else if c <= 32 {
                     insertion_u64(&mut buf[st..en]);
                     for i in st..en {
                         data[i] = dec(buf[i]);
@@ -520,7 +520,7 @@ fn msd_stack_f(data: &mut [f64]) {
         let len = hi - lo;
         if in_buf {
             let slice = &mut buf[lo..hi];
-            if len <= 24 {
+            if len <= 32 {
                 insertion_u64(slice);
                 for i in lo..hi { data[i] = dec(buf[i]); }
                 continue;
@@ -579,7 +579,7 @@ fn msd_stack_f(data: &mut [f64]) {
                     let en = st + c;
                     if c == 1 {
                         data[st] = dec(data[st].to_bits());
-                    } else if c <= 24 {
+                    } else if c <= 32 {
                         insertion_enc_f(&mut data[st..en]);
                         for x in &mut data[st..en] { *x = dec(x.to_bits()); }
                     } else if sp < stack.len() {
@@ -639,7 +639,7 @@ fn msd_stack_f(data: &mut [f64]) {
                 let en = st + c;
                 if c == 1 {
                     data[st] = dec(data[st].to_bits());
-                } else if c <= 24 {
+                } else if c <= 32 {
                     insertion_enc_f(&mut data[st..en]);
                     for x in &mut data[st..en] { *x = dec(x.to_bits()); }
                 } else if sp < stack.len() {
@@ -652,7 +652,7 @@ fn msd_stack_f(data: &mut [f64]) {
                 }
             }
         } else {
-            if len <= 24 {
+            if len <= 32 {
                 insertion_enc_f(&mut data[lo..hi]);
                 for x in &mut data[lo..hi] { *x = dec(x.to_bits()); }
                 continue;
@@ -711,7 +711,7 @@ fn msd_stack_f(data: &mut [f64]) {
                     let en = st + c;
                     if c == 1 {
                         data[st] = dec(buf[st]);
-                    } else if c <= 24 {
+                    } else if c <= 32 {
                         insertion_u64(&mut buf[st..en]);
                         for i in st..en { data[i] = dec(buf[i]); }
                     } else if sp < stack.len() {
