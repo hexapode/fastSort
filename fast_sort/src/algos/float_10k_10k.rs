@@ -1621,15 +1621,17 @@ fn msd_stack_f8(data: &mut [f64]) {
         return;
     }
     let mut buf = [data[0]; 1280];
-    let mut stack = [(0usize, 0usize, 0u64, false); 64];
-    stack[0] = (0, n, diff0, false);
+    let mut stack = [(n as u16, n as u16, first_k, false); 64];
+    stack[0] = (0, n as u16, diff0, false);
     let mut sp = 1usize;
     let mut counts = [0u16; 256];
-    let mut offsets = [0u16; 256];
+    let mut offsets = [n as u16; 256];
 
     while sp > 0 {
         sp -= 1;
-        let (lo, hi, mut diff, in_buf) = stack[sp];
+        let (lo16, hi16, mut diff, in_buf) = stack[sp];
+        let lo = lo16 as usize;
+        let hi = hi16 as usize;
         let len = hi - lo;
         if diff == 0 {
             let f = if in_buf { buf[lo] } else { data[lo] };
@@ -1648,7 +1650,6 @@ fn msd_stack_f8(data: &mut [f64]) {
             continue;
         }
         let shift = (64 - diff.leading_zeros()).saturating_sub(8);
-        counts.fill(0);
         let mut bmin = 255usize;
         let mut bmax = 0usize;
         if !in_buf {
@@ -1690,6 +1691,7 @@ fn msd_stack_f8(data: &mut [f64]) {
         }
         let next_in_buf = !in_buf;
         if shift == 0 {
+            counts[bmin..=bmax].fill(0);
             if next_in_buf {
                 for i in lo..hi {
                     data[i] = msd_dec8(buf[i].to_bits());
@@ -1705,10 +1707,24 @@ fn msd_stack_f8(data: &mut [f64]) {
         for b in bmin..=bmax {
             let cnt = counts[b] as usize;
             if cnt == 0 { continue; }
+            counts[b] = 0;
             let en = st + cnt;
             if cnt == 1 {
                 let v = if next_in_buf { buf[st] } else { data[st] };
                 data[st] = msd_dec8(v.to_bits());
+            } else if cnt == 2 {
+                let (a, bb) = if next_in_buf {
+                    (buf[st].to_bits(), buf[st + 1].to_bits())
+                } else {
+                    (data[st].to_bits(), data[st + 1].to_bits())
+                };
+                if a <= bb {
+                    data[st] = msd_dec8(a);
+                    data[st + 1] = msd_dec8(bb);
+                } else {
+                    data[st] = msd_dec8(bb);
+                    data[st + 1] = msd_dec8(a);
+                }
             } else if cnt <= 24 {
                 if next_in_buf {
                     data[st..en].copy_from_slice(&buf[st..en]);
@@ -1727,7 +1743,7 @@ fn msd_stack_f8(data: &mut [f64]) {
                 if d == 0 {
                     data[st..en].fill(msd_dec8(f));
                 } else if sp < stack.len() {
-                    stack[sp] = (st, en, d, next_in_buf);
+                    stack[sp] = (st as u16, en as u16, d, next_in_buf);
                     sp += 1;
                 } else {
                     if next_in_buf {
