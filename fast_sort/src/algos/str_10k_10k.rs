@@ -608,14 +608,7 @@ pub fn sort_str_10k_10k(data: &mut [&str], _scratch: &mut [u8]) {
     let asc = data[0] <= data[1] && data[1] <= data[2] && data[2] <= data[3];
     let desc = !asc && data[0] >= data[1] && data[1] >= data[2] && data[2] >= data[3];
     if asc {
-        let mut i = 4;
-        while i < n && !(data[i] < data[i - 1]) {
-            i += 1;
-        }
-        if i == n {
-            return;
-        }
-        if adaptive_runs_small(data, i) {
+        if asc_runs(data) {
             return;
         }
     } else if desc && adaptive_runs_small(data, 0) {
@@ -768,4 +761,15 @@ fn nfu_try_str_small<'a>(data: &mut [&'a str]) -> bool {
         t += 1;
     }
     true
+}
+
+#[cold]
+#[inline(never)]
+fn asc_runs<'a>(data: &mut [&'a str]) -> bool {
+    let n = data.len();
+    let mut i = 4;
+    while i < n && !(data[i] < data[i - 1]) {
+        i += 1;
+    }
+    i == n || adaptive_runs_small(data, i)
 }
