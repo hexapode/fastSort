@@ -559,12 +559,12 @@ fn radix(data: &mut [i64], different: u64, scratch: &mut [u8]) {
             insertion(slice);
             continue;
         }
-        if slice.len() <= scratch.len() / 8 && slice.len() <= u32::MAX as usize {
+        if false && slice.len() <= scratch.len() / 8 && slice.len() <= u32::MAX as usize {
             msd_buffered(slice, scratch, different);
             continue;
         }
         let bits = (usize::BITS - slice.len().leading_zeros())
-            .saturating_sub(3)
+            .saturating_sub(2)
             .clamp(2, 8);
         let bins = 1usize << bits;
         let mask = bins as u64 - 1;
