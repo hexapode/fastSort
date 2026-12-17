@@ -107,8 +107,8 @@ fn radix(data: &mut [f64], different: u64) {
     pending[0] = (0, data.len(), different);
     let mut used = 1;
     let z32 = z as u32;
-    let mut counts = [z32; 2048];
-    let mut next = [z32; 2048];
+    let mut counts = [z32; 4096];
+    let mut next = [z32; 4096];
     let mut buf = [data[0]; 1024];
     while used > 0 {
         used -= 1;
@@ -123,7 +123,7 @@ fn radix(data: &mut [f64], different: u64) {
         }
         let bits = (usize::BITS - data.len().leading_zeros())
             .saturating_sub(2)
-            .clamp(2, 11);
+            .clamp(2, 12);
         let bins = 1usize << bits;
         let mask = bins as u64 - 1;
         let shift = (63 - different.leading_zeros()).saturating_sub(bits - 1);
