@@ -565,7 +565,7 @@ fn radix(data: &mut [i64], different: u64, scratch: &mut [u8]) {
         }
         let bits = (usize::BITS - slice.len().leading_zeros())
             .saturating_sub(1)
-            .clamp(2, if slice.len() > 32768 { 8 } else { 11 });
+            .clamp(2, if slice.len() > 32768 { 9 } else { 11 });
         let bins = 1usize << bits;
         let mask = bins as u64 - 1;
         let shift = (63 - different.leading_zeros()).saturating_sub(bits - 1);
