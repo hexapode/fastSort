@@ -732,17 +732,17 @@ fn bucket_sort(data: &mut [f64]) {
     let off = 4503599627370496.0 - mn * scale;
     // Detect extreme-exponent / skewed inputs where linear interpolation collapses into 1-2 buckets.
     if n >= 64 {
-        let step = n >> 4;
+        let step = n >> 5;
         let b0 = (data[0] * scale + off).to_bits() as usize & (B - 1);
         let b1 = (data[step] * scale + off).to_bits() as usize & (B - 1);
         let mut hits = 0usize;
-        for t in 2..16 {
+        for t in 2..32 {
             let bt = (data[t * step] * scale + off).to_bits() as usize & (B - 1);
             if bt == b0 || bt == b1 {
                 hits += 1;
             }
         }
-        if hits >= 2 {
+        if hits >= 3 {
             msd_stack_f8(data);
             return;
         }
