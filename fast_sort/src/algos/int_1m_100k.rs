@@ -545,8 +545,8 @@ fn radix(data: &mut [i64], different: u64, scratch: &mut [u8]) {
     let mut pending = [(z, z, 0u64); 2048];
     pending[0] = (0, data.len(), different);
     let mut used = 1;
-    let mut counts = [0u32; 1024];
-    let mut next = [0u32; 1024];
+    let mut counts = [0u32; 2048];
+    let mut next = [0u32; 2048];
     let mut buf = [data[0]; 1024];
     while used > 0 {
         used -= 1;
@@ -563,7 +563,7 @@ fn radix(data: &mut [i64], different: u64, scratch: &mut [u8]) {
             msd_buffered(slice, scratch, different);
             continue;
         }
-        let top_cap = if slice.len() > 32768 { top_bits(slice, different, 40, 10) } else { 8 };
+        let top_cap = if slice.len() > 32768 { top_bits(slice, different, 40, 11) } else { 8 };
         let bits = (usize::BITS - slice.len().leading_zeros())
             .saturating_sub(1)
             .clamp(2, top_cap);
