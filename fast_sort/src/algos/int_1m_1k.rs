@@ -563,7 +563,7 @@ fn radix(data: &mut [i64], different: u64, scratch: &mut [u8]) {
             msd_buffered(slice, scratch, different);
             continue;
         }
-        let top_cap = if slice.len() > 32768 { top_bits(slice, different, 40, 10) } else { 11 };
+        let top_cap = if slice.len() > 32768 { top_bits(slice, different, 40, 11) } else { 11 };
         let bits = (usize::BITS - slice.len().leading_zeros())
             .saturating_sub(1)
             .clamp(2, top_cap);
