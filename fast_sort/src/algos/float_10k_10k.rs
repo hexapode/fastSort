@@ -742,6 +742,9 @@ fn bucket_sort(data: &mut [f64]) {
                 hits += 1;
             }
         }
+        if hits == 1 {
+            hits += probe_more(data, scale, off, b0, b1);
+        }
         if hits >= 2 {
             msd_stack_f8(data);
             return;
@@ -1756,4 +1759,21 @@ fn brp_gate_f(data: &[f64]) -> bool {
         hit |= data[b + 3].to_bits() == x;
     }
     hit
+}
+
+#[cold]
+#[inline(never)]
+fn probe_more(data: &[f64], scale: f64, off: f64, b0: usize, b1: usize) -> usize {
+    // A single hit in the coarse probe is common on random input; confirm a
+    // real cluster with 16 interleaved samples, needing two more hits.
+    const B: usize = 1024;
+    let n = data.len();
+    let step = n >> 4;
+    let half = step >> 1;
+    let mut more = 0usize;
+    for t in 0..16 {
+        let bt = (data[t * step + half] * scale + off).to_bits() as usize & (B - 1);
+        more += (bt == b0 || bt == b1) as usize;
+    }
+    if more >= 2 { 1 } else { 0 }
 }
