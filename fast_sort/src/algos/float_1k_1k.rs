@@ -630,14 +630,13 @@ fn scatter_scratch(data: &mut [f64], sb: &mut [u8]) -> bool {
 
 #[inline(always)]
 fn ins_from(data: &mut [f64], src: &[u8]) {
-    for (d, c) in data.iter_mut().zip(src.chunks_exact(8)) {
-        *d = f64::from_bits(u64::from_le_bytes(c.try_into().unwrap()));
-    }
+    // Load each scattered value and fix up order in the same pass.
     let mut lastk = i64::MIN;
     for i in 0..data.len() {
-        let x = data[i];
+        let x = f64::from_bits(u64::from_le_bytes(src[i * 8..i * 8 + 8].try_into().unwrap()));
         let xk = fkey(x.to_bits());
         if xk >= lastk {
+            data[i] = x;
             lastk = xk;
         } else {
             let mut j = i;
