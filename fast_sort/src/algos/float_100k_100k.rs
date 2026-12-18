@@ -443,7 +443,7 @@ fn msd_stack_f(data: &mut [f64]) {
     }
 
     // (lo, hi, diff, in_buf): in_buf=true means keys live in buf[lo..hi], false means encoded f64 in data[lo..hi]
-    let mut stack = [(0usize, 0usize, 0u64, false); 1024];
+    let mut stack = [(n as u16, n as u16, first, false); 512];
     let mut sp = 0usize;
 
     let top_highest = 63 - root_diff.leading_zeros();
@@ -454,25 +454,24 @@ fn msd_stack_f(data: &mut [f64]) {
         for i in 0..n {
             counts[((data[i].to_bits() >> shift) & 0x7ff) as usize] += 1;
         }
-        let mut offsets = [0u16; 2048];
+        let mut write = [n as u16; 2048];
         let mut sum = 0u16;
         let mut non_empty = 0usize;
         for b in 0..2048 {
             let c = counts[b];
-            offsets[b] = sum;
+            write[b] = sum;
             sum += c;
             if c > 0 { non_empty += 1; }
         }
         if non_empty <= 1 {
             if next_diff != 0 {
-                stack[0] = (0, n, next_diff, false);
+                stack[0] = (0, n as u16, next_diff, false);
                 sp = 1;
             } else {
                 for x in data.iter_mut() { *x = dec(x.to_bits()); }
                 return;
             }
         } else {
-            let mut write = offsets;
             for i in 0..n {
                 let k = data[i].to_bits();
                 let b = ((k >> shift) & 0x7ff) as usize;
@@ -489,8 +488,8 @@ fn msd_stack_f(data: &mut [f64]) {
             for b in 0..2048 {
                 let c = counts[b] as usize;
                 if c == 0 { continue; }
-                let st = offsets[b] as usize;
-                let en = st + c;
+                let en = write[b] as usize;
+                let st = en - c;
                 if c == 1 {
                     data[st] = dec(buf[st]);
                 } else if c <= 64 {
@@ -499,7 +498,7 @@ fn msd_stack_f(data: &mut [f64]) {
                         data[i] = dec(buf[i]);
                     }
                 } else if sp < stack.len() {
-                    stack[sp] = (st, en, if c > 256 { 0 } else { next_diff }, true);
+                    stack[sp] = ((st as u16) as u16, (en as u16) as u16, if c > 256 { 0 } else { next_diff }, true);
                     sp += 1;
                 } else {
                     heapsort_u64(&mut buf[st..en]);
@@ -510,13 +509,15 @@ fn msd_stack_f(data: &mut [f64]) {
             }
         }
     } else {
-        stack[0] = (0, n, root_diff, false);
+        stack[0] = (0, n as u16, root_diff, false);
         sp = 1;
     }
 
     while sp > 0 {
         sp -= 1;
-        let (lo, hi, mut diff, in_buf) = stack[sp];
+        let (lo16, hi16, mut diff, in_buf) = stack[sp];
+        let lo = lo16 as usize;
+        let hi = hi16 as usize;
         let len = hi - lo;
         if in_buf {
             let slice = &mut buf[lo..hi];
@@ -553,7 +554,7 @@ fn msd_stack_f(data: &mut [f64]) {
                 }
                 if non_empty <= 1 {
                     if next_diff != 0 && sp < stack.len() {
-                        stack[sp] = (lo, hi, next_diff, true);
+                        stack[sp] = ((lo) as u16, (hi) as u16, next_diff, true);
                         sp += 1;
                     } else {
                         for i in lo..hi { data[i] = dec(buf[i]); }
@@ -583,7 +584,7 @@ fn msd_stack_f(data: &mut [f64]) {
                         insertion_enc_f(&mut data[st..en]);
                         for x in &mut data[st..en] { *x = dec(x.to_bits()); }
                     } else if sp < stack.len() {
-                        stack[sp] = (st, en, if c > 256 { 0 } else { next_diff }, false);
+                        stack[sp] = ((st) as u16, (en) as u16, if c > 256 { 0 } else { next_diff }, false);
                         sp += 1;
                     } else {
                         for i in st..en { buf[i] = data[i].to_bits(); }
@@ -613,7 +614,7 @@ fn msd_stack_f(data: &mut [f64]) {
             }
             if non_empty <= 1 {
                 if next_diff != 0 && sp < stack.len() {
-                    stack[sp] = (lo, hi, next_diff, true);
+                    stack[sp] = ((lo) as u16, (hi) as u16, next_diff, true);
                     sp += 1;
                 } else {
                     for i in lo..hi { data[i] = dec(buf[i]); }
@@ -643,7 +644,7 @@ fn msd_stack_f(data: &mut [f64]) {
                     insertion_enc_f(&mut data[st..en]);
                     for x in &mut data[st..en] { *x = dec(x.to_bits()); }
                 } else if sp < stack.len() {
-                    stack[sp] = (st, en, if c > 256 { 0 } else { next_diff }, false);
+                    stack[sp] = ((st) as u16, (en) as u16, if c > 256 { 0 } else { next_diff }, false);
                     sp += 1;
                 } else {
                     for i in st..en { buf[i] = data[i].to_bits(); }
@@ -685,7 +686,7 @@ fn msd_stack_f(data: &mut [f64]) {
                 }
                 if non_empty <= 1 {
                     if next_diff != 0 && sp < stack.len() {
-                        stack[sp] = (lo, hi, next_diff, false);
+                        stack[sp] = ((lo) as u16, (hi) as u16, next_diff, false);
                         sp += 1;
                     } else {
                         for x in &mut data[lo..hi] { *x = dec(x.to_bits()); }
@@ -715,7 +716,7 @@ fn msd_stack_f(data: &mut [f64]) {
                         insertion_u64(&mut buf[st..en]);
                         for i in st..en { data[i] = dec(buf[i]); }
                     } else if sp < stack.len() {
-                        stack[sp] = (st, en, if c > 256 { 0 } else { next_diff }, true);
+                        stack[sp] = ((st as u16) as u16, (en as u16) as u16, if c > 256 { 0 } else { next_diff }, true);
                         sp += 1;
                     } else {
                         heapsort_u64(&mut buf[st..en]);
@@ -744,7 +745,7 @@ fn msd_stack_f(data: &mut [f64]) {
             }
             if non_empty <= 1 {
                 if next_diff != 0 && sp < stack.len() {
-                    stack[sp] = (lo, hi, next_diff, false);
+                    stack[sp] = ((lo) as u16, (hi) as u16, next_diff, false);
                     sp += 1;
                 } else {
                     for x in &mut data[lo..hi] { *x = dec(x.to_bits()); }
@@ -774,7 +775,7 @@ fn msd_stack_f(data: &mut [f64]) {
                     insertion_u64(&mut buf[st..en]);
                     for i in st..en { data[i] = dec(buf[i]); }
                 } else if sp < stack.len() {
-                    stack[sp] = (st, en, if c > 256 { 0 } else { next_diff }, true);
+                    stack[sp] = ((st as u16) as u16, (en as u16) as u16, if c > 256 { 0 } else { next_diff }, true);
                     sp += 1;
                 } else {
                     heapsort_u64(&mut buf[st..en]);
