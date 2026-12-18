@@ -308,44 +308,51 @@ fn bucket_sort(data: &mut [i64], min: i64, range: u64) {
         buf[d as usize] = x;
     }
     let buf = &mut buf[..n];
-    if shift != 0 {
-        let mut last = i64::MIN;
-        for i in 0..n {
-            let x = buf[i];
-            if x >= last {
-                last = x;
-            } else {
-                let mut j = i;
-                while j > 0 && x < buf[j - 1] {
-                    buf[j] = buf[j - 1];
-                    j -= 1;
-                }
-                buf[j] = x;
-                if i - j > 24 {
-                    // Use exclusive ends to refine this and subsequent
-                    // crowded buckets independently. Each level
-                    // removes at least BITS high bits (at most six frames).
-                    let k = ((x as u64).wrapping_sub(mn) >> shift) as usize & (B - 1);
-                    let mut lo = if k == 0 { 0 } else { counts[k - 1] as usize };
-                    for &end in &counts[k..=top] {
-                        let hi = end as usize;
-                        if hi - lo > 32 {
-                            let bucket = &mut buf[lo..hi];
-                            let (low, high) = min_max(bucket);
-                            if low != high {
-                                sort_crowded_bucket(bucket, low, (high as u64).wrapping_sub(low as u64));
-                            }
-                        } else if hi - lo > 1 {
-                            insertion(&mut buf[lo..hi]);
+    if shift == 0 {
+        data.copy_from_slice(buf);
+        return;
+    }
+    // Copy back and fix up in one pass: each element lands in `data` directly
+    // instead of being insertion-sorted in `buf` and then copied over.
+    let mut last = i64::MIN;
+    for i in 0..n {
+        let x = buf[i];
+        if x >= last {
+            data[i] = x;
+            last = x;
+        } else {
+            let mut j = i;
+            while j > 0 && x < data[j - 1] {
+                data[j] = data[j - 1];
+                j -= 1;
+            }
+            data[j] = x;
+            if i - j > 24 {
+                // Crowded: hand the sorted prefix back to `buf` and refine there.
+                buf[..=i].copy_from_slice(&data[..=i]);
+                // Use exclusive ends to refine this and subsequent
+                // crowded buckets independently. Each level
+                // removes at least BITS high bits (at most six frames).
+                let k = ((x as u64).wrapping_sub(mn) >> shift) as usize & (B - 1);
+                let mut lo = if k == 0 { 0 } else { counts[k - 1] as usize };
+                for &end in &counts[k..=top] {
+                    let hi = end as usize;
+                    if hi - lo > 32 {
+                        let bucket = &mut buf[lo..hi];
+                        let (low, high) = min_max(bucket);
+                        if low != high {
+                            sort_crowded_bucket(bucket, low, (high as u64).wrapping_sub(low as u64));
                         }
-                        lo = hi;
+                    } else if hi - lo > 1 {
+                        insertion(&mut buf[lo..hi]);
                     }
-                    break;
+                    lo = hi;
                 }
+                data.copy_from_slice(buf);
+                return;
             }
         }
     }
-    data.copy_from_slice(buf);
 }
 
 #[inline(always)]
