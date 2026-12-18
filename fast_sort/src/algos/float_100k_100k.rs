@@ -593,7 +593,7 @@ fn msd_stack_f(data: &mut [f64]) {
                 }
                 continue;
             }
-            let bits = (highest + 1).min(8);
+            let bits = (highest + 1).min(8).min((usize::BITS - len.leading_zeros()).saturating_sub(1).max(2));
             let shift = highest + 1 - bits;
             let num_b = 1usize << bits;
             let mask = (num_b - 1) as u64;
@@ -724,7 +724,7 @@ fn msd_stack_f(data: &mut [f64]) {
                 }
                 continue;
             }
-            let bits = (highest + 1).min(8);
+            let bits = (highest + 1).min(8).min((usize::BITS - len.leading_zeros()).saturating_sub(1).max(2));
             let shift = highest + 1 - bits;
             let num_b = 1usize << bits;
             let mask = (num_b - 1) as u64;
