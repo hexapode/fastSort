@@ -447,71 +447,140 @@ fn msd_stack_f(data: &mut [f64]) {
     let mut sp = 0usize;
 
     let top_highest = 63 - root_diff.leading_zeros();
-    if n >= 2048 && top_highest >= 10 {
-        let shift = top_highest - 10;
-        let next_diff = root_diff & !((0x7ffu64) << shift);
-        let mut counts = [0u16; 2048];
-        for i in 0..n {
-            counts[((data[i].to_bits() >> shift) & 0x7ff) as usize] += 1;
-        }
-        let mut offsets = [0u16; 2048];
-        let mut sum = 0u16;
-        let mut non_empty = 0usize;
-        for b in 0..2048 {
-            let c = counts[b];
-            offsets[b] = sum;
-            sum += c;
-            if c > 0 { non_empty += 1; }
-        }
-        if non_empty <= 1 {
-            if next_diff != 0 {
-                stack[0] = (0, n, next_diff, false);
-                sp = 1;
+    if n >= 4096 && top_highest >= 11 && root_spread(data, top_highest) {
+        if n >= 4096 && top_highest >= 11 {
+            let shift = top_highest - 11;
+            let next_diff = root_diff & !((0xfffu64) << shift);
+            let mut counts = [0u16; 4096];
+            for i in 0..n {
+                counts[((data[i].to_bits() >> shift) & 0xfff) as usize] += 1;
+            }
+            let mut offsets = [0u16; 4096];
+            let mut sum = 0u16;
+            let mut non_empty = 0usize;
+            for b in 0..4096 {
+                let c = counts[b];
+                offsets[b] = sum;
+                sum += c;
+                if c > 0 { non_empty += 1; }
+            }
+            if non_empty <= 1 {
+                if next_diff != 0 {
+                    stack[0] = (0, n, next_diff, false);
+                    sp = 1;
+                } else {
+                    for x in data.iter_mut() { *x = dec(x.to_bits()); }
+                    return;
+                }
             } else {
-                for x in data.iter_mut() { *x = dec(x.to_bits()); }
-                return;
+                let mut write = offsets;
+                for i in 0..n {
+                    let k = data[i].to_bits();
+                    let b = ((k >> shift) & 0xfff) as usize;
+                    let p = write[b] as usize;
+                    write[b] = (p + 1) as u16;
+                    buf[p] = k;
+                }
+                if next_diff == 0 {
+                    for i in 0..n {
+                        data[i] = dec(buf[i]);
+                    }
+                    return;
+                }
+                for b in 0..4096 {
+                    let c = counts[b] as usize;
+                    if c == 0 { continue; }
+                    let st = offsets[b] as usize;
+                    let en = st + c;
+                    if c == 1 {
+                        data[st] = dec(buf[st]);
+                    } else if c <= 64 {
+                        insertion_u64(&mut buf[st..en]);
+                        for i in st..en {
+                            data[i] = dec(buf[i]);
+                        }
+                    } else if sp < stack.len() {
+                        stack[sp] = (st, en, if c > 256 { 0 } else { next_diff }, true);
+                        sp += 1;
+                    } else {
+                        heapsort_u64(&mut buf[st..en]);
+                        for i in st..en {
+                            data[i] = dec(buf[i]);
+                        }
+                    }
+                }
             }
         } else {
-            let mut write = offsets;
-            for i in 0..n {
-                let k = data[i].to_bits();
-                let b = ((k >> shift) & 0x7ff) as usize;
-                let p = write[b] as usize;
-                write[b] = (p + 1) as u16;
-                buf[p] = k;
-            }
-            if next_diff == 0 {
-                for i in 0..n {
-                    data[i] = dec(buf[i]);
-                }
-                return;
-            }
-            for b in 0..2048 {
-                let c = counts[b] as usize;
-                if c == 0 { continue; }
-                let st = offsets[b] as usize;
-                let en = st + c;
-                if c == 1 {
-                    data[st] = dec(buf[st]);
-                } else if c <= 64 {
-                    insertion_u64(&mut buf[st..en]);
-                    for i in st..en {
-                        data[i] = dec(buf[i]);
-                    }
-                } else if sp < stack.len() {
-                    stack[sp] = (st, en, if c > 256 { 0 } else { next_diff }, true);
-                    sp += 1;
-                } else {
-                    heapsort_u64(&mut buf[st..en]);
-                    for i in st..en {
-                        data[i] = dec(buf[i]);
-                    }
-                }
-            }
+            stack[0] = (0, n, root_diff, false);
+            sp = 1;
         }
     } else {
-        stack[0] = (0, n, root_diff, false);
-        sp = 1;
+        if n >= 2048 && top_highest >= 10 {
+            let shift = top_highest - 10;
+            let next_diff = root_diff & !((0x7ffu64) << shift);
+            let mut counts = [0u16; 2048];
+            for i in 0..n {
+                counts[((data[i].to_bits() >> shift) & 0x7ff) as usize] += 1;
+            }
+            let mut offsets = [0u16; 2048];
+            let mut sum = 0u16;
+            let mut non_empty = 0usize;
+            for b in 0..2048 {
+                let c = counts[b];
+                offsets[b] = sum;
+                sum += c;
+                if c > 0 { non_empty += 1; }
+            }
+            if non_empty <= 1 {
+                if next_diff != 0 {
+                    stack[0] = (0, n, next_diff, false);
+                    sp = 1;
+                } else {
+                    for x in data.iter_mut() { *x = dec(x.to_bits()); }
+                    return;
+                }
+            } else {
+                let mut write = offsets;
+                for i in 0..n {
+                    let k = data[i].to_bits();
+                    let b = ((k >> shift) & 0x7ff) as usize;
+                    let p = write[b] as usize;
+                    write[b] = (p + 1) as u16;
+                    buf[p] = k;
+                }
+                if next_diff == 0 {
+                    for i in 0..n {
+                        data[i] = dec(buf[i]);
+                    }
+                    return;
+                }
+                for b in 0..2048 {
+                    let c = counts[b] as usize;
+                    if c == 0 { continue; }
+                    let st = offsets[b] as usize;
+                    let en = st + c;
+                    if c == 1 {
+                        data[st] = dec(buf[st]);
+                    } else if c <= 64 {
+                        insertion_u64(&mut buf[st..en]);
+                        for i in st..en {
+                            data[i] = dec(buf[i]);
+                        }
+                    } else if sp < stack.len() {
+                        stack[sp] = (st, en, if c > 256 { 0 } else { next_diff }, true);
+                        sp += 1;
+                    } else {
+                        heapsort_u64(&mut buf[st..en]);
+                        for i in st..en {
+                            data[i] = dec(buf[i]);
+                        }
+                    }
+                }
+            }
+        } else {
+            stack[0] = (0, n, root_diff, false);
+            sp = 1;
+        }
     }
 
     while sp > 0 {
@@ -1356,4 +1425,26 @@ fn merge_slice_f(left: &[f64], right: &[f64], dst: &mut [f64]) {
     } else if r < rn {
         dst[w..w + (rn - r)].copy_from_slice(&right[r..]);
     }
+}
+/// Random input spreads its sampled top digits widely and is mostly out of
+/// order; it gets a 12-bit root pass. Ordered or clustered input keeps 11 bits,
+/// where the wider pass only adds scattered buckets.
+#[inline(never)]
+fn root_spread(data: &[f64], top_highest: u32) -> bool {
+    let shift = top_highest - 10;
+    let step = data.len() >> 6;
+    let mut seen = [0u64; 32];
+    let mut distinct = 0u32;
+    let mut desc = 0u32;
+    let mut prev = data[0].to_bits();
+    for t in 0..64 {
+        let k = data[t * step].to_bits();
+        let d = ((k >> shift) & 0x7ff) as usize;
+        let m = 1u64 << (d & 63);
+        distinct += (seen[d >> 6] & m == 0) as u32;
+        seen[d >> 6] |= m;
+        desc += (k < prev) as u32;
+        prev = k;
+    }
+    distinct >= 48 && desc >= 16
 }
