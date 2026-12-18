@@ -563,9 +563,10 @@ fn radix(data: &mut [i64], different: u64, scratch: &mut [u8]) {
             msd_buffered(slice, scratch, different);
             continue;
         }
+        let top_cap = if slice.len() > 32768 { top_bits(slice, different, 40, 10) } else { 11 };
         let bits = (usize::BITS - slice.len().leading_zeros())
             .saturating_sub(1)
-            .clamp(2, if slice.len() > 32768 { 8 } else { 11 });
+            .clamp(2, top_cap);
         let bins = 1usize << bits;
         let mask = bins as u64 - 1;
         let shift = (63 - different.leading_zeros()).saturating_sub(bits - 1);
@@ -1667,3 +1668,19 @@ fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])
     true
 }
 
+
+/// Sample the 8-bit top digit of 64 evenly spaced keys. Random input spreads
+/// over ~56 distinct digits; clustered input (few occupied digits) gets a
+/// wider first pass so its crowded buckets split further.
+#[inline(never)]
+fn top_bits(slice: &[i64], different: u64, thr: u32, wide: u32) -> u32 {
+    let shift = (63 - different.leading_zeros()).saturating_sub(7);
+    let step = slice.len() >> 6;
+    let mut seen = [0u64; 4];
+    for t in 0..64 {
+        let d = ((((slice[t * step] as u64) ^ (1u64 << 63)) >> shift) & 255) as usize;
+        seen[d >> 6] |= 1u64 << (d & 63);
+    }
+    let distinct = seen[0].count_ones() + seen[1].count_ones() + seen[2].count_ones() + seen[3].count_ones();
+    if distinct <= thr { wide } else { 8 }
+}
