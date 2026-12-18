@@ -1650,13 +1650,15 @@ fn msd_stack_f8(data: &mut [f64]) {
             }
             continue;
         }
-        let shift = (64 - diff.leading_zeros()).saturating_sub(8);
+        let dbits = (usize::BITS - len.leading_zeros()).saturating_sub(2).clamp(2, 8);
+        let dmask = (1u64 << dbits) - 1;
+        let shift = (64 - diff.leading_zeros()).saturating_sub(dbits);
         counts.fill(0);
         let mut bmin = 255usize;
         let mut bmax = 0usize;
         if !in_buf {
             for &x in &data[lo..hi] {
-                let b = ((x.to_bits() >> shift) & 255) as usize;
+                let b = ((x.to_bits() >> shift) & dmask) as usize;
                 counts[b] += 1;
                 if b < bmin { bmin = b; }
                 if b > bmax { bmax = b; }
@@ -1667,14 +1669,14 @@ fn msd_stack_f8(data: &mut [f64]) {
                 sum += counts[b];
             }
             for &x in &data[lo..hi] {
-                let b = ((x.to_bits() >> shift) & 255) as usize;
+                let b = ((x.to_bits() >> shift) & dmask) as usize;
                 let dst = offsets[b] as usize;
                 offsets[b] += 1;
                 buf[dst] = x;
             }
         } else {
             for &x in &buf[lo..hi] {
-                let b = ((x.to_bits() >> shift) & 255) as usize;
+                let b = ((x.to_bits() >> shift) & dmask) as usize;
                 counts[b] += 1;
                 if b < bmin { bmin = b; }
                 if b > bmax { bmax = b; }
@@ -1685,7 +1687,7 @@ fn msd_stack_f8(data: &mut [f64]) {
                 sum += counts[b];
             }
             for &x in &buf[lo..hi] {
-                let b = ((x.to_bits() >> shift) & 255) as usize;
+                let b = ((x.to_bits() >> shift) & dmask) as usize;
                 let dst = offsets[b] as usize;
                 offsets[b] += 1;
                 data[dst] = x;
@@ -1712,7 +1714,7 @@ fn msd_stack_f8(data: &mut [f64]) {
             if cnt == 1 {
                 let v = if next_in_buf { buf[st] } else { data[st] };
                 data[st] = msd_dec8(v.to_bits());
-            } else if cnt <= 24 {
+            } else if cnt <= 48 {
                 if next_in_buf {
                     data[st..en].copy_from_slice(&buf[st..en]);
                 }
