@@ -179,7 +179,7 @@ fn resolve_ties(keys: &mut [u64], orig: &[&str], depth: usize) {
         }
         if !all_eq {
             let cmp_d = if (pfx & 0xFF00) == 0 { depth } else { depth + 7 };
-            if run.len() <= 16 {
+            if run.len() <= 8 {
                 for a in 1..run.len() {
                     let x = run[a];
                     let xs = orig[(x & 0xFF) as usize];
