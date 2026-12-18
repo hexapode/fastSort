@@ -451,7 +451,7 @@ fn radix_inplace(data: &mut [i64], different: u64, scratch: &mut [u8]) {
         }
         let bits = (usize::BITS - slice.len().leading_zeros())
             .saturating_sub(2)
-            .clamp(2, 11);
+            .clamp(2, 10);
         let bins = 1usize << bits;
         let mask = bins as u64 - 1;
         let shift = (63 - diff.leading_zeros()).saturating_sub(bits - 1);
