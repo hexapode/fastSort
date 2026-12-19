@@ -21,6 +21,9 @@ pub fn sort_float_1k_1k(data: &mut [f64], scratch: &mut [u8])
         }
     }
     if data.len() == 128 {
+        if ends_monotone(data) && few_runs_merge(data) {
+            return;
+        }
         network(data.try_into().unwrap());
         return;
     }
@@ -732,4 +735,91 @@ fn fo_ordered(data: &mut [f64]) -> bool {
         return true;
     }
     false
+}
+
+/// Inputs made of a few natural runs (organ pipe, sawtooth, sorted runs):
+/// reverse the descending runs and merge them, far cheaper than the network.
+/// Gives up as soon as a ninth run starts, so random input pays a few compares.
+#[inline(never)]
+fn few_runs_merge(data: &mut [f64]) -> bool {
+    let n = data.len();
+    let key = |x: f64| fkey(x.to_bits());
+    let mut ends = [0usize; 9];
+    let mut runs = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        if runs == 4 {
+            return false;
+        }
+        let start = i;
+        i += 1;
+        if i < n && key(data[i]) < key(data[i - 1]) {
+            while i < n && key(data[i]) < key(data[i - 1]) {
+                i += 1;
+            }
+            data[start..i].reverse();
+        } else {
+            while i < n && key(data[i]) >= key(data[i - 1]) {
+                i += 1;
+            }
+        }
+        runs += 1;
+        ends[runs] = i;
+    }
+    if runs <= 1 {
+        return true;
+    }
+    let mut buf = [0.0f64; 128];
+    while runs > 1 {
+        let mut out = 0usize;
+        let mut r = 0usize;
+        while r < runs {
+            let lo = ends[r];
+            if r + 1 < runs {
+                let mid = ends[r + 1];
+                let hi = ends[r + 2];
+                if key(data[mid - 1]) > key(data[mid]) {
+                    buf[..mid - lo].copy_from_slice(&data[lo..mid]);
+                    let (mut a, mut b, mut k) = (0usize, mid, lo);
+                    let la = mid - lo;
+                    while a < la && b < hi {
+                        if key(data[b]) < key(buf[a]) {
+                            data[k] = data[b];
+                            b += 1;
+                        } else {
+                            data[k] = buf[a];
+                            a += 1;
+                        }
+                        k += 1;
+                    }
+                    while a < la {
+                        data[k] = buf[a];
+                        a += 1;
+                        k += 1;
+                    }
+                }
+                out += 1;
+                ends[out] = hi;
+                r += 2;
+            } else {
+                out += 1;
+                ends[out] = ends[r + 1];
+                r += 1;
+            }
+        }
+        runs = out;
+    }
+    true
+}
+
+/// Cheap gate for the run merge: both the first and the last four values must
+/// already be monotone (either direction), as in organ-pipe or few-run inputs.
+#[inline(always)]
+fn ends_monotone(d: &[f64]) -> bool {
+    let n = d.len();
+    let k = |i: usize| fkey(d[i].to_bits());
+    let head = (k(0) <= k(1) && k(1) <= k(2) && k(2) <= k(3)) || (k(0) >= k(1) && k(1) >= k(2) && k(2) >= k(3));
+    let tail = (k(n - 4) <= k(n - 3) && k(n - 3) <= k(n - 2) && k(n - 2) <= k(n - 1))
+        || (k(n - 4) >= k(n - 3) && k(n - 3) >= k(n - 2) && k(n - 2) >= k(n - 1));
+    head && tail
 }
