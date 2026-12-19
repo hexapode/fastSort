@@ -563,7 +563,7 @@ fn radix(data: &mut [i64], different: u64, scratch: &mut [u8]) {
             msd_buffered(slice, scratch, different);
             continue;
         }
-        let top_cap = if slice.len() > 32768 { top_bits(slice, different, 40, 11) } else { 8 };
+        let top_cap = if slice.len() > 32768 { top_bits(slice, different, 80, 11) } else { 8 };
         let bits = (usize::BITS - slice.len().leading_zeros())
             .saturating_sub(1)
             .clamp(2, top_cap);
@@ -1675,9 +1675,9 @@ fn brp_try(data: &mut [i64], scratch: &mut [u8], body: fn(&mut [i64], &mut [u8])
 #[inline(never)]
 fn top_bits(slice: &[i64], different: u64, thr: u32, wide: u32) -> u32 {
     let shift = (63 - different.leading_zeros()).saturating_sub(7);
-    let step = slice.len() >> 6;
+    let step = slice.len() >> 7;
     let mut seen = [0u64; 4];
-    for t in 0..64 {
+    for t in 0..128 {
         let d = ((((slice[t * step] as u64) ^ (1u64 << 63)) >> shift) & 255) as usize;
         seen[d >> 6] |= 1u64 << (d & 63);
     }
