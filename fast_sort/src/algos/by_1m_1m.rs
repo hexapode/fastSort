@@ -454,7 +454,7 @@ where
         let (mut lo, mut hi, mut bad_allowed, mut has_pred) = stack[sp];
         loop {
             let slen = hi - lo;
-            if slen <= 20 {
+            if slen <= 16 {
                 insertion_sort_by(&mut v[lo..hi], compare);
                 break;
             }
