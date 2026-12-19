@@ -722,7 +722,7 @@ fn bucket_sort(data: &mut [f64]) {
     }
     let mn = if mn1 < mn0 { mn1 } else { mn0 };
     let mx = if mx1 > mx0 { mx1 } else { mx0 };
-    if arith_place::<1280>(data, mn, mx) {
+    if false && arith_place::<1280>(data, mn, mx) {
         return;
     }
     let mut scale = (B - 1) as f64 / (mx - mn);
