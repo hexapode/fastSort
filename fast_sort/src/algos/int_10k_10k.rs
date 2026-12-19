@@ -578,7 +578,7 @@ fn repeated_scan_i(data: &mut [i64]) -> bool {
 #[cold]
 #[inline(never)]
 fn sort_crowded_bucket(bucket: &mut [i64], low: i64, range: u64) {
-    if bucket.len() >= 64 && neon_runs_10k(bucket) {
+    if bucket.len() >= 128 && neon_runs_10k(bucket) {
         return;
     }
     if bucket.len() <= 256 {
