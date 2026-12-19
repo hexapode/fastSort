@@ -106,7 +106,7 @@ fn sort_int_1m_100k_neon_cg_core(data: &mut [i64], scratch: &mut [u8]) {
         return;
     }
     // Natural runs (OrganPipe, Sawtooth, SortedRuns) when scratch is available.
-    if scratch.len() >= 1024 && natural_merge(data, scratch) {
+    if false && scratch.len() >= 1024 && natural_merge(data, scratch) {
         return;
     }
 
