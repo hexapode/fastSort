@@ -147,26 +147,12 @@ fn prefix_insertion(data: &mut [&str; 16]) {
         data[i] = orig[(k[i] & 15) as usize];
     }
 
-    let mut i = 1usize;
-    while i < 16 {
-        if (k[i] >> 8) == (k[i - 1] >> 8) {
-            let start = i - 1;
-            let pfx = k[i] >> 8;
-            while i < 16 && (k[i] >> 8) == pfx {
-                i += 1;
-            }
-            for a in (start + 1)..i {
-                let v = data[a];
-                let mut b = a;
-                while b > start && v < data[b - 1] {
-                    data[b] = data[b - 1];
-                    b -= 1;
-                }
-                data[b] = v;
-            }
-        } else {
-            i += 1;
-        }
+    let mut has_tie = false;
+    for i in 1..16 {
+        has_tie |= (k[i] ^ k[i - 1]) < 256;
+    }
+    if has_tie {
+        tie_break_16(data, &k);
     }
 }
 
@@ -302,3 +288,29 @@ fn partition_3way<'a>(slice: &mut [&'a str]) -> (usize, usize)
     (lt, gt)
 }
 
+
+#[cold]
+#[inline(never)]
+fn tie_break_16(data: &mut [&str; 16], k: &[u64; 16]) {
+    let mut i = 1usize;
+    while i < 16 {
+        if (k[i] ^ k[i - 1]) < 256 {
+            let start = i - 1;
+            let pfx = k[i] & !0xffu64;
+            while i < 16 && (k[i] & !0xffu64) == pfx {
+                i += 1;
+            }
+            for a in (start + 1)..i {
+                let v = data[a];
+                let mut b = a;
+                while b > start && v < data[b - 1] {
+                    data[b] = data[b - 1];
+                    b -= 1;
+                }
+                data[b] = v;
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
