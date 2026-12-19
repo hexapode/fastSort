@@ -8,7 +8,7 @@ fn sort_float_1m_1m_fbody(data: &mut [f64], scratch: &mut [u8]) {
         return;
     }
     // Runs first, in a small frame: the general path's frame is large.
-    if seq_runs_f::<16384>(data) {
+    if seq_runs_f::<8192>(data) {
         return;
     }
     if false && arith_place_big(data) {
@@ -16,12 +16,12 @@ fn sort_float_1m_1m_fbody(data: &mut [f64], scratch: &mut [u8]) {
     }
     // Scattered displaced values (nearly sorted with far swaps): keep an
     // ordered subsequence in place, sort the extracted rest as a tail.
-    let k = extract_ordered_f::<16384>(data);
+    let k = extract_ordered_f::<8192>(data);
     if k != 0 {
         for x in data[..k].iter_mut() {
             *x = f64::from_bits(sq_key(*x));
         }
-        seq_tail_f::<16384>(data, k);
+        seq_tail_f::<8192>(data, k);
         for x in data.iter_mut() {
             *x = sq_dec(x.to_bits());
         }
@@ -97,7 +97,7 @@ fn encode(bits: u64) -> u64 {
     bits ^ (((bits as i64 >> 63) as u64) | (1u64 << 63))
 }
 
-#[inline(always)]
+#[inline(never)]
 fn radix(data: &mut [f64], different: u64) {
     // Overflow falls back to bounded-space heapsort for that bucket.
     // Entries are written before they are read: a runtime fill value turns
@@ -506,6 +506,16 @@ fn natural_merge_keys(data: &mut [f64], scratch: &mut [u8]) -> bool {
         ends[runs] = end;
         start = end;
     }
+    if runs > 1 {
+        merge_runs_buf8k(data, &mut ends, runs);
+    }
+    true
+}
+
+#[cold]
+#[inline(never)]
+fn merge_runs_buf8k(data: &mut [f64], ends: &mut [usize; 17], mut runs: usize) {
+    let mut buf = [data[0]; 8192];
     while runs > 1 {
         let mut next = 0;
         let mut r = 0;
@@ -513,7 +523,7 @@ fn natural_merge_keys(data: &mut [f64], scratch: &mut [u8]) -> bool {
         while r + 1 < runs {
             let mid = ends[r + 1];
             let end = ends[r + 2];
-            merge_keys(&mut data[start..end], mid - start, scratch);
+            merge_keys_buf(&mut data[start..end], mid - start, &mut buf);
             next += 1;
             ends[next] = end;
             start = end;
@@ -525,7 +535,92 @@ fn natural_merge_keys(data: &mut [f64], scratch: &mut [u8]) -> bool {
         }
         runs = next;
     }
-    true
+}
+
+#[inline(always)]
+fn merge_keys_buf(data: &mut [f64], mid: usize, buf: &mut [f64; 8192]) {
+    let capacity = buf.len();
+    let mut tasks = [(0usize, 0usize, 0usize); 128];
+    tasks[0] = (0, mid, data.len());
+    let mut used = 1;
+    while used > 0 {
+        used -= 1;
+        let (lo, mid, hi) = tasks[used];
+        if lo == mid || mid == hi || data[mid - 1].to_bits() <= data[mid].to_bits() {
+            continue;
+        }
+        if mid - lo <= capacity {
+            let llen = mid - lo;
+            buf[..llen].copy_from_slice(&data[lo..mid]);
+            let mut a = 0;
+            let mut b = mid;
+            let mut out = lo;
+            while a < llen && b < hi {
+                let x = buf[a];
+                let y = data[b];
+                if y.to_bits() < x.to_bits() {
+                    data[out] = y;
+                    b += 1;
+                } else {
+                    data[out] = x;
+                    a += 1;
+                }
+                out += 1;
+            }
+            if a < llen {
+                data[out..out + (llen - a)].copy_from_slice(&buf[a..llen]);
+            }
+            continue;
+        }
+        if hi - mid <= capacity {
+            let rlen = hi - mid;
+            buf[..rlen].copy_from_slice(&data[mid..hi]);
+            let mut a = mid;
+            let mut b = rlen;
+            let mut out = hi;
+            while a > lo && b > 0 {
+                let x = data[a - 1];
+                let y = buf[b - 1];
+                out -= 1;
+                if x.to_bits() > y.to_bits() {
+                    a -= 1;
+                    data[out] = x;
+                } else {
+                    b -= 1;
+                    data[out] = y;
+                }
+            }
+            if b > 0 {
+                data[out - b..out].copy_from_slice(&buf[..b]);
+            }
+            continue;
+        }
+        let (first, second);
+        if mid - lo > hi - mid {
+            first = lo + (mid - lo) / 2;
+            let value = data[first].to_bits();
+            second = mid + data[mid..hi].partition_point(|x| x.to_bits() < value);
+        } else {
+            second = mid + (hi - mid) / 2;
+            let value = data[second].to_bits();
+            first = lo + data[lo..mid].partition_point(|x| x.to_bits() <= value);
+        }
+        data[first..second].rotate_left(mid - first);
+        let pivot = first + (second - mid);
+        let left_size = pivot - lo;
+        let right_size = hi - pivot;
+        if left_size > right_size {
+            tasks[used] = (lo, first, pivot);
+            used += 1;
+            tasks[used] = (pivot, second, hi);
+            used += 1;
+        } else {
+            tasks[used] = (pivot, second, hi);
+            used += 1;
+            tasks[used] = (lo, first, pivot);
+            used += 1;
+        }
+    }
 }
 #[inline(always)]
 fn read_key(scratch: &[u8], index: usize) -> u64 {
