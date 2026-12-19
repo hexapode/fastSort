@@ -2,7 +2,7 @@
 //! Fixed control stacks and caller scratch keep heap allocation at zero.
 
 #[inline(never)]
-fn sort_str_100m_1k_body(data: &mut [&str], scratch: &mut [u8]) {
+fn sort_str_10g_1k_body(data: &mut [&str], scratch: &mut [u8]) {
     if data.len() >= 4 * FEW_CAP {
         if data.windows(2).all(|p| p[0] <= p[1]) {
             return;
@@ -31,6 +31,9 @@ fn sort_rest(data: &mut [&str], scratch: &mut [u8]) {
         data.reverse();
         return;
     }
+    if data.len() >= 4096 && nw3_sampled_nearly_sorted_str(data) && nw3_partial_insertion_str(data, data.len() * 8) {
+        return;
+    }
     // Pending buckets use a fixed stack. Overflow falls back to heapsort rather
     // than dropping work or recursing with data-dependent stack consumption.
     // Fixed workspace independent of input length, within the 256 KiB stack cap.
@@ -46,7 +49,7 @@ fn sort_rest(data: &mut [&str], scratch: &mut [u8]) {
             continue;
         }
         if slice.len() > 32 && slice.len() <= 65536 && scratch.len() / 5 >= slice.len() {
-            buffered_sort_str_100m_1k(slice, scratch, depth);
+            buffered_sort_str_10g_1k(slice, scratch, depth);
             continue;
         }
         if slice.len() <= 32 {
@@ -95,7 +98,7 @@ fn sort_rest(data: &mut [&str], scratch: &mut [u8]) {
         if ends[0] == slice.len() {
             continue;
         }
-        // A small observed alphabet allows two-byte radix keys in fixed tables.
+        // Small observed alphabets allow two- or three-byte keys in fixed tables.
         // Leaf storage lives in a separate call frame from the partition tables.
         let alphabet = ends.iter().filter(|&&count| count != 0).count();
         if slice.len() >= 262144
@@ -113,15 +116,29 @@ fn sort_rest(data: &mut [&str], scratch: &mut [u8]) {
             }
             let bucket_count = alphabet * 256;
             let mut wide_ends = [0u32; 4096];
-            wide_partition(slice, &mut wide_ends, depth, &ranks);
+            let mut second = [16usize; 257];
+            let mut third = [16usize; 257];
+            let three = sampled_three_ranks(slice, depth, &mut second, &mut third)
+                && wide_partition::<true>(slice, &mut wide_ends, depth, &ranks, &second, &third);
+            if !three {
+                // An unseen sampled symbol aborts before moving any references.
+                wide_ends.fill(0);
+                wide_partition::<false>(slice, &mut wide_ends, depth, &ranks, &second, &third);
+            }
+            let child_depth = depth + if three { 3 } else { 2 };
             let mut start = 0;
             for bucket in 0..bucket_count {
                 let end = wide_ends[bucket] as usize;
-                if end - start > 1 && bucket & 255 != 0 {
+                let terminal = if three {
+                    third[0] < 16 && bucket & 15 == third[0]
+                } else {
+                    bucket & 255 == 0
+                };
+                if end - start > 1 && !terminal {
                     if end - start <= (192 * 1024) / 5 {
-                        buffered_leaf(&mut slice[start..end], depth + 2);
+                        buffered_leaf(&mut slice[start..end], child_depth);
                     } else if used < stack.len() {
-                        stack[used] = (lo + start, lo + end, depth + 2);
+                        stack[used] = (lo + start, lo + end, child_depth);
                         used += 1;
                     } else {
                         heapsort(&mut slice[start..end]);
@@ -273,7 +290,7 @@ fn sift(data: &mut [&str], mut root: usize, end: usize) {
 use core::cmp::Ordering;
 
 #[inline(never)]
-pub fn buffered_sort_str_100m_1k(data: &mut [&str], scratch: &mut [u8], initial_depth: usize) {
+pub fn buffered_sort_str_10g_1k(data: &mut [&str], scratch: &mut [u8], initial_depth: usize) {
     let n = data.len();
     if n < 2 {
         return;
@@ -671,22 +688,53 @@ fn cached_digit(cache: &[u8], index: usize, value: &str, depth: usize) -> usize 
 }
 
 #[inline(always)]
-fn wide_digit(value: &str, depth: usize, ranks: &[usize; 257]) -> usize {
+fn wide_digit<const THREE: bool>(
+    value: &str,
+    depth: usize,
+    ranks: &[usize; 257],
+    second: &[usize; 257],
+    third: &[usize; 257],
+) -> usize {
     // The entry condition proves ranks are below 16. The mask also exposes the
     // fixed table bound to the optimizer without unchecked memory access.
-    ((ranks[digit(value, depth)] << 8) | digit(value, depth + 1)) & 4095
+    if THREE {
+        ((ranks[digit(value, depth)] << 8)
+            | (second[digit(value, depth + 1)] << 4)
+            | third[digit(value, depth + 2)])
+            & 4095
+    } else {
+        ((ranks[digit(value, depth)] << 8) | digit(value, depth + 1)) & 4095
+    }
 }
 #[inline(never)]
-fn wide_partition(data: &mut [&str], ends: &mut [u32; 4096], depth: usize, ranks: &[usize; 257]) {
+fn wide_partition<const THREE: bool>(
+    data: &mut [&str],
+    ends: &mut [u32; 4096],
+    depth: usize,
+    ranks: &[usize; 257],
+    second: &[usize; 257],
+    third: &[usize; 257],
+) -> bool {
     let mut next = [0u32; 4096];
     let mut extra = [0u32; 4096];
     let mut chunks = data.chunks_exact(2);
     for values in &mut chunks {
-        ends[wide_digit(values[0], depth, ranks)] += 1;
-        extra[wide_digit(values[1], depth, ranks)] += 1;
+        if THREE
+            && values
+                .iter()
+                .any(|v| second[digit(v, depth + 1)] >= 16 || third[digit(v, depth + 2)] >= 16)
+        {
+            return false;
+        }
+        ends[wide_digit::<THREE>(values[0], depth, ranks, second, third)] += 1;
+        extra[wide_digit::<THREE>(values[1], depth, ranks, second, third)] += 1;
     }
-    for value in chunks.remainder() {
-        ends[wide_digit(value, depth, ranks)] += 1;
+    for &value in chunks.remainder() {
+        if THREE && (second[digit(value, depth + 1)] >= 16 || third[digit(value, depth + 2)] >= 16)
+        {
+            return false;
+        }
+        ends[wide_digit::<THREE>(value, depth, ranks, second, third)] += 1;
     }
     let mut sum = 0u32;
     for bucket in 0..4096 {
@@ -700,7 +748,8 @@ fn wide_partition(data: &mut [&str], ends: &mut [u32; 4096], depth: usize, ranks
         if end - cursor >= 32 {
             let mut holes: [usize; 32] = core::array::from_fn(|i| cursor + i);
             let mut values: [&str; 32] = core::array::from_fn(|i| data[cursor + i]);
-            let mut destinations = values.map(|v| wide_digit(v, depth, ranks));
+            let mut destinations =
+                values.map(|v| wide_digit::<THREE>(v, depth, ranks, second, third));
             cursor += 32;
             next[bucket] = cursor as u32;
             let mut active = 32;
@@ -713,13 +762,17 @@ fn wide_partition(data: &mut [&str], ends: &mut [u32; 4096], depth: usize, ranks
                     if dest == bucket {
                         data[holes[lane]] = values[lane];
                         cursor = next[bucket] as usize;
-                        while cursor < end && wide_digit(data[cursor], depth, ranks) == bucket {
+                        while cursor < end
+                            && wide_digit::<THREE>(data[cursor], depth, ranks, second, third)
+                                == bucket
+                        {
                             cursor += 1;
                         }
                         if cursor < end {
                             holes[lane] = cursor;
                             values[lane] = data[cursor];
-                            destinations[lane] = wide_digit(values[lane], depth, ranks);
+                            destinations[lane] =
+                                wide_digit::<THREE>(values[lane], depth, ranks, second, third);
                             cursor += 1;
                         } else {
                             holes[lane] = usize::MAX;
@@ -730,7 +783,8 @@ fn wide_partition(data: &mut [&str], ends: &mut [u32; 4096], depth: usize, ranks
                         let pos = next[dest] as usize;
                         values[lane] = core::mem::replace(&mut data[pos], values[lane]);
                         next[dest] += 1;
-                        destinations[lane] = wide_digit(values[lane], depth, ranks);
+                        destinations[lane] =
+                            wide_digit::<THREE>(values[lane], depth, ranks, second, third);
                     }
                 }
             }
@@ -738,18 +792,19 @@ fn wide_partition(data: &mut [&str], ends: &mut [u32; 4096], depth: usize, ranks
         cursor = next[bucket] as usize;
         while cursor < end {
             let mut value = data[cursor];
-            let mut dest = wide_digit(value, depth, ranks);
+            let mut dest = wide_digit::<THREE>(value, depth, ranks, second, third);
             while dest != bucket {
                 let pos = next[dest] as usize;
                 value = core::mem::replace(&mut data[pos], value);
                 next[dest] += 1;
-                dest = wide_digit(value, depth, ranks);
+                dest = wide_digit::<THREE>(value, depth, ranks, second, third);
             }
             data[cursor] = value;
             cursor += 1;
             next[bucket] = cursor as u32;
         }
     }
+    true
 }
 
 // Sampling chooses only the radix width; both paths sort every value exactly.
@@ -770,19 +825,10 @@ fn wide_second_varies(data: &[&str], depth: usize) -> bool {
 
 #[inline(always)]
 fn buffered_leaf(data: &mut [&str], depth: usize) {
-    // Prefix-cached leaves need eight bytes per value; larger leaves retain
-    // the five-byte indexed radix workspace. Each frame stays bounded.
-    let bytes = data.len()
-        * if data.len() >= 128 && data.len() <= 24576 {
-            8
-        } else {
-            5
-        };
-    if bytes <= 4096 {
+    // Small leaves need not clear the maximum workspace on every call.
+    if data.len() <= 4096 / 5 {
         buffered_leaf_with::<4096>(data, depth);
-    } else if bytes <= 8192 {
-        buffered_leaf_with::<8192>(data, depth);
-    } else if bytes <= 32768 {
+    } else if data.len() <= 32768 / 5 {
         buffered_leaf_with::<32768>(data, depth);
     } else {
         buffered_leaf_with::<{ 192 * 1024 }>(data, depth);
@@ -792,7 +838,43 @@ fn buffered_leaf(data: &mut [&str], depth: usize) {
 #[inline(never)]
 fn buffered_leaf_with<const N: usize>(data: &mut [&str], depth: usize) {
     let mut scratch = [0u8; N];
-    buffered_sort_str_100m_1k(data, &mut scratch, depth);
+    buffered_sort_str_10g_1k(data, &mut scratch, depth);
+}
+
+// The histogram validates every sampled rank before the first permutation.
+fn sampled_three_ranks(
+    data: &[&str],
+    depth: usize,
+    second: &mut [usize; 257],
+    third: &mut [usize; 257],
+) -> bool {
+    let mut counts = [0usize; 2];
+    for i in 0..128 {
+        let value = data[i * (data.len() / 128)];
+        for (which, map) in [&mut *second, &mut *third].into_iter().enumerate() {
+            let d = digit(value, depth + which + 1);
+            if map[d] == 16 {
+                counts[which] += 1;
+                if counts[which] > 16 {
+                    return false;
+                }
+                map[d] = 0;
+            }
+        }
+    }
+    if counts[1] < 2 {
+        return false;
+    }
+    for map in [second, third] {
+        let mut rank = 0;
+        for value in map.iter_mut() {
+            if *value != 16 {
+                *value = rank;
+                rank += 1;
+            }
+        }
+    }
+    true
 }
 
 // Cache comparison prefixes once; radix passes subsequently touch compact keys
@@ -1188,14 +1270,14 @@ fn few_distinct(data: &mut [&str]) -> bool {
 /// Inputs that are several copies of one block sort only the first block, then
 /// expand it; everything else takes the unchanged specialist body.
 #[inline(never)]
-fn sort_str_100m_1k_sbody(data: &mut [&str], scratch: &mut [u8]) {
+fn sort_str_10g_1k_sbody(data: &mut [&str], scratch: &mut [u8]) {
     let len = repeated_period_s(data);
     if len != 0 {
-        sort_str_100m_1k_body(&mut data[..len], scratch);
+        sort_str_10g_1k_body(&mut data[..len], scratch);
         expand_repeated_s(data, len);
         return;
     }
-    sort_str_100m_1k_body(data, scratch);
+    sort_str_10g_1k_body(data, scratch);
 }
 
 /// Inputs made of r <= 16 equal blocks: probe the exact periods n / r, r = 16..2,
@@ -1240,11 +1322,11 @@ fn expand_repeated_s(data: &mut [&str], len: usize) {
 }
 
 #[inline(never)]
-fn sort_str_100m_1k_brp<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
+fn sort_str_10g_1k_brp<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
     if neon_adaptive_str(data, scratch) {
         return;
     }
-    sort_str_100m_1k_sbody(data, scratch);
+    sort_str_10g_1k_sbody(data, scratch);
 }
 
 /// General adaptive front-end for string slices:
@@ -1301,7 +1383,7 @@ fn neon_adaptive_str<'a>(data: &mut [&'a str], scratch: &mut [u8]) -> bool {
     }
 
     if first_asc_end >= (n * 3) / 5 && first_asc_end < n {
-        sort_str_100m_1k_sbody(&mut data[first_asc_end..], scratch);
+        sort_str_10g_1k_sbody(&mut data[first_asc_end..], scratch);
         neon_merge_two_str(data, first_asc_end);
         return true;
     }
@@ -1498,10 +1580,10 @@ fn sort_str_100m_1k_hot_inner<'a>(data: &mut [&'a str], scratch: &mut [u8]) {
     if nsl_try(data) {
         return;
     }
-    if brp_try_str(data, scratch, sort_str_100m_1k_brp) {
+    if brp_try_str(data, scratch, sort_str_10g_1k_brp) {
         return;
     }
-    sort_str_100m_1k_brp(data, scratch);
+    sort_str_10g_1k_brp(data, scratch);
 }
 
 #[inline(always)]
