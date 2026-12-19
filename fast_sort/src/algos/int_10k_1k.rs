@@ -41,7 +41,7 @@ pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8]) {
     let (min, max) = min_max(data);
     // Unsigned subtraction represents even the full signed span without overflow.
     let range = (max as u64).wrapping_sub(min as u64);
-    if range == (data.len() as u64 - 1) && data.len() <= 2048 && dense_perm_2k(data, min) {
+    if range == (data.len() as u64 - 1) && data.len() <= 1024 && dense_perm_2k(data, min) {
         return;
     }
     if range >= 64 && range < 256 && data.len() <= 1280 {
