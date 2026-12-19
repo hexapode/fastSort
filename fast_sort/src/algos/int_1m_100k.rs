@@ -1128,9 +1128,15 @@ fn neon_merge_two(data: &mut [i64], mid: usize) {
                 let dv = data[b];
                 if buf[a + 7] <= dv {
                     if a + 16 <= left_len && buf[a + 15] <= dv {
-                        data[out..out + 16].copy_from_slice(&buf[a..a + 16]);
-                        a += 16;
-                        out += 16;
+                        if a + 32 <= left_len && buf[a + 31] <= dv {
+                            data[out..out + 32].copy_from_slice(&buf[a..a + 32]);
+                            a += 32;
+                            out += 32;
+                        } else {
+                            data[out..out + 16].copy_from_slice(&buf[a..a + 16]);
+                            a += 16;
+                            out += 16;
+                        }
                     } else {
                         data[out..out + 8].copy_from_slice(&buf[a..a + 8]);
                         a += 8;
@@ -1138,9 +1144,15 @@ fn neon_merge_two(data: &mut [i64], mid: usize) {
                     }
                 } else if data[b + 7] < bv {
                     if b + 16 <= hi && data[b + 15] < bv {
-                        data.copy_within(b..b + 16, out);
-                        b += 16;
-                        out += 16;
+                        if b + 32 <= hi && data[b + 31] < bv {
+                            data.copy_within(b..b + 32, out);
+                            b += 32;
+                            out += 32;
+                        } else {
+                            data.copy_within(b..b + 16, out);
+                            b += 16;
+                            out += 16;
+                        }
                     } else {
                         data.copy_within(b..b + 8, out);
                         b += 8;
@@ -1216,9 +1228,15 @@ fn neon_merge_two(data: &mut [i64], mid: usize) {
                 let bv = buf[b - 1];
                 if data[a - 8] > bv {
                     if a >= lo + 16 && data[a - 16] > bv {
-                        data.copy_within(a - 16..a, out - 16);
-                        a -= 16;
-                        out -= 16;
+                        if a >= lo + 32 && data[a - 32] > bv {
+                            data.copy_within(a - 32..a, out - 32);
+                            a -= 32;
+                            out -= 32;
+                        } else {
+                            data.copy_within(a - 16..a, out - 16);
+                            a -= 16;
+                            out -= 16;
+                        }
                     } else {
                         data.copy_within(a - 8..a, out - 8);
                         a -= 8;
@@ -1226,9 +1244,15 @@ fn neon_merge_two(data: &mut [i64], mid: usize) {
                     }
                 } else if buf[b - 8] >= dv {
                     if b >= 16 && buf[b - 16] >= dv {
-                        data[out - 16..out].copy_from_slice(&buf[b - 16..b]);
-                        b -= 16;
-                        out -= 16;
+                        if b >= 32 && buf[b - 32] >= dv {
+                            data[out - 32..out].copy_from_slice(&buf[b - 32..b]);
+                            b -= 32;
+                            out -= 32;
+                        } else {
+                            data[out - 16..out].copy_from_slice(&buf[b - 16..b]);
+                            b -= 16;
+                            out -= 16;
+                        }
                     } else {
                         data[out - 8..out].copy_from_slice(&buf[b - 8..b]);
                         b -= 8;
