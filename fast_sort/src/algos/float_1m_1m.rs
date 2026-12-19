@@ -8,7 +8,7 @@ fn sort_float_1m_1m_fbody(data: &mut [f64], scratch: &mut [u8]) {
         return;
     }
     // Runs first, in a small frame: the general path's frame is large.
-    if seq_runs_f::<16384>(data) {
+    if false && seq_runs_f::<16384>(data) {
         return;
     }
     if false && arith_place_big(data) {
