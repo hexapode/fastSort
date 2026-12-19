@@ -11,7 +11,7 @@ fn sort_float_1m_1m_fbody(data: &mut [f64], scratch: &mut [u8]) {
     if seq_runs_f::<16384>(data) {
         return;
     }
-    if arith_place_big(data) {
+    if false && arith_place_big(data) {
         return;
     }
     // Scattered displaced values (nearly sorted with far swaps): keep an
