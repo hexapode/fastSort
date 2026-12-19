@@ -40,7 +40,7 @@ pub fn sort_int_100k_100k(data: &mut [i64], scratch: &mut [u8]) {
     let (min, max) = min_max_2(data);
     let range = (max as u64).wrapping_sub(min as u64);
 
-    if range == (n as u64 - 1) && n <= 16384 && dense_permutation_16k(data, min) {
+    if range == (n as u64 - 1) && n <= 8192 && dense_permutation_16k(data, min) {
         return;
     }
     if range >= 32768 && n <= 12800 && bucket_spread(data, min, range) {
