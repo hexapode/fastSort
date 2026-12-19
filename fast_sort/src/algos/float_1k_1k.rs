@@ -590,7 +590,7 @@ fn scatter_scratch(data: &mut [f64], sb: &mut [u8]) -> bool {
     }
     let mn = if mn1 < mn0 { mn1 } else { mn0 };
     let mx = if mx1 > mx0 { mx1 } else { mx0 };
-    if rank_place(data, mn, mx) {
+    if false && rank_place(data, mn, mx) {
         return true;
     }
     let mut scale = 255.0 / (mx - mn);
