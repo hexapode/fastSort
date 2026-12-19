@@ -61,7 +61,7 @@ fn sort_int_1m_10k_neon_cg_core(data: &mut [i64], scratch: &mut [u8]) {
         }
     }
 
-    if range == (n as u64 - 1) && n <= 131072 && dense_permutation(data, min) {
+    if range == (n as u64 - 1) && n <= 65536 && dense_permutation(data, min) {
         return;
     }
     // An OR-span of exactly n - 1 that is not a permutation (organ pipes over
