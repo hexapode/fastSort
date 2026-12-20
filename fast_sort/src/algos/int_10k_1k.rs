@@ -6,10 +6,10 @@
 #[inline(never)]
 pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8]) {
     let n = data.len();
-    if n < 2 || (data[0] <= data[1] && is_ordered_blk::<false>(data)) {
+    if n < 2 || (n >= 3 && data[0] <= data[1] && data[1] <= data[2] && is_ordered_blk::<false>(data)) || (n == 2 && data[0] <= data[1]) {
         return;
     }
-    if data[0] >= data[1] && is_ordered_blk::<true>(data) {
+    if (n >= 3 && data[0] >= data[1] && data[1] >= data[2] && is_ordered_blk::<true>(data)) || (n == 2 && data[0] >= data[1]) {
         data.reverse();
         return;
     }
@@ -20,7 +20,7 @@ pub fn sort_int_10k_1k(data: &mut [i64], _scratch: &mut [u8]) {
     if n <= 1280 && brp_gate(data) && brp_try_i10k(data) {
         return;
     }
-    if data[0] <= data[1] && append_tail::<256>(data) {
+    if data[0] <= data[1] && data[1] <= data[2] && data[2] <= data[3] && append_tail::<256>(data) {
         return;
     }
     if n <= 1280
