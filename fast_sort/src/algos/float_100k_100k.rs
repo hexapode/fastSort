@@ -708,7 +708,7 @@ fn msd_stack_f(data: &mut [f64]) {
                 let en = st + c;
                 if c == 1 {
                     data[st] = dec(data[st].to_bits());
-                } else if c <= 64 {
+                } else if c <= 128 {
                     insertion_enc_f(&mut data[st..en]);
                     for x in &mut data[st..en] { *x = dec(x.to_bits()); }
                 } else if sp < stack.len() {
