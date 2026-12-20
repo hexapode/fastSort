@@ -712,7 +712,7 @@ fn msd_stack_f(data: &mut [f64]) {
                     insertion_enc_f(&mut data[st..en]);
                     for x in &mut data[st..en] { *x = dec(x.to_bits()); }
                 } else if sp < stack.len() {
-                    stack[sp] = (st, en, if c > 256 { 0 } else { next_diff }, false);
+                    stack[sp] = (st, en, if c > 128 { 0 } else { next_diff }, false);
                     sp += 1;
                 } else {
                     for i in st..en { buf[i] = data[i].to_bits(); }
