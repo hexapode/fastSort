@@ -103,7 +103,7 @@ fn insertion_pack56_copy<'a>(src: &[&'a str], dst: &mut [&'a str], depth: usize)
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn sort_body<const N: usize>(data: &mut [&str], scratch: &mut [u8]) {
     let mut buffer = [""; N];
     if data.len() >= 512 && template_sort::<N>(data, &mut buffer) {
@@ -1279,7 +1279,7 @@ fn buf_runs_str_cold<'a>(data: &mut [&'a str], scratch: &mut [u8]) -> bool {
     false
 }
 
-#[inline(always)]
+#[inline(never)]
 fn merge_slice_str<'a>(left: &[&'a str], right: &[&'a str], dst: &mut [&'a str]) {
     let ln = left.len();
     let rn = right.len();
